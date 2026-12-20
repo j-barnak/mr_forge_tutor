@@ -284,6 +284,16 @@ fn Root() -> Element {
             }
             if app.cfg.peek().auto_sync {
                 session::do_sync(app, false).await;
+                // Keep looking for what other computers sent, without being asked.
+                dioxus::core::spawn_forever(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+                        // Not in the middle of typing: a pull may reload the editors.
+                        if app.cfg.peek().auto_sync && !*app.syncing.peek() && *app.mode.peek() != "insert" {
+                            session::do_sync(app, false).await;
+                        }
+                    }
+                });
             }
         });
         // Debug hook for the end-to-end check: run a script in the webview and
