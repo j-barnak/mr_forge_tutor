@@ -84,6 +84,9 @@ function ForgeDefaults()
   vim.o.autoread = true
   vim.o.hidden = true
   vim.o.number = false
+  -- A narrow gutter, so text does not sit against the pane's edge; lint marks go there too.
+  vim.o.signcolumn = 'yes'
+
   vim.o.linebreak = true
   vim.o.breakindent = true
   vim.o.expandtab = true

@@ -275,9 +275,8 @@ fn Root() -> Element {
             if let Some(c) = &chapter {
                 app.keep_history(c, "saved");
                 app.sync_mastery(c);
-                let mut layout = app.layout;
                 if forge_core::config::Local::get(&format!("layout-{c}")).as_deref() == Some("mastery") {
-                    layout.set(app::Layout::Mastery);
+                    app.apply_layout(app::Layout::Mastery);
                 }
             }
             let root = app.ws.peek().root.clone();

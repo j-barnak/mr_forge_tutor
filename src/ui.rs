@@ -1447,6 +1447,7 @@ fn SidePane(pane: Pane) -> Element {
             let w = d.iter().filter(|x| x.severity == cards::Severity::Warning).count();
             if e + w == 0 { "lint clean".to_string() } else { format!("E{e} W{w}") }
         }
+        Pane::Excerpt if (app.layout)() == Layout::Mastery => "what your topics are checked against".to_string(),
         Pane::Excerpt if (app.excerpt_edit)() => "editing · :w saves · /excerpt shows it".to_string(),
         Pane::Excerpt => "e edits".to_string(),
         Pane::Vimrc => ":w applies to every editor".to_string(),
@@ -1590,7 +1591,7 @@ pub fn Shell() -> Element {
     let cols = if side.is_some() { "cols three" } else { "cols" };
     let [left, side_w, tutor] = (app.sizes)();
     // With a side pane open the left column gives up a third of its width.
-    let left = if side.is_some() { left * 0.67 } else { left };
+    let left = if side.is_some() && !mastery { left * 0.67 } else { left };
     // The fonts travel inside the executable, so the app looks the same everywhere.
     let fonts = use_hook(|| {
         use base64::Engine;

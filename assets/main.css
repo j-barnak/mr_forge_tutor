@@ -42,10 +42,15 @@ button { font: inherit; color: inherit; }
 .col.left { flex: 0 0 var(--w-left); } .col.right { flex: 1 1 0; min-width: 320px; } .col.side { flex: 0 0 var(--w-side); }
 /* Mastery layout: one editor, and a command line a few lines tall. The same
    panes, rearranged, so the editor keeps its undo history and cursor. */
-.app.mastery .cols { flex-direction: column; }
-.app.mastery .col.left { flex: 1 1 0; width: auto; min-height: 0; }
-.app.mastery .col.right { flex: 0 0 auto; width: auto; }
-.app.mastery .col.side, .app.mastery .divider, .app.mastery .pane.answer { display: none; }
+/* Studying: the answer sheet and the tutor. The topics are put away. */
+.app:not(.mastery) .col.left { display: none; }
+/* Editing: topics beside the chapter text, the command line under both. */
+.app.mastery .cols { display: grid; grid-template-columns: minmax(0, var(--w-left)) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+.app.mastery .col.left { grid-column: 1; grid-row: 1; min-height: 0; }
+.app.mastery .cols:not(.three) .col.left { grid-column: 1 / -1; }
+.app.mastery .col.side { grid-column: 2; grid-row: 1; min-height: 0; }
+.app.mastery .col.right { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+.app.mastery .divider, .app.mastery .pane.answer { display: none; }
 .app.mastery .pane.tutor { flex: 0 0 auto; height: auto; }
 .app.mastery .pane.tutor .log { flex: 0 0 auto; max-height: 96px; padding: 6px 16px; }
 .app.mastery .pane.tutor .log .entry:not(:last-child) { display: none; }

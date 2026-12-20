@@ -215,7 +215,8 @@
         else for (let r = bot - 1; r >= top - n; r--) copy(r, r + n);
       },
       mode_info_set(a) { modes = a[1] || []; },
-      mode_change(a) { modeIdx = a[1]; el.dataset.mode = a[0]; send({ t: "mode", mode: a[0] }); },
+      // Only the editor with the keyboard speaks for the status line.
+      mode_change(a) { modeIdx = a[1]; el.dataset.mode = a[0]; if (document.activeElement === el) send({ t: "mode", mode: a[0] }); },
       busy_start() { busy = true; },
       busy_stop() { busy = false; },
       flush() { flush(); },
@@ -293,7 +294,7 @@
       e.preventDefault();
       send({ t: "mouse", button: "wheel", action: e.deltaY > 0 ? "down" : "up", ...cellAt(e) });
     }, { passive: false });
-    el.addEventListener("focus", () => send({ t: "focused" }));
+    el.addEventListener("focus", () => { send({ t: "focused" }); send({ t: "mode", mode: el.dataset.mode || "normal" }); });
     el.addEventListener("blur", () => send({ t: "blur" }));
 
     requestAnimationFrame(fit);

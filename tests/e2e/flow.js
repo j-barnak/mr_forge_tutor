@@ -126,6 +126,8 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   snap("tab-single");
   await type("");
   // The mouse works in every pane: a click puts the cursor there, the wheel scrolls.
+  alt("1");
+  await wait(1200);
   await click("#ed-mastery", 120, 150);
   snap("mouse-editor");
   await wheel("#ed-mastery", 120, 150, 5);
@@ -135,6 +137,10 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   await click(".pane-head", 20, 5);
   snap("mouse-head");
   await keys("gg");
+  alt("m");
+  await wait(900);
+  await click("#ed-answer", 60, 30);
+  snap("mouse-answer");
 
   // Cards: start one from the last topic, add highlighted code, lint, preview.
   await prompt("/card", 1500);
@@ -226,10 +232,7 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   key("k", { ctrlKey: true });
   await wait(400);
   snap("ctrl-k");
-  alt("m");
-  await wait(1200);
-  snap("study-again");
-  // Ctrl+l / Ctrl+h across the three panes.
+  // Ctrl+l / Ctrl+h between the topics and the chapter text.
   key("l", { ctrlKey: true });
   await wait(400);
   snap("ctrl-l");
@@ -255,6 +258,10 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   snap("ctrl-h-insert");
   key("Escape");
   await keys("dd");
+  // Alt+m leaves editing: just the answer sheet and the tutor.
+  alt("m");
+  await wait(1200);
+  snap("study-again");
   // Vim settings are edited in the app and apply to every open editor on save.
   await prompt("/vimrc", 1800);
   snap("vimrc");
@@ -421,10 +428,14 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   alt("q");
   await wait(200);
   alt("2");
-  await wait(200);
+  await wait(400);
+  alt("0");
+  await wait(600);
   alt("h");
-  await wait(200);
+  await wait(300);
   snap("focus-left");
+  alt("q");
+  await wait(200);
   alt("3");
 
   await prompt("/sync", 2500);

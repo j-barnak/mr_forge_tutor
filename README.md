@@ -47,7 +47,9 @@ The app takes only `Alt+<key>` and `Ctrl+Shift+P`; everything else goes to Vim.
 
 | Key | Does |
 |---|---|
-| `Alt+1` `Alt+2` `Alt+3` | Topics, Answer, Tutor prompt |
+| `Alt+m` | switch between studying (answer sheet and tutor) and editing (topics beside the chapter text) |
+| `Alt+1` `Alt+2` `Alt+3` | Topics (enters editing), Answer (enters studying), Tutor prompt |
+| `Tab` at the prompt | complete a command, a chapter or a tag; again for the next match |
 | `Alt+4` … `Alt+7` | Excerpt, Anki, Goals, Today (`Alt+5` again: card list ↔ editor) |
 | `Alt+h` `j` `k` `l`, `Alt+o` | move between panes, back to the last one |
 | `Alt+Shift+h` `j` `k` `l` | resize (dividers also drag) |
@@ -61,6 +63,14 @@ The app takes only `Alt+<key>` and `Ctrl+Shift+P`; everything else goes to Vim.
 
 Your Vim settings live in a small vimrc of your own (`:Forge <command>` runs any
 app command from a mapping).
+
+## Two modes
+
+**Studying** shows only the answer sheet and the tutor, so nothing on screen
+gives an answer away. **Editing** (`Alt+m`, `/mastery`, `/text`) shows your
+topics beside the chapter text they are checked against, with the command line
+underneath. `/mastery <title>` starts a new chapter there. Asking a question
+(`/next`, `/drill`) always returns to studying.
 
 ## Anki cards
 

@@ -47,8 +47,8 @@ def log(r):
 
 
 if (r := step("start")):
-    check("three panes and Home at start", r["panes"] == 4, r["panes"])
-    check("chapter restored and shown by title, not file name", r["heads"][0].startswith("1 Topics · Lecture 14.2 Computer Architecture"), r["heads"])
+    check("studying shows the answer sheet and the tutor, with Home at start", r["panes"] == 3 and "mastery" not in r["layout"] and not any(h.startswith("1 Topics") for h in r["heads"]), (r["panes"], r["heads"]))
+    check("chapter restored and shown by title, not file name", "Lecture 14.2 Computer Architecture" in r["status"] and "comparch-14-2" not in r["status"], r["status"])
     check("no file names in the pane headers", not any(".md" in h for h in r["heads"]), r["heads"])
     check("quiet start: nothing in the log", r["log"] == [], r["log"])
     check("imported topics visible", "of 24 proven" in r["heads"][0], r["heads"])
@@ -70,7 +70,7 @@ if (r := step("confidence")):
 if (r := step("start")):
     check("home opens first with every chapter and the open one's topics", r["focus"] == "side-home" and "23 chapters" in r["side"] and "Why is it called a semi conductor?" in r["side"] and "open" in r["side"], r["side"][:300])
 if (r := step("home-opened")) and (h := step("home-moved")):
-    check("Enter on Home switches chapter and lands in Topics", r["focus"] == "ed-mastery" and r["panes"] == 3 and "Lecture 14.2" not in r["heads"][0], r["heads"][0])
+    check("Enter on Home switches chapter and lands on the answer sheet", r["focus"] == "ed-answer" and r["panes"] == 2 and "MSP430" in r["status"], (r["focus"], r["panes"], r["status"]))
 if (r := step("home-filtered")):
     check("Home filter narrows the list", "1 chapters" in r["side"] and "Transistors" in r["side"], r["side"][:200])
 if (r := step("home-back")):
@@ -109,7 +109,7 @@ if (r := step("blocked")):
 if (r := step("skipped")):
     check("skip drops the question", "Dropped without a grade" in r["status"] and r["bar"] == "", r["status"])
 if (r := step("excerpt")):
-    check("excerpt opens as fourth pane and is focused", r["panes"] == 4 and r["focus"] == "side-excerpt", (r["panes"], r["focus"]))
+    check("excerpt opens beside the answer and is focused", r["panes"] == 3 and r["focus"] == "side-excerpt", (r["panes"], r["focus"]))
     check("excerpt text rendered", "transistor" in r["side"].lower(), r["side"][:100])
     check("looking marks the attempt aided", "aided" in r["question"] and "counts as aided" in log(r), r["question"])
     # The first topic not passed yet: D1, unless the drill that was passed just before happened to be D1.
@@ -151,6 +151,8 @@ if (r := step("mouse-editor")):
         check("mouse: the wheel scrolls the editor", w["mastery"].split("\n")[0] != before, (before, w["mastery"].split("\n")[0]))
 if (r := step("mouse-log")):
     check("mouse: a click in the tutor's log puts the keyboard at the prompt", r["focus"] == "prompt", r["focus"])
+if (r := step("mouse-answer")):
+    check("mouse: a click on the answer sheet focuses it", r["focus"] == "ed-answer" and "mastery" not in r["layout"], (r["focus"], r["layout"]))
 if (r := step("mouse-head")):
     check("mouse: a click on a pane's header focuses that pane", r["focus"] == "ed-mastery", r["focus"])
 if (r := step("card")):
@@ -196,7 +198,8 @@ if (r := step("card-opened")):
 if (r := step("card-bullet")):
     check("Alt+c makes a card from the bullet under the cursor", r["focus"] == "ed-cards" and "Is a second bullet started for me?" in r["cards"] and "Source: e2e-chapter/D2" in r["cards"], (r["focus"], r["cards"][-300:]))
 if (r := step("new-chapter")):
-    check("/mastery <title> opens a new chapter in mastery mode, as work in progress", r["heads"][0].startswith("1 Topics · E2E Chapter") and "work in progress" in r["heads"][0] and r["focus"] == "ed-mastery" and "mastery" in r["layout"] and r["panes"] == 2, (r["heads"], r["layout"], r["panes"]))
+    check("/mastery <title> opens a new chapter in mastery mode, as work in progress", r["heads"][0].startswith("1 Topics · E2E Chapter") and "work in progress" in r["heads"][0] and r["focus"] == "ed-mastery" and "mastery" in r["layout"] and r["panes"] == 3 and any(h.startswith("4 Excerpt") for h in r["heads"]), (r["heads"], r["layout"], r["panes"]))
+    check("editing shows the chapter text beside the topics, ready to edit", "what your topics are checked against" in " ".join(r["heads"]) and r["excerptEditor"].strip() != "", (r["heads"], r["excerptEditor"][:80]))
     check("template shown and the editor is ready to type", "## Topics" in r["mastery"] and "INSERT" in r["status"], (r["mastery"][:200], r["status"]))
     check("status message is cleared by the next command", "Anki" not in r["status"], r["status"])
 if (r := step("mastery-typed")):
@@ -215,9 +218,9 @@ if (r := step("ctrl-j")):
 if (r := step("ctrl-k")):
     check("Ctrl+k goes back up to the editor", r["focus"] == "ed-mastery", r["focus"])
 if (r := step("ctrl-l")):
-    check("Ctrl+l moves a pane to the right", r["focus"] == "ed-answer", r["focus"])
+    check("Ctrl+l moves from the topics to the chapter text", r["focus"] == "ed-excerpt", r["focus"])
 if (r := step("ctrl-h")):
-    check("Ctrl+h moves a pane to the left", r["focus"] == "ed-mastery", r["focus"])
+    check("Ctrl+h moves back to the topics", r["focus"] == "ed-mastery", r["focus"])
 if (r := step("ctrl-h-insert")):
     check("in insert mode Ctrl+h stays Vim's", r["focus"] == "ed-mastery" and "- abc" in r["mastery"] and "- abcd" not in r["mastery"], r["mastery"][-120:])
 if (r := step("vimrc")):
@@ -250,7 +253,7 @@ if (r := step("tree")):
     check("chapters are a tree: subject, then book, then chapters", "ostep › io" in side and side.index("os\n") < side.index("ostep › io") < side.index("e2e chapter") and "firmware" in side and "intel › portio" in side, r["side"][:400])
     check("a subject shows what is proven under it", any(l.strip().lower() == "firmware" and "/" in nxt for l, nxt in zip(r["side"].split("\n"), r["side"].split("\n")[1:])), r["side"][:300])
 if (r := step("study-again")):
-    check("Alt+m returns to the three panes", "mastery" not in r["layout"] and r["panes"] == 3, (r["layout"], r["panes"]))
+    check("Alt+m returns to studying: answer and tutor only", "mastery" not in r["layout"] and r["panes"] == 2, (r["layout"], r["panes"]))
 if (r := step("drill-tag")):
     check("tags listed", "e2e::flow 1" in log(r), log(r)[-300:])
     check("drill by tag prefix asks the tagged topic", "What does the e2e check prove?" in r["question"] and "#e2e" not in r["question"], r["question"])
@@ -261,7 +264,7 @@ if (r := step("goal-drilled")):
 if (r := step("goal-deleted")):
     check("goal removed", "Goal g5 removed" in log(r) and "g5" not in r["log"][-1].split("g4")[-1], r["log"][-1][-200:])
 if (r := step("excerpt-edit")):
-    check("excerpt edits in its own pane", r["focus"] == "ed-excerpt" and r["panes"] == 4 and "editing" in r["heads"][3], (r["focus"], r["heads"]))
+    check("excerpt edits in its own pane", r["focus"] == "ed-excerpt" and r["panes"] == 3 and any(h.startswith("4 Excerpt") and "editing" in h for h in r["heads"]), (r["focus"], r["heads"]))
 if (r := step("excerpt-read")):
     check("saved excerpt is rendered for reading", "The e2e excerpt body." in r["side"] and r["focus"] == "side-excerpt", r["side"][:200])
 if (r := step("switched")):
@@ -286,7 +289,7 @@ if (r := step("zoom")):
     check("zoom", r["zoom"] and "ZOOM" in r["status"], r["status"])
     check("palette closed by Escape", not r["palette"])
 if (r := step("focus-left")):
-    check("Alt+h moves focus left", r["focus"] == "ed-mastery" and not r["zoom"], r["focus"])
+    check("Alt+h moves focus left, from the side pane to the answer", r["focus"] == "ed-answer" and not r["zoom"], r["focus"])
 if (r := step("sync")):
     check("sync without a remote saves locally", "saved locally (no remote set)" in log(r), r["log"][-1])
 if (r := step("remote")):
@@ -567,7 +570,7 @@ check("two copies: a command-line import is refused while the app is open", read
 bad = [f for f in glob.glob(os.path.join(ROOT, "*", "data", "**", "*"), recursive=True) if os.path.isfile(f) and ("<<<<<<< " in open(f, errors="replace").read() or ".tmp-" in f)]
 check("no file is left with merge markers or half written", not bad, bad)
 
-for name, most in (("a", 5), ("b", 3), ("c", 2)):
+for name, most in (("a", 5), ("b", 3), ("c", 3)):
     try:
         n = int(open(os.path.join(ROOT, name, "editors.count")).read())
     except (FileNotFoundError, ValueError):

@@ -345,6 +345,12 @@ impl App {
     }
 
     pub fn focus(&self, pane: Pane) {
+        // A pane the current mode does not show hands over to the one that stands in for it.
+        let pane = match (pane, *self.layout.peek()) {
+            (Pane::Mastery, Layout::Study) => Pane::Answer,
+            (Pane::Answer, Layout::Mastery) => Pane::Tutor,
+            _ => pane,
+        };
         let (mut focus, mut prev, mut side) = (self.focus, self.prev_focus, self.side);
         if pane.is_side() && *side.peek() != Some(pane) {
             side.set(Some(pane));
@@ -396,15 +402,43 @@ impl App {
     }
 
     /// Switch layout, and remember it for this chapter.
+    /// Switch between studying (answer and tutor) and editing (topics beside
+    /// the chapter text), and remember it for this chapter.
     pub fn set_layout(&self, to: Layout) {
-        let mut layout = self.layout;
-        layout.set(to);
+        self.apply_layout(to);
         if let Some(c) = self.chapter.peek().clone() {
             Local::set(&format!("layout-{c}"), if to == Layout::Mastery { "mastery" } else { "study" });
         }
-        if to == Layout::Mastery {
-            let mut side = self.side;
-            side.set(None);
+    }
+
+    /// Editing shows the chapter text, open for editing, next to the topics;
+    /// studying puts both away, so nothing on screen gives the answer.
+    pub fn apply_layout(&self, to: Layout) {
+        let (mut layout, mut side, mut editing, mut version) = (self.layout, self.side, self.excerpt_edit, self.version);
+        let was = *layout.peek();
+        if was != to {
+            layout.set(to);
+        }
+        match to {
+            Layout::Mastery => {
+                if *side.peek() != Some(Pane::Excerpt) {
+                    side.set(Some(Pane::Excerpt));
+                }
+                if !*editing.peek() {
+                    editing.set(true);
+                }
+            }
+            // Reading the text while studying is the learner's own choice and is left alone.
+            Layout::Study if was == Layout::Study => {}
+            Layout::Study => {
+                if *side.peek() == Some(Pane::Excerpt) {
+                    side.set(None);
+                }
+                if *editing.peek() {
+                    editing.set(false);
+                    *version.write() += 1;
+                }
+            }
         }
     }
 

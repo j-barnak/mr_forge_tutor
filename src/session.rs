@@ -38,8 +38,9 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/vet", "", "Go through the cards waiting to be read and approved; Alt+v vets the card you are on"),
     ("/send", "[all]", "Send the vetted card you are on to Anki; `all` sends every vetted card"),
     ("/anki", "[status]", "Your Anki cards: to vet, drafts, vetted, sent. `status` checks the connection and cards that keep lapsing"),
-    ("/mastery", "[title]", "Write topics beside the book: editor above, commands below. A title starts or opens that chapter"),
-    ("/study", "", "Back to the three panes: topics, answer, tutor"),
+    ("/mastery", "[title]", "Editing: your topics beside the chapter text, commands below. A title starts or opens that chapter (`/edit` is the same)"),
+    ("/text", "[title]", "Editing, with the cursor in the chapter text: paste or type what the topics are checked against"),
+    ("/study", "", "Studying: just the answer sheet and the tutor"),
     ("/focus", "", "The pane you are in fills the window; again to return"),
     ("/wip", "", "Save this chapter as work in progress: its topics are not asked yet"),
     ("/done", "", "Save this chapter as finished: its topics go into rotation"),
@@ -287,6 +288,13 @@ async fn ask_card(app: App, key: String, mode: &str, form: &str) {
         app.set_phase(Phase::Idle);
         return;
     };
+    // A question is answered from memory: editing, with its topics and text on screen, gives way to studying.
+    if *app.layout.peek() == Layout::Mastery {
+        if let Some(c) = app.ed_left.peek().clone() {
+            let _ = c.command("stopinsert").await;
+        }
+        app.set_layout(Layout::Study);
+    }
     // The excerpt stays shut while a question is open.
     if *app.side.peek() == Some(Pane::Excerpt) {
         app.close_side();
@@ -918,8 +926,7 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
     prev.set(old);
     chapter.set(Some(slug.to_string()));
     Local::set("chapter", slug);
-    let mut layout = app.layout;
-    layout.set(if Local::get(&format!("layout-{slug}")).as_deref() == Some("mastery") { Layout::Mastery } else { Layout::Study });
+    app.apply_layout(if Local::get(&format!("layout-{slug}")).as_deref() == Some("mastery") { Layout::Mastery } else { Layout::Study });
     let registered = app.sync_mastery(slug);
     let open = matches!(*app.phase.peek(), Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Grading(_) | Phase::Dumping { .. });
     app.say(&match (registered, open) {
@@ -1411,7 +1418,14 @@ async fn card_topic(app: App, words: &str) -> Result<(Option<Card>, String, Vec<
     }
     let last = app.recent.peek().last().and_then(|k| state_card(k)).map(|c| from(c, String::new()));
     // In the Topics pane the bullet under the cursor is what was pointed at; elsewhere an open question comes first.
-    let found = if *app.focus.peek() == Pane::Mastery { bullet.or(open).or(last) } else { open.or(bullet).or(last) };
+    // While studying the topics are put away, so a bullet is only meant while editing.
+    let found = if *app.layout.peek() != Layout::Mastery {
+        open.or(last).or(bullet)
+    } else if *app.focus.peek() == Pane::Mastery {
+        bullet.or(open).or(last)
+    } else {
+        open.or(bullet).or(last)
+    };
     Ok(found.unwrap_or((None, String::new(), Vec::new(), String::new())))
 }
 
@@ -1920,7 +1934,24 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/anki" if arg.trim() == "status" => cmd_anki(app).await,
         "/anki" => open_cards(app),
         "/go" => handle_key(app, arg),
-        "/mastery" => cmd_mastery(app, arg).await,
+        "/mastery" | "/edit" => cmd_mastery(app, arg).await,
+        // The chapter text: the other half of editing a chapter.
+        "/text" => {
+            if *app.layout.peek() != Layout::Mastery || !arg.trim().is_empty() {
+                cmd_mastery(app, arg).await;
+            }
+            if *app.layout.peek() == Layout::Mastery {
+                if let Some(c) = app.ed_left.peek().clone() {
+                    let _ = c.command("stopinsert").await;
+                }
+                app.apply_layout(Layout::Mastery);
+                app.focus(Pane::Excerpt);
+            }
+        }
+        "/excerpt" if *app.layout.peek() == Layout::Mastery => {
+            app.apply_layout(Layout::Mastery);
+            app.focus(Pane::Excerpt);
+        }
         "/study" => {
             app.set_layout(Layout::Study);
             app.focus(Pane::Tutor);
@@ -2084,12 +2115,25 @@ pub async fn run_command(app: App, input: String, echo: bool) {
 pub fn handle_key(app: App, key: &str) {
     let side = *app.side.peek();
     let focus = *app.focus.peek();
-    let mut order = vec![Pane::Mastery, Pane::Answer];
+    let editing = *app.layout.peek() == Layout::Mastery;
+    // Left to right: what the mode shows, then the side pane.
+    let mut order = vec![if editing { Pane::Mastery } else { Pane::Answer }];
     order.extend(side);
     let column = |p: Pane| if p == Pane::Tutor { Pane::Answer } else { p };
     match key {
-        "1" => app.focus(Pane::Mastery),
-        "2" => app.focus(Pane::Answer),
+        // Topics live in editing, the answer sheet in studying: asking for one goes there.
+        "1" => {
+            if !editing && app.chapter.peek().is_some() {
+                app.set_layout(Layout::Mastery);
+            }
+            app.focus(Pane::Mastery);
+        }
+        "2" => {
+            if editing {
+                app.set_layout(Layout::Study);
+            }
+            app.focus(Pane::Answer);
+        }
         "3" => app.focus(Pane::Tutor),
         "4" => run_quiet(app, "/excerpt".into()),
         // Again from inside the pane: back and forth between the list and the editor.
@@ -2120,7 +2164,6 @@ pub fn handle_key(app: App, key: &str) {
                 app.focus(Pane::Home);
             }
         }
-        "h" | "l" if *app.layout.peek() == Layout::Mastery => {}
         "h" | "l" => {
             let at = order.iter().position(|p| *p == column(focus)).unwrap_or(0) as i32;
             let to = (at + if key == "h" { -1 } else { 1 }).clamp(0, order.len() as i32 - 1);
