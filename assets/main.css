@@ -143,9 +143,10 @@ body.dragging { user-select: none; }
 .queued { display: flex; gap: 8px; align-items: center; padding: 4px 12px; border-top: 1px solid var(--border-subtle); font-size: 12px; }
 .queued .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .queued button { background: transparent; border: 0; color: var(--text-3); cursor: pointer; text-decoration: underline; }
-.slash { border-top: 1px solid var(--border-subtle); background: var(--bg-raised); max-height: 168px; overflow: hidden; }
+.slash { border-top: 1px solid var(--border-subtle); background: var(--bg-raised); max-height: 190px; overflow: hidden; }
 .slash div { display: flex; gap: 12px; padding: 2px 12px; font-size: 12px; white-space: nowrap; }
-.slash div:first-child { background: var(--bg-selected); }
+.slash div.on { background: var(--bg-selected); }
+.slash div:not(.tabhint) { cursor: pointer; } .slash div:not(.tabhint):hover { background: var(--bg-selected); }
 .slash .cmd { font-family: var(--font-mono); color: var(--text-1); min-width: 22ch; }
 .slash .what { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
 .prompt { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; background: var(--bg-raised); border-top: 1px solid var(--border-strong); }

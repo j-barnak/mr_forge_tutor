@@ -56,6 +56,20 @@
     attempt();
   };
 
+  // A click anywhere in a pane puts the keyboard there: on its header, its
+  // empty space or its text. Selecting text to copy is left alone.
+  window.addEventListener("click", (e) => {
+    const t = e.target;
+    if (!t.closest) return;
+    const pane = t.closest(".pane");
+    if (!pane || t.closest(".nv, input, textarea, button, select, a, [tabindex]")) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    const into = [...pane.querySelectorAll(".nv, textarea, input, [tabindex]")]
+      .find((el) => el.offsetParent !== null && getComputedStyle(el).visibility !== "hidden");
+    if (into) into.focus();
+  });
+
   // The log follows new text unless the reader has scrolled up.
   window.forgeFollow = (reset) => {
     const log = document.getElementById("log");

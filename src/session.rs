@@ -82,6 +82,66 @@ pub const LEADER: &[(&str, &[(&str, &str, &str)])] = &[
     ("App", &[("p", "all commands", "palette"), ("y", "sync", "/sync"), ("R", "sync remote", "/remote "), ("K", "API key", "/key"), ("v", "settings", "/set"), ("V", "Vim settings", "/vimrc"), ("T", "light / dark", "theme"), ("X", "stop tutor", "/stop"), ("?", "help", "/help")]),
 ];
 
+/// What Tab offers for the text typed at the prompt: `(completed text, shown as, what it is)`.
+/// Command names first; after a command, what that command takes (chapters, tags, its own words).
+pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
+    let Some(rest) = typed.strip_prefix('/') else { return Vec::new() };
+    let lower = typed.to_lowercase();
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    // Still on the command itself (two-word commands such as `/drill goals` included).
+    for (name, args, what) in COMMANDS {
+        if name.starts_with(lower.trim_end()) && !(lower.ends_with(' ') && *name == lower.trim_end()) {
+            out.push((format!("{name} "), format!("{name} {args}").trim_end().to_string(), what.to_string()));
+        }
+    }
+    let Some((cmd, arg)) = rest.split_once(' ') else { return out };
+    let (cmd, arg) = (cmd.to_lowercase(), arg.trim_start().to_lowercase());
+    let mut offer = |word: &str, what: &str| {
+        if word.to_lowercase().contains(&arg) && word.to_lowercase() != arg {
+            out.push((format!("/{cmd} {word}"), word.to_string(), what.to_string()));
+        }
+    };
+    let chapters = |offer: &mut dyn FnMut(&str, &str)| {
+        for slug in app.ws.peek().chapters() {
+            offer(&app.title(&slug), "chapter");
+        }
+    };
+    let tags = |offer: &mut dyn FnMut(&str, &str)| {
+        let state = app.state.peek();
+        let mut seen = std::collections::BTreeSet::new();
+        for c in state.live_cards().filter(|c| c.kind == "drill") {
+            for t in &c.tags {
+                // Every level of a tag can be drilled: os, os::ostep, os::ostep::io.
+                let parts: Vec<&str> = t.split("::").collect();
+                for n in 1..=parts.len() {
+                    seen.insert(parts[..n].join("::"));
+                }
+            }
+        }
+        for t in seen {
+            offer(&t, "tag");
+        }
+    };
+    match cmd.as_str() {
+        "open" | "mastery" => chapters(&mut offer),
+        "drill" | "drill-code" | "dump" => {
+            offer("all", "every chapter");
+            tags(&mut offer);
+            chapters(&mut offer);
+        }
+        "tag" => tags(&mut offer),
+        "card" => [("suggest", "the tutor suggests a Front and a Back"), ("front", "the tutor suggests a Front"), ("back", "the tutor suggests a Back")].iter().for_each(|(w, d)| offer(w, d)),
+        "send" => offer("all", "every vetted card"),
+        "anki" => offer("status", "connection and cards that keep lapsing"),
+        "excerpt" => offer("edit", "change the chapter text"),
+        "key" => offer("clear", "remove the stored key"),
+        "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "model", "deck", "theme", "auto-sync"].iter().for_each(|w| offer(w, "setting")),
+        _ => {}
+    }
+    out.truncate(40);
+    out
+}
+
 pub fn go(app: App, fut: impl Future<Output = ()> + 'static) {
     let t = spawn_forever(fut);
     // While the tutor is streaming, that stream stays the one Alt+. stops.

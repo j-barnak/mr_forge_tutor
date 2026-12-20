@@ -306,13 +306,19 @@ fn TutorDock() -> Element {
         document::eval("window.forgeFollow && window.forgeFollow()");
     });
 
-    let matches: Vec<&(&str, &str, &str)> = if text.starts_with('/') && !masked {
-        let typed = text.trim_end().to_lowercase();
-        COMMANDS.iter().filter(|(name, _, _)| name.starts_with(&typed) || typed.starts_with(&format!("{name} "))).take(7).collect()
-    } else {
+    // Tab completion. While Tab is cycling, the list stays that of the text the cycle began from.
+    let mut cycle = use_signal(|| None::<(String, usize)>);
+    let cycling = cycle();
+    let offers: Vec<(String, String, String)> = if masked {
         Vec::new()
+    } else {
+        session::complete(app, cycling.as_ref().map(|c| c.0.as_str()).unwrap_or(&text))
     };
-    let first = matches.first().map(|m| m.0.to_string());
+    let chosen = cycling.as_ref().map(|c| c.1);
+    // Seven rows around the chosen one.
+    let from = chosen.map_or(0, |i| i.saturating_sub(6));
+    let matches: Vec<(usize, &(String, String, String))> = offers.iter().enumerate().skip(from).take(7).collect();
+    let offers_tab = offers.clone();
 
     let mut send = move || {
         let text = input.peek().clone();
@@ -337,11 +343,26 @@ fn TutorDock() -> Element {
             }
             Key::Tab => {
                 e.prevent_default();
-                if let Some(name) = &first {
-                    if input.peek().len() < name.len() {
-                        input.set(format!("{name} "));
-                    }
+                let n = offers_tab.len();
+                if n == 0 {
+                    return;
                 }
+                let back = e.modifiers().contains(Modifiers::SHIFT);
+                let now = cycle.peek().clone();
+                let (base, at) = match now {
+                    Some((base, i)) => (base, (i + if back { n - 1 } else { 1 }) % n),
+                    None if n == 1 => {
+                        // Only one thing it can be: finish it, ready for what comes next.
+                        input.set(offers_tab[0].0.clone());
+                        return;
+                    }
+                    None => {
+                        let base = input.peek().clone();
+                        (base, 0)
+                    }
+                };
+                cycle.set(Some((base, at)));
+                input.set(offers_tab[at].0.clone());
             }
             Key::ArrowUp if empty => {
                 if let Some(last) = history.peek().last() {
@@ -391,12 +412,14 @@ fn TutorDock() -> Element {
             }
             if !matches.is_empty() {
                 div { class: "slash",
-                    for (name, args, what) in matches.iter() {
-                        div {
-                            span { class: "cmd", "{name} {args}" }
+                    for (i, (_, shown, what)) in matches.iter() {
+                        div { key: "{i}", class: if chosen == Some(*i) || (chosen.is_none() && *i == 0) { "on" } else { "" },
+                            onclick: { let pick = offers[*i].0.clone(); move |_| { cycle.set(None); input.set(pick.clone()); document::eval("window.forgeFocus('prompt')"); } },
+                            span { class: "cmd", "{shown}" }
                             span { class: "what", "{what}" }
                         }
                     }
+                    if offers.len() > 1 { div { class: "tabhint", span { class: "what", "Tab next · Shift+Tab back · {offers.len()} matches" } } }
                 }
             }
             div { class: "prompt",
@@ -417,7 +440,7 @@ fn TutorDock() -> Element {
                         placeholder: if (app.layout)() == Layout::Mastery { "/wip  /done  /study  /history  /help" } else { "/next  /drill  /drill-code  /review  /help" },
                         spellcheck: "false",
                         value: "{text}",
-                        oninput: move |e| input.set(e.value()),
+                        oninput: move |e| { cycle.set(None); input.set(e.value()); },
                         onkeydown,
                     }
                 }

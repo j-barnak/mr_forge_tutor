@@ -132,6 +132,27 @@ if (r := step("today")):
     check("today pane focused", r["focus"] == "side-today", r["focus"])
     check("today shows due load and recall counts", "due, about" in r["side"] and "recalls today · 1 passed" in r["side"], r["side"][:400])
     check("today shows elaboration and retention", "Elaborated after a pass" in r["side"] and "true retention" in r["side"])
+if (r := step("tab-first")):
+    check("Tab offers every command that fits and takes the first", r["input"] == "/drill " and r["slash"][0].startswith("> /drill") and any("/drill-code" in x for x in r["slash"]) and "Tab next" in r["slash"][-1], (r["input"], r["slash"]))
+if (r := step("tab-second")):
+    check("Tab again moves to the next match", r["input"] == "/drill-code " and r["slash"][1].startswith("> /drill-code"), (r["input"], r["slash"]))
+if (r := step("tab-back")):
+    check("Shift+Tab goes back", r["input"] == "/drill ", r["input"])
+if (r := step("tab-chapter")):
+    check("Tab completes a chapter by part of its name", r["input"].startswith("/open ") and "crypto" in r["input"].lower() and len(r["input"]) > len("/open crypto") + 5 and all("chapter" in x for x in r["slash"][:-1]), (r["input"], r["slash"]))
+if (r := step("tab-tag")):
+    check("Tab completes a tag at any level", r["input"] == "/drill firmware::intel", (r["input"], r["slash"]))
+if (r := step("tab-single")):
+    check("a single match is finished with a space, ready for what follows", r["input"] == "/history ", r["input"])
+if (r := step("mouse-editor")):
+    check("mouse: a click in an editor focuses it and puts the cursor there", r["focus"] == "ed-mastery" and r["cursorTop"] == "140px", (r["focus"], r["cursorTop"]))
+    before = r["mastery"].split("\n")[0]
+    if (w := step("mouse-wheel")):
+        check("mouse: the wheel scrolls the editor", w["mastery"].split("\n")[0] != before, (before, w["mastery"].split("\n")[0]))
+if (r := step("mouse-log")):
+    check("mouse: a click in the tutor's log puts the keyboard at the prompt", r["focus"] == "prompt", r["focus"])
+if (r := step("mouse-head")):
+    check("mouse: a click on a pane's header focuses that pane", r["focus"] == "ed-mastery", r["focus"])
 if (r := step("card")):
     check("card editor focused", r["focus"] == "ed-cards", r["focus"])
     # The new card is the last one; it starts from the topic the cursor is on or the one asked last.

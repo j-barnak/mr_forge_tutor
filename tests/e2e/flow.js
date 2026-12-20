@@ -1,5 +1,5 @@
 // The app with no API key: your own bullets as questions, self-graded.
-window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
+window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel }) => {
   await wait(600);
   snap("start");
   // Home: move to another chapter, open it, come back by key.
@@ -100,6 +100,41 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   alt("7");
   await wait(900);
   snap("today");
+
+  // Tab completes commands, then what a command takes; Shift+Tab goes back.
+  await type("/dri");
+  key("Tab");
+  await wait(300);
+  snap("tab-first");
+  key("Tab");
+  await wait(300);
+  snap("tab-second");
+  key("Tab", { shiftKey: true });
+  await wait(300);
+  snap("tab-back");
+  await type("/open crypto");
+  key("Tab");
+  await wait(300);
+  snap("tab-chapter");
+  await type("/drill firmware::in");
+  key("Tab");
+  await wait(300);
+  snap("tab-tag");
+  await type("/histo");
+  key("Tab");
+  await wait(300);
+  snap("tab-single");
+  await type("");
+  // The mouse works in every pane: a click puts the cursor there, the wheel scrolls.
+  await click("#ed-mastery", 120, 150);
+  snap("mouse-editor");
+  await wheel("#ed-mastery", 120, 150, 5);
+  snap("mouse-wheel");
+  await click("#log", 30, 30);
+  snap("mouse-log");
+  await click(".pane-head", 20, 5);
+  snap("mouse-head");
+  await keys("gg");
 
   // Cards: start one from the last topic, add highlighted code, lint, preview.
   await prompt("/card", 1500);
