@@ -306,6 +306,10 @@ pub struct State {
     pub goals_mastered: BTreeMap<String, DateTime<Utc>>,
     /// Chapters still being written: their topics are not asked.
     pub wip: std::collections::BTreeSet<String>,
+    /// Chapters whose text is missing: a topic cannot be checked without it, so
+    /// none of theirs is asked. Not part of the log: whoever holds the state
+    /// fills this in from the files (`Workspace::without_text`).
+    pub no_text: std::collections::BTreeSet<String>,
 }
 
 impl State {
@@ -400,7 +404,7 @@ impl State {
     }
 
     pub fn live_cards(&self) -> impl Iterator<Item = &Card> {
-        self.cards.values().filter(|c| !c.retired && !self.wip.contains(&c.chapter))
+        self.cards.values().filter(|c| !c.retired && !self.wip.contains(&c.chapter) && !self.no_text.contains(&c.chapter))
     }
 
     /// Next free id with this prefix in a chapter (`D7` after `D6`).
@@ -436,6 +440,23 @@ mod tests {
         )
         .unwrap();
         (dir, log, Scheduler::new(&Config::default()).unwrap())
+    }
+
+    #[test]
+    fn a_chapter_without_its_text_is_not_asked_and_keeps_its_history() {
+        let (_d, log, sched) = setup();
+        let mut state = State::replay(&log.events, &sched);
+        assert_eq!(state.live_cards().count(), 1);
+        state.no_text.insert("ch".into());
+        assert_eq!(state.live_cards().count(), 0, "no text, no question");
+        assert_eq!(state.cards.len(), 1, "the topic and its history are kept");
+        // Nothing of it is picked by a drill, by the next-in-order question, or counted as due.
+        for scope in [crate::drill::Scope::All, crate::drill::Scope::Chapter("ch".into())] {
+            assert!(crate::drill::pick(&state, &sched, &scope, Utc::now(), &[], 0.5).is_none());
+            assert!(crate::drill::pool(&state, &scope).is_empty());
+        }
+        state.no_text.clear();
+        assert_eq!(state.live_cards().count(), 1, "back in rotation once the text is there");
     }
 
     #[test]

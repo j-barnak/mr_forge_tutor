@@ -108,6 +108,16 @@ name = "".join(c if c.isalnum() or c == "." else "_" for c in topics)
 drafts = os.path.join(root, "config", "mr_forge_fire", "drafts")
 os.makedirs(drafts, exist_ok=True)
 open(os.path.join(drafts, name), "w").write(open(topics).read().rstrip("\n") + "\n- Recovered from the safety copy?\n")
+# The same for the chapter text: unsaved text is waiting too.
+text = os.path.join(root, "data", "chapters", "e2e-chapter", "EXCERPT.md")
+name = "".join(c if c.isalnum() or c == "." else "_" for c in text)
+open(os.path.join(drafts, name), "w").write(open(text).read().rstrip("\n") + "\nRecovered chapter text.\n")
+# And a finished chapter lost its text behind the app's back: only its heading is left.
+lost = sorted(d for d in os.listdir(os.path.join(root, "data", "chapters")) if d not in ("e2e-chapter", "comparch-14-2-transistors"))[0]
+path = os.path.join(root, "data", "chapters", lost, "EXCERPT.md")
+head = open(path).read().split("\n")[0]
+open(path, "w").write(head + "\n")
+open(os.path.join(root, "broken-pair"), "w").write(lost + "\n" + head.lstrip("# ").strip())
 PY
 # While it runs, a second copy and a command-line import are tried on the same data.
 during_a3() {

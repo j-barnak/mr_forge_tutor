@@ -63,7 +63,13 @@ fn LeftPane() -> Element {
             let proven = topics.iter().filter(|k| k.spaced(rule)).count();
             if state.wip.contains(c) {
                 let written = std::fs::read_to_string(app.ws.peek().mastery(c)).map(|t| forge_core::mastery::parse(&t).topics.len()).unwrap_or(0);
-                (format!("Topics · {}", app.title(c)), format!("work in progress · {written} topics · Alt+f finishes"))
+                let then = match app.needs(c) {
+                    Some(half) => half.to_string(),
+                    None => "Alt+f finishes".to_string(),
+                };
+                (format!("Topics · {}", app.title(c)), format!("work in progress · {written} topics · {then}"))
+            } else if state.no_text.contains(c) {
+                (format!("Topics · {}", app.title(c)), "needs text · not asked until it is added".to_string())
             } else {
                 (format!("Topics · {}", app.title(c)), format!("{proven} of {} proven", topics.len()))
             }
@@ -472,10 +478,41 @@ fn ExcerptView() -> Element {
                     ed.set(Some(c.clone()));
                     spawn(theme_editor(c, app.cfg.peek().theme.clone()));
                 },
-                on_saved: move |_| {
-                    let (mut version, mut dirty) = (app.version, app.dirty);
-                    *version.write() += 1;
-                    *dirty.write() += 1;
+                on_saved: {
+                    let slug = slug.clone();
+                    move |auto: bool| {
+                        let (mut version, mut dirty) = (app.version, app.dirty);
+                        *version.write() += 1;
+                        *dirty.write() += 1;
+                        let had = !app.state.peek().no_text.contains(&slug);
+                        let has = app.ws.peek().has_text(&slug);
+                        // A finished chapter is never left without its text: what was there comes back.
+                        if had && !has && !app.is_wip(&slug) {
+                            let last = app.history().list(&crate::app::text_name(&slug)).first().and_then(|v| std::fs::read_to_string(&v.path).ok());
+                            if let (Some(text), Some(c)) = (last, app.ed_excerpt.peek().clone()) {
+                                spawn(async move {
+                                    if c.set_text(&text).await.is_ok() {
+                                        app.note("A chapter needs its text: its topics are checked against it. The text was put back. `/wip` first if you mean to replace it.");
+                                    }
+                                    app.refresh_text();
+                                });
+                                return;
+                            }
+                        }
+                        app.refresh_text();
+                        if has {
+                            if !auto || !had {
+                                app.keep_text_history(&slug, if auto { "autosaved" } else { "saved" });
+                            }
+                            if !had {
+                                app.sync_mastery(&slug);
+                                app.say("Text saved · this chapter's topics can be checked now");
+                            } else if !auto && (app.message.peek().is_empty() || app.message.peek().starts_with("Text saved")) {
+                                // A plain confirmation never replaces what a command just reported.
+                                app.say("Text saved");
+                            }
+                        }
+                    }
                 },
                 on_problem: move |text: String| editor_problem(app, &text),
                 on_recovered: move |_| app.note("Unsaved excerpt text from last time was brought back. `:w` keeps it, `u` undoes."),
@@ -1276,7 +1313,9 @@ fn HomeView() -> Element {
         .filter(|(title, slug, ..)| needle.is_empty() || title.to_lowercase().contains(&needle) || paths[slug].join("::").to_lowercase().contains(&needle))
         .map(|(title, slug, n, p, d)| (slug, title, n, p, d))
         .collect();
-    let wip: std::collections::BTreeSet<String> = state.wip.clone();
+    let no_text = state.no_text.clone();
+    // A chapter missing a half is unfinished, and listed with the work in progress at the top.
+    let wip: std::collections::BTreeSet<String> = state.wip.union(&state.no_text).cloned().collect();
     let place = |slug: &str| paths.get(slug).cloned().unwrap_or_default();
     rows.sort_by_key(|r| {
         let path = place(&r.0);
@@ -1393,7 +1432,11 @@ fn HomeView() -> Element {
                         onclick: { let slug = slug.clone(); move |_| { sel.set(Some(i)); if i == at { open(Some(slug.clone())); } } },
                         span { class: "t", "{title}" }
                         if Some(slug) == current.as_ref() { span { class: "w", "open" } }
-                        if wip.contains(slug) {
+                        if no_text.contains(slug) {
+                            span { class: "w wip", "needs text" }
+                        } else if wip.contains(slug) && *n == 0 {
+                            span { class: "w wip", "needs topics" }
+                        } else if wip.contains(slug) {
                             span { class: "w wip", "in progress · {n} topics" }
                         } else {
                             if made[i] > 0 { span { class: "w", if made[i] == 1 { "1 card" } else { "{made[i]} cards" } } }

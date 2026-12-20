@@ -50,6 +50,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/open", "[chapter]", "Switch chapter (no name: pick from the list)"),
     ("/new", "<title>", "Create a chapter"),
     ("/chapters", "", "List chapters"),
+    ("/paste", "[replace|add]", "Put the clipboard in as this chapter's text"),
     ("/excerpt", "[edit]", "Show the chapter text answers are checked against, or edit it"),
     ("/goals", "", "Goals and what is mastered"),
     ("/today", "", "Daily tracker"),
@@ -135,6 +136,7 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
         "send" => offer("all", "every vetted card"),
         "anki" => offer("status", "connection and cards that keep lapsing"),
         "excerpt" => offer("edit", "change the chapter text"),
+        "paste" => [("replace", "put the clipboard in place of the text that is there"), ("add", "put the clipboard after the text that is there")].iter().for_each(|(w, d)| offer(w, d)),
         "key" => offer("clear", "remove the stored key"),
         "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "model", "deck", "theme", "auto-sync"].iter().for_each(|w| offer(w, "setting")),
         _ => {}
@@ -648,8 +650,20 @@ async fn cmd_drill(app: App, arg: &str) {
     };
     match picked {
         Some(key) => ask_card(app, key, "drill", "recall").await,
-        None => app.note(&format!("No topics in {}. Write your questions as bullets in the Topics pane (`Alt+1`) and save.", scope.label())),
+        None => nothing_to_ask(app, &scope.label()),
     }
+}
+
+/// Why a drill found nothing: often a chapter whose text is missing.
+fn nothing_to_ask(app: App, scope: &str) {
+    let waiting: Vec<String> = app.state.peek().no_text.iter().map(|c| app.title(c)).collect();
+    if waiting.is_empty() {
+        return app.note(&format!("No topics in {scope}. Write your questions as bullets in the Topics pane (`Alt+1`) and save."));
+    }
+    app.note(&format!(
+        "No topics to ask in {scope}. A topic is only asked when its chapter has text to check it against; without text: **{}**. `/text <chapter>` adds it.",
+        waiting.join(", ")
+    ));
 }
 
 /// A coded drill: the concept plus a small program the learner writes and runs.
@@ -670,7 +684,7 @@ async fn cmd_drill_code(app: App, arg: &str) {
             ask_card(app, key, "drill", "code").await;
             app.say(&if done == total { format!("Every topic in {} has been coded once · going round again", scope.label()) } else { format!("{done} of {total} topics coded in {}", scope.label()) });
         }
-        None => app.note(&format!("No topics in {}. Write your questions as bullets in the Topics pane (`Alt+1`) and save.", scope.label())),
+        None => nothing_to_ask(app, &scope.label()),
     }
 }
 
@@ -1000,6 +1014,20 @@ async fn cmd_status(app: App, wip: bool) {
             return app.error(&format!("Could not save the topics, so nothing was changed. ({e})"));
         }
     }
+    if let (true, Some(c)) = (*app.excerpt_edit.peek(), app.ed_excerpt.peek().clone()) {
+        let _ = c.save().await;
+    }
+    app.refresh_text();
+    // A chapter is finished only as a pair: its text, and at least one topic written from it.
+    if !wip {
+        match app.needs(&chapter) {
+            Some("needs text") => {
+                return app.note("Not finished yet: this chapter has no text. Its topics are checked against the text, so paste it first (`/text`), then `/done`.");
+            }
+            Some(_) => return app.note("Not finished yet: this chapter has no topics. Write at least one bullet under `## Topics`, then `/done`."),
+            None => {}
+        }
+    }
     app.keep_history(&chapter, if wip { "work in progress" } else { "finished" });
     if app.is_wip(&chapter) != wip {
         app.record(Event::ChapterStatus { chapter: chapter.clone(), wip });
@@ -1015,6 +1043,75 @@ async fn cmd_status(app: App, wip: bool) {
         Some(summary) => format!("Finished · {n} topics in rotation · {}", summary.trim_start_matches("Topics: ")),
         None => format!("Finished · {n} topics in rotation"),
     });
+}
+
+/// Name, once, the finished chapters that lost a half: at start and after
+/// anything arrives from another computer. Their topics wait until repaired.
+pub fn pair_check(app: App) {
+    app.refresh_text();
+    let ws = app.ws.peek().clone();
+    let broken: Vec<String> = ws
+        .chapters()
+        .into_iter()
+        .filter(|c| !app.is_wip(c))
+        .filter_map(|c| app.needs(&c).map(|half| format!("**{}** {half}", app.title(&c))))
+        .collect();
+    let told = broken.join("\n");
+    if Local::get("pair-told").unwrap_or_default() == told {
+        return;
+    }
+    Local::set("pair-told", &told);
+    if !broken.is_empty() {
+        app.note(&format!(
+            "A chapter is its text and its topics together. Not asked until repaired (history is kept): {}. Open one and use `/text` or `/mastery`; `/history` has earlier versions.",
+            broken.join(" · ")
+        ));
+    }
+}
+
+/// Put the clipboard in as the chapter's text. Text already there is only
+/// replaced or added to when asked, and is kept in history first.
+async fn cmd_paste(app: App, arg: &str) {
+    let Some(chapter) = chapter_or_note(app) else { return };
+    let Some(any) = app.editors().into_iter().next() else {
+        return app.note("No editor is open to read the clipboard with. `Alt+m` opens editing; `Ctrl+Shift+V` pastes at the cursor.");
+    };
+    let clip = any.lua("return vim.fn.getreg('+')", vec![]).await.ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    if clip.trim().is_empty() {
+        return app.note("The clipboard is empty or could not be read. Copy the chapter first; `Ctrl+Shift+V` in the text pane also pastes at the cursor.");
+    }
+    let open = *app.excerpt_edit.peek();
+    if let (true, Some(c)) = (open, app.ed_excerpt.peek().clone()) {
+        let _ = c.save().await;
+    }
+    let path = app.ws.peek().excerpt(&chapter);
+    let now = std::fs::read_to_string(&path).unwrap_or_default();
+    let has = !excerpt_is_blank(&now);
+    let arg = arg.trim();
+    if has && !matches!(arg, "replace" | "add") {
+        return app.note("This chapter already has text. `/paste replace` puts the clipboard in its place, `/paste add` puts it after; the text as it is now stays in `/history`.");
+    }
+    app.keep_text_history(&chapter, "before paste");
+    // The heading and source line at the top are the chapter's name: they stay.
+    let head: Vec<&str> = now.lines().take_while(|l| excerpt_is_blank(l)).collect();
+    let head = if head.iter().any(|l| l.starts_with("# ")) { head.join("\n").trim_end().to_string() } else { format!("# {}", app.title(&chapter)) };
+    let text = if has && arg == "add" { format!("{}\n\n{}\n", now.trim_end(), clip.trim()) } else { format!("{head}\n\n{}\n", clip.trim()) };
+    let done = match (open, app.ed_excerpt.peek().clone()) {
+        (true, Some(c)) => c.set_text(&text).await.map_err(|e| e.to_string()),
+        _ => write_atomic(&path, &text).map_err(|e| format!("{e:#}")),
+    };
+    match done {
+        Ok(()) => {
+            app.refresh_text();
+            app.keep_text_history(&chapter, "pasted");
+            app.sync_mastery(&chapter);
+            let (mut v, mut dirty) = (app.version, app.dirty);
+            *v.write() += 1;
+            *dirty.write() += 1;
+            app.say(&format!("Chapter text {} · {} words", if has && arg == "add" { "added to" } else { "set" }, text.split_whitespace().count()));
+        }
+        Err(e) => app.error(&format!("Could not save the chapter text, so nothing was changed. ({e})")),
+    }
 }
 
 /// Set the open chapter's tags, which is also its place in the chapter tree.
@@ -1055,14 +1152,14 @@ async fn cmd_history(app: App, arg: &str) {
     let Some(chapter) = chapter_or_note(app) else { return };
     let versions = app.history().list(&topics_name(&chapter));
     if versions.is_empty() {
-        return app.note("No earlier versions of this chapter's topics yet. One is kept each time you save.");
+        return app.note("No earlier versions of this chapter yet. One is kept each time you save, topics and text together.");
     }
     let when = |at: chrono::DateTime<Utc>| {
         let local = at.with_timezone(&chrono::Local);
         if local.date_naive() == chrono::Local::now().date_naive() { local.format("today %H:%M").to_string() } else { local.format("%-d %b %H:%M").to_string() }
     };
     let Ok(n) = arg.trim().parse::<usize>() else {
-        let mut md = String::from("**Earlier versions** (`/history <number>` brings one back; the current text is kept first)\n\n");
+        let mut md = String::from("**Earlier versions** (`/history <number>` brings one back, topics and chapter text together; what is there now is kept first)\n\n");
         for (i, v) in versions.iter().enumerate() {
             let text = std::fs::read_to_string(&v.path).unwrap_or_default();
             md.push_str(&format!("{}. {} · {} · {} topics\n", i + 1, when(v.at), v.note, mastery::parse(&text).topics.len()));
@@ -1081,11 +1178,34 @@ async fn cmd_history(app: App, arg: &str) {
             return app.error(&format!("Could not save the current topics first, so nothing was changed. ({e})"));
         }
     }
+    if let (true, Some(c)) = (*app.excerpt_edit.peek(), app.ed_excerpt.peek().clone()) {
+        let _ = c.save().await;
+    }
+    // The chapter text as it stood with those topics, which lasted until the
+    // next version of them was kept: the pair goes back together.
+    let until = n.checked_sub(2).and_then(|i| versions.get(i)).map(|next| next.at).unwrap_or_else(Utc::now);
+    let old_text = app
+        .history()
+        .list(&crate::app::text_name(&chapter))
+        .into_iter()
+        .find(|t| t.at < until)
+        .and_then(|t| std::fs::read_to_string(&t.path).ok())
+        .filter(|t| !excerpt_is_blank(t));
     app.keep_history(&chapter, "before restore");
     let done = match app.ed_left.peek().clone() {
         Some(c) => c.set_text(&text).await.map_err(|e| e.to_string()),
         None => write_atomic(&app.ws.peek().mastery(&chapter), &text).map_err(|e| format!("{e:#}")),
     };
+    let done = match (done, old_text) {
+        (Ok(()), Some(old)) if std::fs::read_to_string(app.ws.peek().excerpt(&chapter)).ok().as_deref() != Some(old.as_str()) => {
+            match (*app.excerpt_edit.peek(), app.ed_excerpt.peek().clone()) {
+                (true, Some(c)) => c.set_text(&old).await.map_err(|e| e.to_string()),
+                _ => write_atomic(&app.ws.peek().excerpt(&chapter), &old).map_err(|e| format!("{e:#}")),
+            }
+        }
+        (done, _) => done,
+    };
+    app.refresh_text();
     match done {
         Ok(()) => {
             app.sync_mastery(&chapter);
@@ -1637,6 +1757,7 @@ async fn do_sync_now(app: App, announce: bool) {
                 for c in app.editors() {
                     let _ = c.reload().await;
                 }
+                pair_check(app);
                 let ws = app.ws.peek().clone();
                 let current = app.chapter.peek().clone();
                 if current.is_none_or(|c| !ws.mastery(&c).exists()) {
@@ -1860,6 +1981,10 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             for ed in app.editors() {
                 ed.autosave().await;
             }
+            app.refresh_text();
+            if !app.ws.peek().has_text(&c) && matches!(cmd.as_str(), "/next" | "/dump" | "/retrieval-practice") {
+                return app.note("This chapter has no text yet, so its topics cannot be checked and are not asked. `/text` adds it: paste the chapter beside your topics.");
+            }
             if app.is_wip(&c) && cmd == "/next" {
                 return app.note("This chapter is work in progress, so its topics are not asked yet. `/done` puts them into rotation.");
             }
@@ -2036,6 +2161,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/cards" => open_cards(app),
         "/today" => app.focus(Pane::Today),
         "/tag" => cmd_tag(app, arg).await,
+        "/paste" => cmd_paste(app, arg).await,
         "/tags" => cmd_tags(app),
         "/sync" => do_sync(app, true).await,
         "/remote" => {

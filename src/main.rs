@@ -105,6 +105,8 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
             None => println!("Already in your launcher."),
         },
         ("check-tutor", _) => rt.block_on(check_tutor())?,
+        // One real question on one of your own chapters, checked against its own text. Reads only.
+        ("check-pair", slug) => rt.block_on(check_pair(&Workspace::open(&root)?, slug.map(|s| s.as_str()).unwrap_or("")))?,
         ("check-anki", _) => rt.block_on(check_anki(&Workspace::open(&root)?.config()))?,
         ("-h" | "--help" | "help", _) => println!("{USAGE}"),
         _ => anyhow::bail!("{USAGE}"),
@@ -164,6 +166,30 @@ async fn check_anki(cfg: &forge_core::config::Config) -> anyhow::Result<()> {
     anyhow::ensure!(back.contains("doubles three times"), "the update did not arrive: {back}");
     println!("updated the same note; Anki now holds the new Back");
     println!("The card is left in the deck MrForgeFire::Test for you to look at and delete.");
+    Ok(())
+}
+
+async fn check_pair(ws: &Workspace, slug: &str) -> anyhow::Result<()> {
+    use forge_core::tutor::{Context, Tutor};
+    let missing = ws.without_text();
+    println!("{} chapters, {} without text{}", ws.chapters().len(), missing.len(), if missing.is_empty() { String::new() } else { format!(": {}", missing.into_iter().collect::<Vec<_>>().join(", ")) });
+    let slug = if slug.is_empty() { ws.chapters().into_iter().find(|c| ws.has_text(c)).ok_or_else(|| anyhow::anyhow!("no chapter has text"))? } else { slug.to_string() };
+    anyhow::ensure!(ws.has_text(&slug), "{slug} has no text, so nothing can be checked against it");
+    let excerpt = std::fs::read_to_string(ws.excerpt(&slug))?;
+    let doc = forge_core::mastery::parse(&std::fs::read_to_string(ws.mastery(&slug))?);
+    let topic = doc.topics.first().ok_or_else(|| anyhow::anyhow!("{slug} has no topics"))?.text.clone();
+    let key = app::load_key().ok_or_else(|| anyhow::anyhow!("No API key stored. Run the app, type /key, and paste it there."))?;
+    let tutor = Tutor::new(&key)?;
+    let ctx = Context { model: ws.config().model, excerpt: excerpt.clone(), chapter_title: ws.chapter_title(&slug), topic: topic.clone(), ..Default::default() };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let question = tutor.ask(&ctx, "recall", &tx).await?;
+    println!("chapter      {slug}\ntopic        {topic}\nquestion     {question}\n");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (feedback, rec) = tutor.grade(&ctx, &question, "I do not remember this one.", "", &tx).await?;
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let found = !rec.quote.trim().is_empty() && rec.quote.split("...").chain(std::iter::empty()).all(|part| squash(&excerpt).contains(&squash(part)));
+    println!("feedback     {feedback}\n\nsuggested    {}\nquoted       {}\nquote is in the chapter text: {}", rec.grade.label(), rec.quote, if found { "yes" } else { "NO" });
+    anyhow::ensure!(found, "the tutor's quote was not found in the chapter text");
     Ok(())
 }
 
@@ -279,6 +305,7 @@ fn Root() -> Element {
                     app.apply_layout(app::Layout::Mastery);
                 }
             }
+            session::pair_check(app);
             let root = app.ws.peek().root.clone();
             let synced = sync::remote(&root).await.is_some();
             let _ = (has_key, synced);

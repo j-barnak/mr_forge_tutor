@@ -212,8 +212,37 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   key("Escape");
   await wait(1500);
   snap("mastery-typed");
+  // A chapter is its text and its topics: with no text nothing is asked and it cannot be finished.
+  await prompt("/next");
+  snap("no-text-next");
+  await prompt("/drill e2e-chapter");
+  snap("no-text-drill");
+  alt("f");
+  await wait(1200);
+  snap("done-no-text");
+  // The clipboard goes in as the chapter text; text already there is not replaced unasked.
+  alt("1");
+  await wait(300);
+  key("Escape");
+  await keys(":let @+ = 'Clipboard chapter text for the e2e check.'");
+  key("Enter");
+  await wait(400);
+  await prompt("/paste", 1500);
+  snap("pasted");
+  await prompt("/paste", 800);
+  snap("paste-asks");
+  // /text puts the cursor in the chapter text, beside the topics.
+  await prompt("/text", 1200);
+  await keys("GoThe e2e check proves the app works end to end.");
+  key("Escape");
+  await keys(":w");
+  key("Enter");
+  await wait(1200);
+  snap("text-added");
   await prompt("/next");
   snap("wip-not-asked");
+  alt("1");
+  await wait(400);
   alt("w");
   await wait(900);
   snap("wip-saved");
@@ -222,6 +251,12 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   snap("topic-saved");
   await prompt("/history");
   snap("history");
+  // A finished chapter cannot lose its text: emptying it puts it back.
+  await prompt("/text", 1000);
+  await keys("ggdG:w");
+  key("Enter");
+  await wait(1800);
+  snap("text-emptied");
   // Ctrl+j / Ctrl+k move between the editor and the command line, from Vim normal mode.
   alt("1");
   await wait(300);
@@ -298,6 +333,13 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   alt("1");
   await wait(200);
   key("G"); key("o"); key("Escape"); await keys("0C- A topic I will regret");
+  key("Escape");
+  await keys(":w");
+  key("Enter");
+  await wait(900);
+  // The chapter text changes too: an earlier version brings back both halves.
+  await prompt("/text", 1000);
+  await keys("GoRegretted text line.");
   key("Escape");
   await keys(":w");
   key("Enter");

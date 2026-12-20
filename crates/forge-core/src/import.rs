@@ -30,6 +30,8 @@ pub struct ImportReport {
     /// Anki cards from the old `cards/` files, now in the card editor.
     pub anki_cards: usize,
     pub settings: bool,
+    /// Chapters that came over without their text: not drillable until it is added.
+    pub no_text: Vec<String>,
 }
 
 impl ImportReport {
@@ -44,7 +46,7 @@ impl ImportReport {
             self.anki_cards,
             if self.settings { ", FSRS settings" } else { "" },
             if self.skipped_rows > 0 { format!("; {} outcome rows are rebuilt from each chapter's goals instead", self.skipped_rows) } else { String::new() },
-        )
+        ) + &if self.no_text.is_empty() { String::new() } else { format!("; without their text, so not asked until it is added: {}", self.no_text.join(", ")) }
     }
 }
 
@@ -141,8 +143,19 @@ pub fn import_bookdojo(src: &Path, ws: &Workspace, log: &mut Log, sched: &Schedu
                 fs::create_dir_all(ws.chapter_dir(&slug))?;
                 crate::safe::write_atomic(&ws.mastery(&slug), clean_mastery(&fs::read_to_string(dir.join("MASTERY.md"))?))?;
             }
-            let b = copy_if_missing(&dir.join("EXCERPT.md"), &ws.excerpt(&slug))?;
+            // The text is the other half of the chapter: brought over if there is none here yet
+            // (a missing file, or the empty template), never over text that is already there.
+            let from = dir.join("EXCERPT.md");
+            let b = if !ws.has_text(&slug) && fs::read_to_string(&from).is_ok_and(|t| !crate::config::excerpt_is_blank(&t)) {
+                fs::copy(&from, ws.excerpt(&slug)).with_context(|| format!("copying {}", from.display()))?;
+                true
+            } else {
+                copy_if_missing(&from, &ws.excerpt(&slug))?
+            };
             report.chapters += (a || b) as usize;
+            if !ws.has_text(&slug) {
+                report.no_text.push(slug.clone());
+            }
         }
     }
 
@@ -346,7 +359,7 @@ mod tests {
         fs::create_dir_all(root.join("state/fsrs")).unwrap();
         fs::create_dir_all(root.join("archive/ostep-36")).unwrap();
         fs::write(root.join("archive/ostep-36/MASTERY.md"), "Tags: OS\n\n## Topics\n\n- What is a bus?\n").unwrap();
-        fs::write(root.join("archive/ostep-36/EXCERPT.md"), "# I/O Devices\n").unwrap();
+        fs::write(root.join("archive/ostep-36/EXCERPT.md"), "# I/O Devices\n\nA bus connects devices to the CPU.\n").unwrap();
         fs::write(
             root.join("state/fsrs/config.json"),
             r#"{"desired_retention": 0.9, "maximum_interval": 180, "parameters": [0.2172,1.2931,2.3065,8.2956,6.4133,0.8334,3.0194,0.001,1.8722,0.1666,0.796,1.4835,0.0614,0.2629,1.6483,0.6014,1.8729,0.5425,0.0912,0.0658,0.1542]}"#,
@@ -393,6 +406,64 @@ mod tests {
     }
 
     #[test]
+    fn a_chapter_arrives_as_a_pair_and_a_second_import_fills_a_missing_half() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("BookDojo");
+        fake_bookdojo(&src);
+        let text = fs::read_to_string(src.join("archive/ostep-36/EXCERPT.md")).unwrap();
+        // The old tool's copy has no text yet: the chapter arrives, named as needing it.
+        fs::write(src.join("archive/ostep-36/EXCERPT.md"), "# I/O Devices\n").unwrap();
+        let ws = Workspace::open(&dir.path().join("data")).unwrap();
+        let mut log = Log::open(&ws.log_dir(), "t").unwrap();
+        let sched = Scheduler::new(&Config::default()).unwrap();
+        let r = import_bookdojo(&src, &ws, &mut log, &sched).unwrap();
+        assert_eq!(r.no_text, vec!["ostep-36"]);
+        assert!(r.summary().contains("ostep-36"));
+        assert!(!ws.has_text("ostep-36"));
+        assert_eq!(ws.without_text().into_iter().collect::<Vec<_>>(), vec!["ostep-36"]);
+
+        // The text turns up there later: importing again fills it in, byte for byte.
+        fs::write(src.join("archive/ostep-36/EXCERPT.md"), &text).unwrap();
+        let r = import_bookdojo(&src, &ws, &mut log, &sched).unwrap();
+        assert!(r.no_text.is_empty());
+        assert_eq!(fs::read_to_string(ws.excerpt("ostep-36")).unwrap(), text);
+
+        // Either half changed here is never overwritten by another import.
+        fs::write(ws.excerpt("ostep-36"), "# I/O Devices\n\nMy own corrected text.\n").unwrap();
+        fs::write(ws.mastery("ostep-36"), "## Topics\n\n- My own topic?\n").unwrap();
+        import_bookdojo(&src, &ws, &mut log, &sched).unwrap();
+        assert!(fs::read_to_string(ws.excerpt("ostep-36")).unwrap().contains("My own corrected text."));
+        assert!(fs::read_to_string(ws.mastery("ostep-36")).unwrap().contains("My own topic?"));
+    }
+
+    /// Every chapter of the real BookDojo folder, when it is there, arrives with its text byte for byte.
+    #[test]
+    fn every_sample_chapter_arrives_paired() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Sample/BookDojo");
+        if !src.join("archive").exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+        let mut log = Log::open(&ws.log_dir(), "t").unwrap();
+        let sched = Scheduler::new(&Config::default()).unwrap();
+        let r = import_bookdojo(&src, &ws, &mut log, &sched).unwrap();
+        assert!(r.no_text.is_empty(), "{:?}", r.no_text);
+        let mut n = 0;
+        for entry in fs::read_dir(src.join("archive")).unwrap().flatten() {
+            let slug = entry.file_name().to_string_lossy().to_string();
+            if !entry.path().join("MASTERY.md").exists() {
+                continue;
+            }
+            n += 1;
+            assert_eq!(fs::read(entry.path().join("EXCERPT.md")).unwrap(), fs::read(ws.excerpt(&slug)).unwrap(), "{slug}");
+            assert!(!crate::mastery::parse(&fs::read_to_string(ws.mastery(&slug)).unwrap()).topics.is_empty(), "{slug}");
+        }
+        assert!(n >= 23, "{n}");
+        assert!(ws.without_text().is_empty());
+    }
+
+    #[test]
     fn imports_once_with_exact_memory_state() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("BookDojo");
@@ -402,7 +473,7 @@ mod tests {
         let sched = Scheduler::new(&Config::default()).unwrap();
 
         let r = import_bookdojo(&src, &ws, &mut log, &sched).unwrap();
-        assert_eq!(r, ImportReport { chapters: 1, cards: 2, reviews: 2, goals: 1, skipped_rows: 1, tracker_rows: 1, anki_cards: 2, settings: true });
+        assert_eq!(r, ImportReport { chapters: 1, cards: 2, reviews: 2, goals: 1, skipped_rows: 1, tracker_rows: 1, anki_cards: 2, settings: true, no_text: vec![] });
         assert_eq!(ws.chapters(), vec!["ostep-36"]);
         assert_eq!(ws.config().desired_retention, 0.9);
         assert_eq!(ws.config().maximum_interval, 180);

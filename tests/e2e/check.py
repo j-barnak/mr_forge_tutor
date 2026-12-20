@@ -160,7 +160,7 @@ if (r := step("card")):
     # The new card is the last one; it starts from the topic the cursor is on or the one asked last.
     new_card = r["cards"].rsplit("---", 1)[-1]
     made_from = (re.search(r"Source: (comparch-14-2-transistors/D\d+)", new_card) or [None, None])[1]
-    card_front = " ".join(new_card.split("## Front")[-1].split("## Back")[0].split())
+    card_front = " ".join(new_card.split("## Front")[-1].split("## Back")[0].split()).removesuffix(" E")  # the gutter's lint mark on the Back line
     check("card prefilled from the topic", made_from is not None and len(card_front) > 8 and "Tags: cs61c" in new_card, new_card[:300])
     check("lint flags the empty Back", "Back is empty" in r["diags"], r["diags"])
     check("preview shows the Front", card_front[:30] in r["preview"] and ">draft<" in r["preview"], r["preview"][:200])
@@ -205,6 +205,22 @@ if (r := step("new-chapter")):
 if (r := step("mastery-typed")):
     check("Enter on a bullet starts the next bullet", "- What does the e2e check prove? #e2e::flow" in r["mastery"] and "- Is a second bullet started for me?" in r["mastery"] and "- - " not in r["mastery"], r["mastery"][-200:])
     check("autosave wrote the topics without :w", "Is a second bullet started for me?" in open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "MASTERY.md")).read() and "work in progress · 2 topics" in r["heads"][0], r["heads"][0])
+if (r := step("new-chapter")):
+    check("a new chapter says which half is missing", "needs text" in r["heads"][0], r["heads"][0])
+if (r := step("no-text-next")):
+    check("no text, no question: /next is refused with the way to add it", "no text yet" in r["log"][-1] and "/text" in r["log"][-1] and r["question"] == "", r["log"][-1])
+if (r := step("no-text-drill")):
+    check("no text, no drill: nothing is asked and the chapter is named", "No topics to ask" in r["log"][-1] and "E2E Chapter" in r["log"][-1] and r["question"] == "", r["log"][-1])
+if (r := step("done-no-text")):
+    check("a chapter cannot be finished without its text", "Not finished yet: this chapter has no text" in r["log"][-1] and "work in progress" in r["heads"][0], (r["log"][-1], r["heads"][0]))
+if (r := step("pasted")):
+    check("/paste puts the clipboard in as the chapter text", "Chapter text set" in r["status"] and "Clipboard chapter text for the e2e check." in r["excerptEditor"] and "E2E Chapter" in r["excerptEditor"] and "needs text" not in r["heads"][0], (r["status"], r["excerptEditor"][:160], r["heads"][0]))
+if (r := step("paste-asks")):
+    check("/paste asks before replacing text that is there", "already has text" in r["log"][-1] and "Clipboard chapter text" in r["excerptEditor"], r["log"][-1])
+if (r := step("text-added")):
+    check("/text puts the cursor in the chapter text and :w saves it", r["focus"] == "ed-excerpt" and "Text saved" in r["status"] and "proves the app works end to end" in open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read(), (r["focus"], r["status"]))
+if (r := step("text-emptied")):
+    check("emptying a finished chapter's text is refused and the text put back", "A chapter needs its text" in " ".join(r["log"][-2:]) and "proves the app works end to end" in r["excerptEditor"] and "proves the app works end to end" in open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read(), (r["log"][-1], r["excerptEditor"][:120]))
 if (r := step("wip-not-asked")):
     check("a chapter in progress is not asked", "work in progress" in r["log"][-1] and r["question"] == "", r["log"][-1])
 if (r := step("wip-saved")):
@@ -212,7 +228,7 @@ if (r := step("wip-saved")):
 if (r := step("topic-saved")):
     check("Alt+f finishes the chapter and registers its topics", "Finished · 2 topics in rotation" in r["status"] and "0 of 2 proven" in r["heads"][0], (r["status"], r["heads"][0]))
 if (r := step("history")):
-    check("earlier versions are listed", "Earlier versions" in r["log"][-1] and "work in progress" in r["log"][-1] and "2 topics" in r["log"][-1], r["log"][-1])
+    check("earlier versions are listed", "Earlier versions" in r["log"][-1] and "saved" in r["log"][-1] and "2 topics" in r["log"][-1], r["log"][-1])
 if (r := step("ctrl-j")):
     check("Ctrl+j from the editor goes to the command line", r["focus"] == "prompt", r["focus"])
 if (r := step("ctrl-k")):
@@ -243,6 +259,9 @@ if (r := step("history-restored")):
     check("an earlier version comes back, and the replaced text is kept", "Brought back the version" in r["status"] and "A topic I will regret" not in r["mastery"] and "Is a second bullet started for me?" in r["mastery"], (r["status"], r["mastery"][-200:]))
     kept = glob.glob(os.path.join(W, "config", "mr_forge_fire", "history", "chapters_e2e-chapter_MASTERY.md", "*"))
     check("the replaced text is still in history", any("A topic I will regret" in open(k).read() for k in kept), kept)
+    text = open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read()
+    kept = glob.glob(os.path.join(W, "config", "mr_forge_fire", "history", "chapters_e2e-chapter_EXCERPT.md", "*"))
+    check("the chapter text goes back with its topics, and what it replaced is kept", "Regretted text line." not in text and "proves the app works end to end" in text and any("Regretted text line." in open(k).read() for k in kept), (text[-120:], len(kept)))
 if (r := step("refined")):
     check("part of a name reopens the chapter instead of making a new one", "Topics · E2E Chapter" in r["heads"][0] and not os.path.exists(os.path.join(W, "data-first", "chapters", "e2e-chap")), r["heads"][0])
     check("a question added to a finished chapter joins the rotation on save", "Topics: 1 new" in r["status"] and "A question added weeks later?" in r["mastery"] and "- - " not in r["mastery"], (r["status"].replace("\n", " / "), r["mastery"][-160:]))
@@ -556,11 +575,15 @@ if (r := s3("a3-start")):
     whole = "\n".join(r["log"])
     check("crash: text typed before the kill is still there", "Typed just before the crash?" in r["mastery"], r["mastery"][-200:])
     check("crash: unsaved text from the safety copy is brought back and said so", "Recovered from the safety copy?" in r["mastery"] and "were brought back" in whole, r["log"][-3:])
+    check("crash: unsaved chapter text is brought back too", "Recovered chapter text." in r["excerptEditor"] and "Unsaved excerpt text" in whole, (r["excerptEditor"][-120:], r["log"][-3:]))
+    lost, title = read("a", "broken-pair").split("\n")
+    check("a chapter that lost its text is named at start and its topics wait", lost.split("-")[0] in whole.lower() and "needs text" in whole and "Not asked until repaired" in whole, [l for l in r["log"] if "needs text" in l][:1] or r["log"][-3:])
     check("damage: unreadable settings fall back to defaults and say so", "settings could not be read" in whole, r["log"][-3:])
     check("damage: a torn history record is skipped and said so", "of study history could not be read" in whole, r["log"][-3:])
     check("damage: the app still opens the chapter", "Topics · E2E Chapter" in r["heads"][0], r["heads"][0])
 check("damage: the unreadable settings are set aside, not thrown away", os.path.exists(os.path.join(ROOT, "a", "data", "config.damaged.json")), "")
 if (r := s3("a3-drill")):
+    check("a chapter without its text is never drilled", not r["question"].startswith(read("a", "broken-pair").split("\n")[0] + "/"), r["question"][:80])
     check("damage: studying works afterwards", r["question"] != "", r["log"][-1])
 if (r := s3("a3-synced")):
     check("damage: sync works afterwards", "sync failed" not in r["status"] and not r["log"][-1].startswith("error"), r["log"][-1])

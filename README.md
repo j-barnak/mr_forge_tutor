@@ -72,6 +72,14 @@ topics beside the chapter text they are checked against, with the command line
 underneath. `/mastery <title>` starts a new chapter there. Asking a question
 (`/next`, `/drill`) always returns to studying.
 
+A chapter is its text and its topics, together. The tutor can only check a
+topic against the text it came from, so a chapter without text is never asked
+(`/next`, `/drill`, `/drill-code`, `/review` and goals all leave it out) and
+cannot be finished: `/done` needs the text and at least one topic. The Chapters
+pane says which half is missing. `/paste` puts the clipboard in as the chapter
+text, `/history` brings back an earlier version of both halves, and the pair is
+synced, imported and checked at start as one.
+
 ## Anki cards
 
 `Alt+c` on a topic turns it into a card and opens the Anki pane. You write it, or

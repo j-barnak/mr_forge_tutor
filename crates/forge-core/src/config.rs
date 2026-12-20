@@ -163,6 +163,16 @@ impl Workspace {
         out
     }
 
+    /// Whether a chapter has the text its topics are checked against.
+    pub fn has_text(&self, slug: &str) -> bool {
+        fs::read_to_string(self.excerpt(slug)).is_ok_and(|t| !excerpt_is_blank(&t))
+    }
+
+    /// Chapters whose text is missing or blank. Their topics cannot be checked, so they are not asked.
+    pub fn without_text(&self) -> std::collections::BTreeSet<String> {
+        self.chapters().into_iter().filter(|c| !self.has_text(c)).collect()
+    }
+
     /// Create a chapter with blank MASTERY and EXCERPT files; existing files are kept.
     /// Create a chapter from the title the learner typed.
     pub fn create_chapter(&self, title: &str) -> Result<()> {

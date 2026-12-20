@@ -224,7 +224,8 @@ impl App {
         let cfg = ws.config();
         let log = Log::open(&ws.log_dir(), &device).expect("the log folder must be readable");
         let sched = Scheduler::new(&cfg).or_else(|_| Scheduler::new(&Config::default())).expect("default FSRS parameters are valid");
-        let state = State::replay(&log.events, &sched);
+        let mut state = State::replay(&log.events, &sched);
+        state.no_text = ws.without_text();
         let chapter = Local::get("chapter").filter(|c| ws.mastery(c).exists()).or_else(|| ws.chapters().into_iter().next());
         App {
             cards_text: Signal::new(std::fs::read_to_string(ws.cards()).unwrap_or_default()),
@@ -310,7 +311,10 @@ impl App {
         cfg.set(ws.config());
         match Log::open(&ws.log_dir(), &Local::device_id()) {
             Ok(fresh) => {
-                state.set(State::replay(&fresh.events, &self.sched()));
+                let mut next = State::replay(&fresh.events, &self.sched());
+                // The pair is checked again on whatever arrived: topics without their text are not asked.
+                next.no_text = ws.without_text();
+                state.set(next);
                 log.set(fresh);
             }
             Err(e) => self.error(&format!("Could not read the log: {e:#}")),
@@ -389,11 +393,47 @@ impl App {
         forge_core::safe::History::new(Local::dir().join("history"))
     }
 
-    /// Keep the chapter's topics as they are now in the local history.
+    /// Keep the chapter as it is now in the local history: its topics and its
+    /// text under one moment, so an earlier version brings both back.
     pub fn keep_history(&self, chapter: &str, note: &str) {
-        if let Ok(text) = std::fs::read_to_string(self.ws.peek().mastery(chapter)) {
-            let _ = self.history().keep(&topics_name(chapter), &text, note, Utc::now());
+        let (ws, at) = (self.ws.peek().clone(), Utc::now());
+        if let Ok(text) = std::fs::read_to_string(ws.mastery(chapter)) {
+            let _ = self.history().keep(&topics_name(chapter), &text, note, at);
         }
+        if ws.has_text(chapter) {
+            if let Ok(text) = std::fs::read_to_string(ws.excerpt(chapter)) {
+                let _ = self.history().keep(&text_name(chapter), &text, note, at);
+            }
+        }
+    }
+
+    /// Keep only the chapter text, when it alone was saved.
+    pub fn keep_text_history(&self, chapter: &str, note: &str) {
+        let ws = self.ws.peek().clone();
+        if ws.has_text(chapter) {
+            if let Ok(text) = std::fs::read_to_string(ws.excerpt(chapter)) {
+                let _ = self.history().keep(&text_name(chapter), &text, note, Utc::now());
+            }
+        }
+    }
+
+    /// Look at the files again: which chapters have no text to check their topics against.
+    pub fn refresh_text(&self) {
+        let now = self.ws.peek().without_text();
+        let mut state = self.state;
+        if state.peek().no_text != now {
+            state.write().no_text = now;
+        }
+    }
+
+    /// Which half of the chapter is missing, if any.
+    pub fn needs(&self, chapter: &str) -> Option<&'static str> {
+        let ws = self.ws.peek();
+        if !ws.has_text(chapter) {
+            return Some("needs text");
+        }
+        let topics = std::fs::read_to_string(ws.mastery(chapter)).map(|t| forge_core::mastery::parse(&t).topics.len()).unwrap_or(0);
+        (topics == 0).then_some("needs topics")
     }
 
     /// Still being written: its topics are not asked.
@@ -507,6 +547,10 @@ impl App {
 }
 
 /// History name of a chapter's topics.
+pub fn text_name(chapter: &str) -> String {
+    format!("chapters/{chapter}/EXCERPT.md")
+}
+
 pub fn topics_name(chapter: &str) -> String {
     format!("chapters/{chapter}/MASTERY.md")
 }

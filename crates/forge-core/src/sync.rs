@@ -417,6 +417,50 @@ mod tests {
         assert_eq!(sync(&a, "dev-a").await.unwrap().summary(), "up to date");
     }
 
+    /// A chapter is its text and its topics: they travel as one.
+    #[tokio::test]
+    async fn a_chapter_travels_as_a_pair_and_its_text_unlocks_its_topics() {
+        use crate::config::Workspace;
+        let dir = tempfile::tempdir().unwrap();
+        let url = bare(dir.path()).await;
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let wa = Workspace::open(&a).unwrap();
+        // Made on A as a pair, topics written, text not yet pasted.
+        wa.create_chapter("Ch One").unwrap();
+        std::fs::write(wa.mastery("ch-one"), "## Topics\n\n- What is a bus?\n").unwrap();
+        set_remote(&a, &url).await.unwrap();
+        sync(&a, "dev-a").await.unwrap();
+        clone(&url, &b).await.unwrap();
+        let wb = Workspace::open(&b).unwrap();
+        // B has both halves of the chapter, and knows the text is missing: nothing to ask yet.
+        assert!(wb.mastery("ch-one").exists() && wb.excerpt("ch-one").exists());
+        assert_eq!(wb.without_text().into_iter().collect::<Vec<_>>(), vec!["ch-one"]);
+
+        // The text is added on A; after a sync B can ask the chapter's topics.
+        std::fs::write(wa.excerpt("ch-one"), "# Ch One\n\nA bus connects devices.\n").unwrap();
+        sync(&a, "dev-a").await.unwrap();
+        let r = sync(&b, "dev-b").await.unwrap();
+        assert!(r.problem.is_none() && r.pulled, "{r:?}");
+        assert!(wb.has_text("ch-one") && wb.without_text().is_empty());
+        assert_eq!(std::fs::read(wa.excerpt("ch-one")).unwrap(), std::fs::read(wb.excerpt("ch-one")).unwrap());
+
+        // The text edited on both: B keeps its own, A's version is handed back for history.
+        std::fs::write(wa.excerpt("ch-one"), "# Ch One\n\nA bus connects devices. (a)\n").unwrap();
+        std::fs::write(wb.excerpt("ch-one"), "# Ch One\n\nA bus connects devices. (b)\n").unwrap();
+        sync(&a, "dev-a").await.unwrap();
+        let r = sync(&b, "dev-b").await.unwrap();
+        assert!(r.problem.is_none(), "{r:?}");
+        assert_eq!(r.kept, vec![("chapters/ch-one/EXCERPT.md".to_string(), "# Ch One\n\nA bus connects devices. (a)\n".to_string())]);
+        assert!(std::fs::read_to_string(wb.excerpt("ch-one")).unwrap().ends_with("(b)\n"));
+
+        // Another computer sends topics whose text was emptied: they arrive, and are not askable.
+        std::fs::write(wb.excerpt("ch-one"), "# Ch One\n").unwrap();
+        sync(&b, "dev-b").await.unwrap();
+        sync(&a, "dev-a").await.unwrap();
+        assert!(wa.mastery("ch-one").exists());
+        assert_eq!(wa.without_text().into_iter().collect::<Vec<_>>(), vec!["ch-one"]);
+    }
+
     #[tokio::test]
     async fn text_edited_on_two_machines_keeps_both_versions() {
         let dir = tempfile::tempdir().unwrap();
