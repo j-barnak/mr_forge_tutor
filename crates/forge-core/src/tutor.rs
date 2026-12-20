@@ -110,10 +110,16 @@ pub struct GoalProposal {
     pub cards: Vec<String>,
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
-pub struct CardBack {
-    /// The Back of the flashcard, in Markdown.
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Default)]
+pub struct CardSuggestion {
+    /// The Front: one clear question, in Markdown. Empty if no Front was asked for.
+    pub front: String,
+    /// The Back: one fact, in Markdown. Empty if no Back was asked for, or if the excerpt does not cover the question.
     pub back: String,
+    /// The line or lines of the excerpt the Back rests on, quoted exactly. Empty if the excerpt does not cover the question.
+    pub quote: String,
+    /// False if the excerpt does not cover the question.
+    pub covered: bool,
 }
 
 #[derive(Clone)]
@@ -381,15 +387,34 @@ impl Tutor {
 
     /// Draft the Back of a flashcard whose Front the learner wrote. Only from
     /// the excerpt and what the learner got right.
-    pub async fn draft_back(&self, ctx: &Context, front: &str, learner_answer: &str) -> Result<String> {
+    /// Suggest one or both sides of a flashcard. The learner reads and vets it; nothing here reaches Anki on its own.
+    pub async fn suggest_card(&self, ctx: &Context, front: &str, back: &str, want_front: bool, want_back: bool, learner_answer: &str) -> Result<CardSuggestion> {
+        let asked = match (want_front, want_back) {
+            (true, true) => "Suggest both sides.",
+            (true, false) => "Suggest the Front only; leave `back` empty.",
+            _ => "Suggest the Back only; leave `front` empty.",
+        };
         let user = format!(
-            "The learner wrote this flashcard Front:\n<front>\n{front}\n</front>\n\nTheir own answer when asked about the topic was:\n<answer>\n{learner_answer}\n</answer>\n\nWrite the Back: one fact, at most 40 words, grounded in the excerpt, using the learner's own wording where it was correct. Markdown; a short fenced code block with a language tag is fine if the Front is about code. Call `card_back` once."
+            "The learner is making a flashcard for Anki from their own topic.\n<front>\n{front}\n</front>\n<back>\n{back}\n</back>\n\nTheir own answer when asked about the topic was:\n<answer>\n{learner_answer}\n</answer>\n\n{asked}\n\nFront: the learner's question reworded into one clear question that has one answer; keep their meaning and their terms, never a yes/no question, never a list of things to name.\nBack: one fact, at most 40 words, stated only from the excerpt, using the learner's own wording where it was correct. Markdown; a short fenced code block with a language tag is fine if the Front is about code.\nQuote the excerpt line the Back rests on in `quote`. If the excerpt does not cover the question (or there is no excerpt), set `covered` to false and leave `back` and `quote` empty: do not answer from your own knowledge.\nCall `card_suggestion` once; write nothing else."
         );
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let (_, card): (String, CardBack) = self
-            .stream_with_record(self.params(ctx, user, 4000), "card_back", "Record the drafted Back.", &tx)
+        let (_, mut card): (String, CardSuggestion) = self
+            .stream_with_record(self.params(ctx, user, 4000), "card_suggestion", "Record the suggested flashcard.", &tx)
             .await?;
-        Ok(card.back.trim().to_string())
+        // What was not asked for, or is not backed by the text, is dropped here whatever the model sent.
+        if !want_front {
+            card.front.clear();
+        }
+        if !want_back || !card.covered || ctx.excerpt.trim().is_empty() {
+            card.back.clear();
+            card.quote.clear();
+        }
+        if want_back && ctx.excerpt.trim().is_empty() {
+            card.covered = false;
+        }
+        card.front = card.front.trim().to_string();
+        card.back = card.back.trim().to_string();
+        Ok(card)
     }
 }
 

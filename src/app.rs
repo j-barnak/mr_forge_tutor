@@ -35,7 +35,7 @@ impl Pane {
             Pane::Answer => "Answer",
             Pane::Tutor => "Tutor",
             Pane::Excerpt => "Excerpt",
-            Pane::Cards => "Cards",
+            Pane::Cards => "Anki",
             Pane::Goals => "Goals",
             Pane::Today => "Today",
             Pane::Home => "Chapters",
@@ -189,6 +189,29 @@ pub struct App {
     pub sizes: Signal<[f32; 3]>,
     /// Row to open in the Goals pane.
     pub goal_open: Signal<Option<String>>,
+    /// Cursor line in the Topics editor.
+    pub mastery_line: Signal<usize>,
+    /// The Anki pane shows the list of cards (else the editor).
+    pub cards_list: Signal<bool>,
+    pub cards_filter: Signal<String>,
+    /// The card selected in the list, by its position in the card file.
+    pub cards_pick: Signal<Option<usize>>,
+    /// Going through the cards that wait to be vetted, one by one.
+    pub vetting: Signal<bool>,
+    /// What the tutor suggested for a card, waiting to be taken or dropped.
+    pub suggestion: Signal<Option<Suggestion>>,
+    /// Whether Anki answered the last time it was asked. `None` before the first try.
+    pub anki_up: Signal<Option<bool>>,
+}
+
+/// A tutor's suggestion for one card. Nothing of it is in the card until the learner takes it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Suggestion {
+    /// Position of the card in the card file.
+    pub card: usize,
+    pub front: String,
+    pub back: String,
+    pub quote: String,
 }
 
 pub fn render_md(text: &str) -> String {
@@ -248,6 +271,13 @@ impl App {
                     .unwrap_or([42.0, 38.0, 42.0]),
             ),
             goal_open: Signal::new(None),
+            mastery_line: Signal::new(1),
+            cards_list: Signal::new(true),
+            cards_filter: Signal::new(String::new()),
+            cards_pick: Signal::new(None),
+            vetting: Signal::new(false),
+            suggestion: Signal::new(None),
+            anki_up: Signal::new(None),
         }
     }
 
@@ -325,7 +355,12 @@ impl App {
             focus.set(pane);
         }
         // The element may be mounted by this very change, so retry briefly.
-        let id = if pane == Pane::Excerpt && *self.excerpt_edit.peek() { "ed-excerpt" } else { pane.dom_id() };
+        let id = match pane {
+            Pane::Excerpt if *self.excerpt_edit.peek() => "ed-excerpt",
+            Pane::Cards if self.suggestion.peek().is_some() => "card-suggestion",
+            Pane::Cards if *self.cards_list.peek() => "cards-list",
+            _ => pane.dom_id(),
+        };
         document::eval(&format!("window.forgeFocus && window.forgeFocus({id:?})"));
     }
 

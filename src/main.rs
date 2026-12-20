@@ -23,6 +23,8 @@ const USAGE: &str = "Mr. Forge Fire: study by recall, with Vim.
   mr_forge_fire import --dry-run <dir>
                                 show what an import would add, on a copy; your data is not touched
   mr_forge_fire check-tutor     one live round with the tutor, using the stored API key
+  mr_forge_fire check-anki      send one test card to the deck MrForgeFire::Test in the Anki
+                                that is open, read it back and update it
   mr_forge_fire path            print the data folder
 
 The data folder is $FORGE_DATA, or ~/.local/share/mr_forge_fire.";
@@ -91,6 +93,7 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
         }
         ("path", _) => println!("{}", root.display()),
         ("check-tutor", _) => rt.block_on(check_tutor())?,
+        ("check-anki", _) => rt.block_on(check_anki(&Workspace::open(&root)?.config()))?,
         ("-h" | "--help" | "help", _) => println!("{USAGE}"),
         _ => anyhow::bail!("{USAGE}"),
     }
@@ -116,6 +119,42 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
 
 /// One short round with the live tutor, using the stored key. Prints what
 /// came back; never the key.
+/// One real card through AnkiConnect: added, read back, changed, read back again.
+/// It goes to a deck of its own and is left there; the app never deletes from Anki.
+async fn check_anki(cfg: &forge_core::config::Config) -> anyhow::Result<()> {
+    use forge_core::anki::Anki;
+    use forge_core::cards::{parse, stamp_note_id, stamp_vetted, CardState};
+    let anki = Anki::new(&cfg.anki_url);
+    anyhow::ensure!(anki.available().await, "Anki did not answer. Open Anki with the AnkiConnect add-on (code 2055492159).");
+    println!("Anki answers");
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let text = format!("Deck: MrForgeFire::Test\nTags: mrforgefire-test\n\n## Front\n\nMr. Forge Fire test card ({stamp}): what does `1 << 3` equal?\n\n## Back\n\nEight.\n\n```c\nint x = 1 << 3; /* 8 */\n```\n");
+    let card = parse(&text).remove(0);
+    anyhow::ensure!(card.state() == CardState::ToVet, "a new card should wait to be vetted");
+    let text = stamp_vetted(&text, &card, "today");
+    let card = parse(&text).remove(0);
+    anyhow::ensure!(card.state() == CardState::Vetted, "the card should be vetted");
+    let id = anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type).await?;
+    let (front, back, deck) = anki.read_back(id).await?;
+    println!("added to deck {deck}");
+    anyhow::ensure!(deck == "MrForgeFire::Test" && (front.contains("1 &lt;&lt; 3") || front.contains("1 << 3")), "the note read back differs: {deck}: {front}");
+    anyhow::ensure!(back.contains("Eight.") && back.contains("<pre"), "the Back read back without its code block: {back}");
+    println!("read back: Front and Back match, code block is highlighted");
+    // Change it: it must be vetted again, and the same note is updated.
+    let text = stamp_note_id(&text, &card, id).replace("Eight.", "Eight (shifting left by three doubles three times).");
+    let card = parse(&text).remove(0);
+    anyhow::ensure!(card.state() == CardState::ToVet, "a changed card should wait to be vetted again");
+    let text = stamp_vetted(&text, &card, "today");
+    let card = parse(&text).remove(0);
+    let again = anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type).await?;
+    let (_, back, _) = anki.read_back(again).await?;
+    anyhow::ensure!(again == id, "the update made a second note");
+    anyhow::ensure!(back.contains("doubles three times"), "the update did not arrive: {back}");
+    println!("updated the same note; Anki now holds the new Back");
+    println!("The card is left in the deck MrForgeFire::Test for you to look at and delete.");
+    Ok(())
+}
+
 async fn check_tutor() -> anyhow::Result<()> {
     use forge_core::tutor::{Context, Tutor};
     let key = app::load_key().ok_or_else(|| anyhow::anyhow!("No API key stored. Run the app, type /key, and paste it there."))?;

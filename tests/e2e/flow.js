@@ -112,9 +112,53 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   key("Escape");
   await wait(700);
   snap("card-code");
+  // Nothing goes to Anki before it was read and vetted.
+  alt("Enter");
+  await wait(900);
+  snap("card-unvetted");
+  alt("v");
+  await wait(1000);
+  snap("card-vetted");
   alt("Enter");
   await wait(1500);
   snap("card-send");
+  // Changing a vetted card means reading it again.
+  await keys("GoOne more line.");
+  key("Escape");
+  await wait(900);
+  snap("card-edited");
+  // A second card, picked by words from a topic and written by hand.
+  await prompt("/card 3 terminals for MOS", 2000);
+  snap("card-words");
+  await keys("GoGate, source and drain.");
+  key("Escape");
+  await wait(900);
+  // The list: every card, grouped by where it stands.
+  alt("5");
+  await wait(800);
+  snap("card-list");
+  key("c");
+  await wait(500);
+  snap("card-chapter");
+  key("c");
+  await wait(300);
+  // Going through the cards that wait: Enter vets and moves on, x rejects.
+  await prompt("/vet", 1000);
+  snap("vet-walk");
+  key("Enter");
+  await wait(1000);
+  snap("vet-one");
+  key("x");
+  await wait(1000);
+  snap("vet-done");
+  await prompt("/send all", 1500);
+  snap("send-all");
+  // Enter on a card in the list opens it in the editor.
+  alt("5");
+  await wait(500);
+  key("Enter");
+  await wait(900);
+  snap("card-opened");
 
   // A new chapter: write a tagged topic, save, drill by tag.
   alt("q");
@@ -157,6 +201,18 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   key("h", { ctrlKey: true });
   await wait(400);
   snap("ctrl-h");
+  // A card from the bullet the cursor is on in the Topics pane.
+  key("Escape");
+  await keys("gg/second bullet");
+  key("Enter");
+  await wait(400);
+  alt("c");
+  await wait(2200);
+  snap("card-bullet");
+  alt("q");
+  await wait(400);
+  alt("1");
+  await wait(400);
   // In insert mode Ctrl+h keeps its Vim meaning (delete a character) and focus stays.
   key("G"); key("o"); key("Escape"); await keys("0C- abcd");
   key("h", { ctrlKey: true });
@@ -224,6 +280,14 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   alt("0");
   await wait(700);
   snap("tree");
+  // The cards made from the selected chapter are one key away.
+  key("c");
+  await wait(700);
+  snap("tree-cards");
+  // One key closes the list.
+  key("q");
+  await wait(500);
+  snap("cards-closed");
   alt("q");
   await wait(400);
   await prompt("/tags");

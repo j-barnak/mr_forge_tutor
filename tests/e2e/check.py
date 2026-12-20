@@ -1,5 +1,5 @@
 """Assertions over what the end-to-end flow saw, and over what it left on disk."""
-import glob, json, os, subprocess, sys
+import glob, json, os, re, subprocess, sys
 
 ROOT = sys.argv[1]
 W = os.path.join(ROOT, "a")
@@ -134,14 +134,46 @@ if (r := step("today")):
     check("today shows elaboration and retention", "Elaborated after a pass" in r["side"] and "true retention" in r["side"])
 if (r := step("card")):
     check("card editor focused", r["focus"] == "ed-cards", r["focus"])
-    check("card prefilled from the topic", "## Front" in r["cards"] and "Source: " + FIRST in r["cards"] and FIRST_TEXT in r["cards"], r["cards"][:300])
+    # The new card is the last one; it starts from the topic the cursor is on or the one asked last.
+    new_card = r["cards"].rsplit("---", 1)[-1]
+    made_from = (re.search(r"Source: (comparch-14-2-transistors/D\d+)", new_card) or [None, None])[1]
+    card_front = " ".join(new_card.split("## Front")[-1].split("## Back")[0].split())
+    check("card prefilled from the topic", made_from is not None and len(card_front) > 8 and "Tags: cs61c" in new_card, new_card[:300])
     check("lint flags the empty Back", "Back is empty" in r["diags"], r["diags"])
-    check("preview shows the Front", FIRST_TEXT in r["preview"], r["preview"][:200])
+    check("preview shows the Front", card_front[:30] in r["preview"] and ">draft<" in r["preview"], r["preview"][:200])
 if (r := step("card-code")):
     check("fenced rust renders highlighted in the preview", "<pre" in r["preview"] and "u8" in r["preview"] and "<span style=" in r["preview"], r["preview"][-400:])
     check("lint clean once the Back has content", "lint clean" in " ".join(r["heads"]), r["heads"])
+if (r := step("card-unvetted")):
+    check("a card that was not vetted is not sent", "Not sent: vet it first" in r["status"] and "anki:" not in r["cards"].rsplit("---", 1)[-1], r["status"])
+if (r := step("card-vetted")):
+    check("Alt+v vets the card as it stands", "Vetted" in r["status"] and "<!-- vetted 20" in r["cards"] and ">vetted<" in r["preview"], (r["status"], r["cards"][-200:]))
 if (r := step("card-send")):
-    check("send reports Anki unreachable instead of failing silently", "Anki is not reachable" in r["status"], r["status"])
+    check("send reports Anki is not open and the card stays vetted", "Anki is not open" in r["status"] and "stays vetted" in r["status"] and "anki:" not in r["cards"].rsplit("---", 1)[-1], r["status"])
+if (r := step("card-edited")):
+    check("editing a vetted card puts it back to be vetted", ">to vet<" in r["preview"], r["preview"][-300:])
+if (r := step("card-words")):
+    check("/card <words> starts a card from the topic containing them", "3 terminals for MOS transistors" in r["cards"] and "Source: comparch-14-2-transistors/D6" in r["cards"] and r["focus"] == "ed-cards", r["cards"][-300:])
+if (r := step("card-list")):
+    rows = r["cardRows"]
+    check("the Anki pane lists every card, grouped by state", r["focus"] == "cards-list" and "list" in r["cardsMode"] and rows[0] == "to vet 2" and "sent 9" in rows and any("3 terminals" in x for x in rows[1:3]) and any(x.startswith("sent What is confusion in cryptography?") for x in rows), rows[:6])
+    check("a card row names its chapter and deck", any("Transistors" in x for x in rows[1:3]) and any("BookDojo::Crypto::BlockCiphers" in x for x in rows), rows[:5])
+    check("the selected card is shown rendered", ("3 terminals" in r["preview"] or "One more line." in r["preview"]) and ">to vet<" in r["preview"], r["preview"][:200])
+    check("the pane is called Anki", any(h.startswith("5 Anki") for h in r["heads"]), r["heads"])
+if (r := step("card-chapter")):
+    check("c narrows the list to the open chapter's cards", r["cardRows"][0] == "to vet 2" and len(r["cardRows"]) == 3 and "this chapter" in r["side"], r["cardRows"])
+if (r := step("vet-walk")):
+    check("/vet goes through the cards that wait", "vetting · 2 left" in r["side"] and len(r["cardRows"]) == 3 and r["focus"] == "cards-list" and "2 to vet" in r["status"], (r["cardRows"], r["status"]))
+if (r := step("vet-one")):
+    check("Enter vets a card and moves to the next", "vetting · 1 left" in r["side"] and "Vetted · 1 left to vet" in r["status"] and r["cardRows"][1].startswith("> "), (r["cardRows"], r["status"]))
+if (r := step("vet-done")):
+    check("x rejects a card; it is kept and never sent", "Rejected" in r["status"] and "nothing left to vet" in r["status"] and "/send all sends 1" in r["status"] and any(x.startswith("rejected 1") for x in r["cardRows"]) and "vetted 1" in r["cardRows"], (r["cardRows"], r["status"]))
+if (r := step("send-all")):
+    check("/send all waits for Anki", "Anki is not open" in r["status"], r["status"])
+if (r := step("card-opened")):
+    check("Enter on a listed card opens it in the editor", r["focus"] == "ed-cards" and "edit" in r["cardsMode"] and "## Front" in r["cards"], (r["focus"], r["cardsMode"]))
+if (r := step("card-bullet")):
+    check("Alt+c makes a card from the bullet under the cursor", r["focus"] == "ed-cards" and "Is a second bullet started for me?" in r["cards"] and "Source: e2e-chapter/D2" in r["cards"], (r["focus"], r["cards"][-300:]))
 if (r := step("new-chapter")):
     check("/mastery <title> opens a new chapter in mastery mode, as work in progress", r["heads"][0].startswith("1 Topics · E2E Chapter") and "work in progress" in r["heads"][0] and r["focus"] == "ed-mastery" and "mastery" in r["layout"] and r["panes"] == 2, (r["heads"], r["layout"], r["panes"]))
     check("template shown and the editor is ready to type", "## Topics" in r["mastery"] and "INSERT" in r["status"], (r["mastery"][:200], r["status"]))
@@ -247,6 +279,12 @@ events = []
 for path in glob.glob(os.path.join(W, "data-first", "log", "*.jsonl")):
     events += jl(path)
 mine = [e for e in events if e.get("type") == "review" and not e.get("imported")]
+if (r := step("tree")):
+    check("the chapter list shows how many cards a chapter has", "1 card" in r["side"], r["side"][:300])
+if (r := step("tree-cards")):
+    check("c in the chapter list shows that chapter's cards", r["focus"] == "cards-list" and len(r["cardRows"]) == 2 and "second bullet" in r["cardRows"][1], (r["focus"], r["cardRows"][:3]))
+if (r := step("cards-closed")):
+    check("q closes the card list", not any(h.startswith("5 Anki") for h in r["heads"]) and r["focus"] != "cards-list", (r["focus"], r["heads"]))
 tagged = [e for e in events if e.get("type") == "card_edited" and e.get("key", "").startswith("e2e-chapter/") and "os::ostep::io" in e.get("tags", [])]
 check("retagging reaches every topic of the chapter", len(tagged) >= 3, len(tagged))
 
@@ -326,12 +364,32 @@ if (r := step("goal-proposed")):
     check("tutor: goal proposal lists only real cards", "Proposed goal: Mock goal" in log(r) and "not-a-real" not in log(r) and "Enter saves" in r["bar"], r["log"][-1])
 if (r := step("goal-saved")):
     check("tutor: goal saved", "Saved as goal g5" in r["log"][-1], r["log"][-1])
+if (r := step("card-draft")):
+    check("anki: an unfinished card is not sent", "Not sent: the card needs a Front and a Back" in r["status"], r["status"])
+if (r := step("card-suggested")):
+    check("tutor: suggests a Front and a Back beside the card", r["focus"] == "card-suggestion" and "MOCK FRONT:" in r["suggestion"] and "MOCK BACK: one fact." in r["suggestion"] and "MOCK QUOTE from the chapter" in r["suggestion"], r["suggestion"][:300])
+    check("tutor: nothing is in the card until it is taken", "MOCK" not in r["cards"], r["cards"][-300:])
 if (r := step("card-back")):
-    check("tutor: Back drafted into the card", "MOCK BACK: one fact." in r["cards"] and "```rust" in r["cards"], r["cards"][:300])
+    check("tutor: Enter takes the suggestion into the card", "MOCK BACK: one fact." in r["cards"] and "```rust" in r["cards"] and "MOCK FRONT:" in r["cards"] and r["suggestion"] == "", r["cards"][-400:])
+    check("tutor: a taken suggestion waits to be vetted, with the line it rests on", ">to vet<" in r["preview"] and "MOCK QUOTE from the chapter" in r["preview"], r["preview"][-400:])
+if (r := step("card-unvetted")):
+    check("anki: a tutor-written card is not sent unread", "Not sent: vet it first" in r["status"] and "anki:" not in r["cards"].rsplit("---", 1)[-1], r["status"])
 if (r := step("card-sent")):
-    check("anki: card sent and stamped", "Card sent to Anki" in r["status"] and "<!-- anki: 1001 -->" in r["cards"], r["status"])
+    check("anki: card sent and stamped", "Card sent to Anki" in r["status"] and "<!-- anki: 1001 " in r["cards"] and ">sent<" in r["preview"], r["status"])
+if (r := step("card-again")):
+    check("anki: a card already in Anki as it stands is not sent twice", "already in Anki as it stands" in r["status"], r["status"])
+if (r := step("card-changed")):
+    check("anki: a sent card that changed is vetted again before it is resent", "Not sent: vet it first" in r["status"], r["status"])
 if (r := step("card-resent")):
     check("anki: second send updates the same note", "Card updated in Anki" in r["status"] and r["cards"].count("anki:") == 1, r["status"])
+if (r := step("card-uncovered")):
+    check("tutor: no Back for a question the chapter text does not cover", "does not cover this question" in log(r) and r["suggestion"] == "" and "FROM NOWHERE" not in r["cards"], (r["log"][-1], r["suggestion"]))
+if (r := step("card-front-suggested")):
+    check("tutor: /card front suggests only a Front", "MOCK FRONT:" in r["suggestion"] and "MOCK BACK" not in r["suggestion"], r["suggestion"][:200])
+if (r := step("card-dropped")):
+    check("tutor: Esc drops the suggestion and leaves the card alone", r["suggestion"] == "" and "MOCK FRONT: A uncovered" not in r["cards"] and "Dropped" in r["status"], (r["status"], r["cards"][-200:]))
+if (r := step("card-list")):
+    check("anki: the list shows the sent card, the draft and that Anki is connected", "sent 10" in r["cardRows"] and "draft 1" in r["cardRows"] and "Anki connected" in r["preview"], (r["cardRows"][:4], r["preview"][-200:]))
 if (r := step("anki")):
     check("anki: lapsing cards reported", "3 lapses · MOCK LAPSING CARD · comparch-14-2-transistors/D1" in r["log"][-1], r["log"][-1])
 if (r := step("today")):
@@ -361,7 +419,8 @@ check("tutor: goal written to GOALS.md", "## Goal g5 · Mock goal" in goals_md a
 reqs = [json.loads(l) for l in open(os.path.join(ROOT, "mock.jsonl"))]
 api = [r for r in reqs if r["kind"] == "api"]
 anki = [r["body"] for r in reqs if r["kind"] == "anki"]
-check("api: every tutor feature made a request", len(api) == 13, len(api))
+check("api: every tutor feature made a request", len(api) == 15, len(api))
+check("api: three card suggestions asked (both sides, uncovered, Front only)", sum('"card_suggestion"' in json.dumps(r["body"].get("tools", [])) for r in api) == 3)
 if (r := step("code-asked")):
     check("coded drill: the unit has a section to read, a concept and a program to write", all(w in r["question"] for w in ("Read:", "MOCK CODED UNIT", "Code:", "How it felt:")), r["question"])
     check("coded drill: coverage is shown", "0 of " in r["status"] and "topics coded" in r["status"], r["status"].replace("\n", " / "))

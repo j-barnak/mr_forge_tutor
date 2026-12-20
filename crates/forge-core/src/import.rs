@@ -312,7 +312,15 @@ fn import_anki_cards(src: &Path, ws: &Workspace, log: &mut Log) -> Result<usize>
             }
             added.push_str(&format!("\n## Front\n\n{}\n\n## Back\n\n{}\n", card.front.trim(), card.back.trim()));
             if let Some(id) = card.note_id {
-                added.push_str(&format!("<!-- anki: {id} -->\n"));
+                // Sent as it stands, so a later edit is noticed and vetted again.
+                let as_sent = crate::cards::Card {
+                    deck: deck.clone(),
+                    tags: card.tags.split([' ', ',']).map(|t| t.trim().trim_start_matches('#').to_string()).filter(|t| !t.is_empty()).collect(),
+                    front: card.front.trim().to_string(),
+                    back: card.back.trim().to_string(),
+                    ..Default::default()
+                };
+                added.push_str(&format!("<!-- anki: {id} {} -->\n", as_sent.fingerprint()));
                 if !sent.contains(&id) {
                     log.append(Event::AnkiSent { note_id: id, deck: deck.clone(), front: card.front.trim().to_string(), card_key: key })?;
                 }
@@ -419,6 +427,7 @@ mod tests {
         assert_eq!((cards[0].deck.as_str(), cards[0].front.as_str(), cards[0].note_id), ("BookDojo::OS", "What is a bus?", Some(1796001328524)));
         assert!(cards[0].back.contains("```c\nint x;\n```") && cards[0].source.as_deref() == Some("ostep-36/D1"));
         assert_eq!((cards[1].front.as_str(), cards[1].note_id), ("Not sent yet?", None));
+        assert_eq!((cards[0].state(), cards[1].state()), (crate::cards::CardState::Sent, crate::cards::CardState::ToVet));
         assert!(crate::cards::lint(&fs::read_to_string(ws.cards()).unwrap()).iter().all(|d| d.severity != crate::cards::Severity::Error));
         assert_eq!(log.events.iter().filter(|e| matches!(e.event, Event::AnkiSent { note_id: 1796001328524, .. })).count(), 1);
 

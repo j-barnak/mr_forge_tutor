@@ -67,7 +67,8 @@ PY
 # PROBE=<flow file> runs just that flow in session a and skips the checks.
 if [ -n "${PROBE:-}" ]; then
   cp "$PROBE" "$ROOT/tests/e2e/.probe.js"
-  session a .probe.js http://127.0.0.1:9 ""
+  # PROBE_TUTOR=1 gives the probe the stand-in tutor and Anki.
+  if [ -n "${PROBE_TUTOR:-}" ]; then session a .probe.js http://127.0.0.1:$PORT test-key; else session a .probe.js http://127.0.0.1:9 ""; fi
   rm -f "$ROOT/tests/e2e/.probe.js"
   kill $SWAY $MOCK 2>/dev/null
   echo "work folder: $W"

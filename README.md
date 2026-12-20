@@ -42,18 +42,30 @@ The app takes only `Alt+<key>` and `Ctrl+Shift+P`; everything else goes to Vim.
 | Key | Does |
 |---|---|
 | `Alt+1` `Alt+2` `Alt+3` | Topics, Answer, Tutor prompt |
-| `Alt+4` … `Alt+7` | Excerpt, Cards, Goals, Today |
+| `Alt+4` … `Alt+7` | Excerpt, Anki, Goals, Today (`Alt+5` again: card list ↔ editor) |
 | `Alt+h` `j` `k` `l`, `Alt+o` | move between panes, back to the last one |
 | `Alt+Shift+h` `j` `k` `l` | resize (dividers also drag) |
 | `Alt+z`, `Alt+q` | zoom the pane, close the side pane |
-| `Alt+Enter` | submit the answer, or send the card under the cursor to Anki |
-| `Alt+n` `d` `r` `c` `t` | next, drill, review, new card, today |
+| `Alt+Enter` | submit the answer, or send the vetted card to Anki |
+| `Alt+n` `d` `r` `t` | next, drill, review, today |
+| `Alt+c` `Alt+a` `Alt+v` | card from the topic under the cursor, ask the tutor for a Front and Back, vet the card |
 | `Alt+g` then `1`–`4` | grade from any pane |
 | `Alt+;` | leader: which-key strip |
 | `Alt+.` | stop the tutor |
 
 Your Vim settings live in a small vimrc of your own (`:Forge <command>` runs any
 app command from a mapping).
+
+## Anki cards
+
+`Alt+c` on a topic turns it into a card and opens the Anki pane. You write it, or
+`Alt+a` has the tutor suggest a Front and a Back from the chapter text; the
+suggestion is shown beside your card and nothing changes until you take it.
+Every card is read and vetted (`Alt+v`) before it can be sent, and any later
+change means vetting it again. `Alt+Enter` sends it to the Anki running on this
+computer through the AnkiConnect add-on (code `2055492159`); `/send all` sends
+everything vetted. Cards are only ever added or updated: nothing is deleted
+from Anki and its schedule is never touched.
 
 ## Development
 

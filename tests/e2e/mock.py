@@ -37,8 +37,14 @@ def api_reply(body):
     if "propose_goal" in tools:
         keys = re.findall(r"^([\w.\-]+/D\d+)\t", user, re.M)[:2]
         return ("", "propose_goal", {"title": "Mock goal", "cards": keys + ["not-a-real/D9"]})
-    if "card_back" in tools:
-        return ("", "card_back", {"back": "MOCK BACK: one fact.\n\n```rust\nlet y = 2;\n```"})
+    if "card_suggestion" in tools:
+        front = re.search(r"<front>(.*?)</front>", user, re.S).group(1).strip()
+        if "uncovered" in front:
+            return ("", "card_suggestion", {"front": "MOCK FRONT: " + front.splitlines()[0], "back": "MOCK BACK FROM NOWHERE", "quote": "", "covered": False})
+        return ("", "card_suggestion", {
+            "front": "MOCK FRONT: " + front.splitlines()[0] if "leave `front` empty" not in user else "",
+            "back": "MOCK BACK: one fact.\n\n```rust\nlet y = 2;\n```" if "leave `back` empty" not in user else "",
+            "quote": "MOCK QUOTE from the chapter", "covered": True})
     if "asked for a hint" in user:
         return ("MOCK HINT: think about what controls the switch.", None, None)
     if "Reply with the unit only" in user:

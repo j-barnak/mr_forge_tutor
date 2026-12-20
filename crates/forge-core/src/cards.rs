@@ -27,7 +27,10 @@ use syntect::parsing::SyntaxSet;
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static THEME: LazyLock<Theme> =
     LazyLock::new(|| ThemeSet::load_defaults().themes.remove("base16-ocean.dark").expect("bundled theme"));
-static NOTE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!--\s*anki:\s*(\d+)\s*-->\s*$").unwrap());
+static NOTE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!--\s*anki:\s*(\d+)(?:\s+([0-9a-f]{8}))?\s*-->\s*$").unwrap());
+static VETTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!--\s*vetted\s+\S+\s+([0-9a-f]{8})\s*-->\s*$").unwrap());
+static REJECTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!--\s*rejected\s*-->\s*$").unwrap());
+static QUOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!--\s*from:\s*(.*?)\s*-->\s*$").unwrap());
 static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-zA-Z][a-zA-Z0-9]*(\s[^<>]*)?>").unwrap());
 static YES_NO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(is|are|was|were|does|do|did|can|could|will|would|should|has|have|had|must)\b").unwrap()
@@ -48,6 +51,72 @@ pub struct Card {
     pub end_line: usize,
     /// Set once the card has been sent; a resend updates that note.
     pub note_id: Option<i64>,
+    /// Fingerprint of the card as it was when it was sent. `None` on a card sent before fingerprints existed.
+    pub sent_as: Option<String>,
+    /// Fingerprint of the card as it was when the learner vetted it.
+    pub vetted_as: Option<String>,
+    pub rejected: bool,
+    /// The line of the chapter text the tutor based its suggestion on.
+    pub quote: Option<String>,
+}
+
+/// Where a card stands on its way to Anki. Listed in the order they are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CardState {
+    /// Complete, and changed since it was last vetted (or never vetted).
+    ToVet,
+    /// A side is still empty.
+    Draft,
+    /// Read and approved as it stands; may be sent.
+    Vetted,
+    /// In Anki exactly as it stands.
+    Sent,
+    /// Kept in the file, never sent.
+    Rejected,
+}
+
+impl CardState {
+    pub fn label(self) -> &'static str {
+        match self {
+            CardState::ToVet => "to vet",
+            CardState::Draft => "draft",
+            CardState::Vetted => "vetted",
+            CardState::Sent => "sent",
+            CardState::Rejected => "rejected",
+        }
+    }
+}
+
+impl Card {
+    /// A short fingerprint of everything that reaches Anki. Any edit changes it.
+    pub fn fingerprint(&self) -> String {
+        // FNV-1a: stable across machines and versions, which a std hasher is not.
+        let mut h: u32 = 0x811c_9dc5;
+        let mut tags = self.tags.clone();
+        tags.sort();
+        for part in [self.front.trim(), self.back.trim(), self.deck.trim(), &tags.join(" ")] {
+            for b in part.bytes().chain([0u8]) {
+                h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+            }
+        }
+        format!("{h:08x}")
+    }
+
+    pub fn state(&self) -> CardState {
+        let now = self.fingerprint();
+        let unchanged_since_sent = self.note_id.is_some() && self.sent_as.as_ref().is_none_or(|s| *s == now);
+        if unchanged_since_sent {
+            CardState::Sent
+        } else if self.front.trim().is_empty() || self.back.trim().is_empty() {
+            CardState::Draft
+        } else if self.vetted_as.as_deref() == Some(now.as_str()) {
+            CardState::Vetted
+        } else if self.rejected {
+            CardState::Rejected
+        } else {
+            CardState::ToVet
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,6 +220,19 @@ pub fn parse(text: &str) -> Vec<Card> {
                 }
                 if let (Some(c), Some(card)) = (NOTE_ID.captures(line), cur.as_mut()) {
                     card.note_id = c[1].parse().ok();
+                    card.sent_as = c.get(2).map(|m| m.as_str().to_string());
+                    continue;
+                }
+                if let (Some(c), Some(card)) = (VETTED.captures(line), cur.as_mut()) {
+                    card.vetted_as = Some(c[1].to_string());
+                    continue;
+                }
+                if let (true, Some(card)) = (REJECTED.is_match(line), cur.as_mut()) {
+                    card.rejected = true;
+                    continue;
+                }
+                if let (Some(c), Some(card)) = (QUOTE.captures(line), cur.as_mut()) {
+                    card.quote = Some(c[1].to_string());
                     continue;
                 }
             }
@@ -418,27 +500,129 @@ fn render_with(markdown: &str, trusted: bool) -> String {
     format!("<div style=\"text-align:left;line-height:1.5;\">{}</div>", body.trim_end())
 }
 
-/// Mark a card as sent by writing its note id under the card.
-pub fn stamp_note_id(text: &str, card: &Card, note_id: i64) -> String {
+/// Set, replace or remove (`None`) one marker line of a card. Markers sit
+/// under the card's last content line and are never part of the Back.
+fn set_marker(text: &str, card: &Card, kind: &Regex, line: Option<String>) -> String {
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let stamp = format!("<!-- anki: {note_id} -->");
-    // Replace an existing stamp inside the card, else add one after its last content line.
-    let (from, to) = (card.back_line, (card.end_line - 1).min(lines.len()));
-    if let Some(i) = (from..to).find(|i| NOTE_ID.is_match(&lines[*i])) {
-        lines[i] = stamp;
-    } else {
-        let mut at = to;
-        while at > from && lines[at - 1].trim().is_empty() {
-            at -= 1;
+    let (from, to) = (card.back_line.min(lines.len()), (card.end_line - 1).min(lines.len()));
+    match ((from..to).find(|i| kind.is_match(&lines[*i])), line) {
+        (Some(i), Some(new)) => lines[i] = new,
+        (Some(i), None) => {
+            lines.remove(i);
         }
-        lines.insert(at, stamp);
+        (None, Some(new)) => {
+            let mut at = to;
+            while at > from && lines[at - 1].trim().is_empty() {
+                at -= 1;
+            }
+            lines.insert(at, new);
+        }
+        (None, None) => {}
     }
     lines.join("\n") + "\n"
+}
+
+/// The card as it stands in `text` now (its lines may have moved after an earlier stamp).
+fn again(text: &str, card: &Card) -> Option<Card> {
+    parse(text).into_iter().find(|c| c.front_line == card.front_line)
+}
+
+/// Mark a card as sent, exactly as it stands, by writing its note id under it.
+pub fn stamp_note_id(text: &str, card: &Card, note_id: i64) -> String {
+    set_marker(text, card, &NOTE_ID, Some(format!("<!-- anki: {note_id} {} -->", card.fingerprint())))
+}
+
+/// Mark a card as read and approved as it stands. An edit afterwards undoes it.
+pub fn stamp_vetted(text: &str, card: &Card, day: &str) -> String {
+    let text = set_marker(text, card, &REJECTED, None);
+    let card = again(&text, card).unwrap_or_else(|| card.clone());
+    set_marker(&text, &card, &VETTED, Some(format!("<!-- vetted {day} {} -->", card.fingerprint())))
+}
+
+/// Keep a card in the file but never send it.
+pub fn stamp_rejected(text: &str, card: &Card) -> String {
+    let text = set_marker(text, card, &VETTED, None);
+    let card = again(&text, card).unwrap_or_else(|| card.clone());
+    set_marker(&text, &card, &REJECTED, Some("<!-- rejected -->".to_string()))
+}
+
+/// Record the line of the chapter text a suggestion was based on.
+pub fn stamp_quote(text: &str, card: &Card, quote: &str) -> String {
+    let clean = quote.replace("-->", "").split_whitespace().collect::<Vec<_>>().join(" ");
+    set_marker(text, card, &QUOTE, (!clean.is_empty()).then(|| format!("<!-- from: {clean} -->")))
+}
+
+/// Replace one side of a card (`front` or not) with new text, leaving the rest of the file alone.
+pub fn with_side(text: &str, card: &Card, front: bool, new: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let (from, to) = if front { (card.front_line, card.back_line.saturating_sub(1)) } else { (card.back_line, card.end_line.saturating_sub(1)) };
+    let (from, to) = (from.min(lines.len()), to.min(lines.len()).max(from.min(lines.len())));
+    // Marker lines of the card stay where they are, after the new text.
+    let markers: Vec<&str> = lines[from..to].iter().copied().filter(|l| [&*NOTE_ID, &*VETTED, &*REJECTED, &*QUOTE].iter().any(|r| r.is_match(l))).collect();
+    let mut out: Vec<String> = lines[..from].iter().map(|l| l.to_string()).collect();
+    out.push(String::new());
+    out.extend(new.trim().lines().map(str::to_string));
+    out.extend(markers.iter().map(|l| l.to_string()));
+    out.push(String::new());
+    out.extend(lines[to..].iter().map(|l| l.to_string()));
+    out.join("\n").trim_end().to_string() + "\n"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_is_vetted_as_it_stands_and_an_edit_undoes_it() {
+        let text = "Deck: D\nTags: a\n\n## Front\n\nWhat is a bus?\n\n## Back\n\n";
+        let card = |t: &str| parse(t).remove(0);
+        assert_eq!(card(text).state(), CardState::Draft);
+        let full = format!("{text}Shared wires.\n");
+        assert_eq!(card(&full).state(), CardState::ToVet);
+
+        let vetted = stamp_vetted(&full, &card(&full), "2026-12-20");
+        assert_eq!(card(&vetted).state(), CardState::Vetted);
+        assert_eq!(card(&vetted).back, "Shared wires.", "the stamp is not part of the Back");
+        assert_eq!(stamp_vetted(&vetted, &card(&vetted), "2026-12-20"), vetted, "vetting twice changes nothing");
+
+        // Any edit (text, deck or tags) needs vetting again.
+        for edited in [vetted.replace("Shared wires.", "Shared wires between devices."), vetted.replace("Deck: D", "Deck: E"), vetted.replace("Tags: a", "Tags: a b")] {
+            assert_eq!(card(&edited).state(), CardState::ToVet);
+        }
+
+        let sent = stamp_note_id(&vetted, &card(&vetted), 42);
+        assert_eq!((card(&sent).state(), card(&sent).note_id), (CardState::Sent, Some(42)));
+        let changed = sent.replace("Shared wires.", "A shared set of wires.");
+        assert_eq!(card(&changed).state(), CardState::ToVet, "a sent card that was edited is vetted again before it is resent");
+        let revetted = stamp_vetted(&changed, &card(&changed), "2026-12-21");
+        assert_eq!((card(&revetted).state(), card(&revetted).note_id), (CardState::Vetted, Some(42)));
+        let resent = stamp_note_id(&revetted, &card(&revetted), 42);
+        assert_eq!(card(&resent).state(), CardState::Sent);
+
+        // Rejected stays in the file and is never ready to send; vetting it later lifts that.
+        let rejected = stamp_rejected(&vetted, &card(&vetted));
+        assert_eq!(card(&rejected).state(), CardState::Rejected);
+        assert_eq!(card(&stamp_vetted(&rejected, &card(&rejected), "2026-12-22")).state(), CardState::Vetted);
+
+        // A card sent before fingerprints existed counts as sent.
+        assert_eq!(card(&format!("{full}<!-- anki: 7 -->\n")).state(), CardState::Sent);
+    }
+
+    #[test]
+    fn a_suggested_side_replaces_only_that_side() {
+        let text = "## Front\n\nbus?\n\n## Back\n\nold\n<!-- anki: 7 -->\n\n---\n\n## Front\n\nsecond\n\n## Back\n\nb2\n";
+        let cards = parse(text);
+        let out = with_side(text, &cards[0], false, "New back.\n\n```c\nint x;\n```");
+        let after = parse(&out);
+        assert_eq!((after[0].front.as_str(), after[0].back.as_str(), after[0].note_id), ("bus?", "New back.\n\n```c\nint x;\n```", Some(7)));
+        assert_eq!((after[1].front.as_str(), after[1].back.as_str()), ("second", "b2"));
+        let out = with_side(&out, &parse(&out)[0], true, "What is a bus?");
+        let after = parse(&out);
+        assert_eq!((after[0].front.as_str(), after[0].back.as_str(), after.len()), ("What is a bus?", "New back.\n\n```c\nint x;\n```", 2));
+        let quoted = stamp_quote(&out, &after[0], "A bus is a shared\n set of wires -->");
+        assert_eq!(parse(&quoted)[0].quote.as_deref(), Some("A bus is a shared set of wires"));
+        assert_eq!(parse(&quoted)[0].back, after[0].back);
+    }
 
     #[test]
     fn untrusted_markdown_cannot_inject_markup() {

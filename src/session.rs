@@ -13,10 +13,11 @@ use forge_core::drill::{self, Scope};
 use forge_core::events::{Event, Grade, Review};
 use forge_core::state::{local_date, Card};
 use forge_core::tutor::Context;
+use forge_core::cards::CardState;
 use forge_core::{answer, cards, goals, import, mastery, sync};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-use crate::app::{host_name, store_key, topics_name, App, Kind, Layout, Pane, Pending, Phase, Question};
+use crate::app::{host_name, store_key, topics_name, App, Kind, Layout, Pane, Pending, Phase, Question, Suggestion};
 use forge_core::safe::write_atomic;
 
 /// name, arguments, what it does. Shown by /help, the palette and the slash menu.
@@ -32,9 +33,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/hint", "", "One nudge; the attempt then counts as aided"),
     ("/skip", "", "Drop the open question or follow-up without a grade"),
     ("/dump", "[scope]", "Closed-book brain dump of a section, checked against the excerpt"),
-    ("/card", "[back]", "Start a flashcard from the open topic; `back` drafts the Back"),
-    ("/send", "[force]", "Send the card under the cursor to Anki"),
-    ("/anki", "", "Anki status and cards that keep lapsing"),
+    ("/card", "[words]", "Start an Anki card from the topic under the cursor, the open question, or the topic containing the words"),
+    ("/card suggest", "", "The tutor suggests a Front and a Back from the chapter text; nothing changes until you take it (`/card front`, `/card back` for one side)"),
+    ("/vet", "", "Go through the cards waiting to be read and approved; Alt+v vets the card you are on"),
+    ("/send", "[all]", "Send the vetted card you are on to Anki; `all` sends every vetted card"),
+    ("/anki", "[status]", "Your Anki cards: to vet, drafts, vetted, sent. `status` checks the connection and cards that keep lapsing"),
     ("/mastery", "[title]", "Write topics beside the book: editor above, commands below. A title starts or opens that chapter"),
     ("/study", "", "Back to the three panes: topics, answer, tutor"),
     ("/focus", "", "The pane you are in fills the window; again to return"),
@@ -48,7 +51,6 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/chapters", "", "List chapters"),
     ("/excerpt", "[edit]", "Show the chapter text answers are checked against, or edit it"),
     ("/goals", "", "Goals and what is mastered"),
-    ("/cards", "", "Card editor with preview and lint"),
     ("/today", "", "Daily tracker"),
     ("/tag", "<tags>", "Set where this chapter belongs, e.g. /tag OS::OSTEP::IO. Levels nest with ::, several tags with commas"),
     ("/tags", "", "Tags in use, with topic counts"),
@@ -74,10 +76,10 @@ In Vim: `:Forge <command>` runs any command, so your vimrc can map keys to them.
 /// The leader layer (`Alt+;`): groups of one-key actions, shown by which-key.
 pub const LEADER: &[(&str, &[(&str, &str, &str)])] = &[
     ("Study", &[("n", "next", "/next"), ("d", "drill", "/drill"), ("D", "drill a tag or chapter", "/drill "), ("x", "coded drill", "/drill-code"), ("g", "goals drill", "/drill goals"), ("r", "review due", "/review"), ("u", "brain dump", "/dump"), ("h", "hint", "/hint"), ("s", "skip", "/skip"), ("S", "submit", "/submit")]),
-    ("Chapters", &[("w", "choose chapter", "/home"), ("T", "tag this chapter", "/tag "), ("m", "write topics", "/mastery"), ("M", "write topics for…", "/mastery "), ("H", "earlier versions", "/history"), ("B", "previous chapter", "back"), ("N", "new chapter", "/new "), ("e", "excerpt", "/excerpt"), ("E", "edit excerpt", "/excerpt edit"), ("G", "declare goal", "/goal "), ("l", "tags", "/tags"), ("i", "import", "/import")]),
-    ("Cards", &[("c", "new card", "/card"), ("b", "card, tutor drafts back", "/card back"), ("a", "send to Anki", "/send"), ("k", "check Anki", "/anki")]),
-    ("Panes", &[("o", "goals", "/goals"), ("t", "today", "/today"), ("C", "cards", "/cards"), ("z", "zoom", "zoom"), ("q", "close side", "close")]),
-    ("App", &[("p", "all commands", "palette"), ("y", "sync", "/sync"), ("R", "sync remote", "/remote "), ("K", "API key", "/key"), ("v", "settings", "/set"), ("V", "Vim settings", "/vimrc"), ("T", "light / dark", "theme"), ("x", "stop tutor", "/stop"), ("?", "help", "/help")]),
+    ("Chapters", &[("w", "choose chapter", "/home"), ("L", "tag this chapter", "/tag "), ("m", "write topics", "/mastery"), ("M", "write topics for…", "/mastery "), ("H", "earlier versions", "/history"), ("B", "previous chapter", "back"), ("N", "new chapter", "/new "), ("e", "excerpt", "/excerpt"), ("E", "edit excerpt", "/excerpt edit"), ("G", "declare goal", "/goal "), ("l", "tags", "/tags"), ("i", "import", "/import")]),
+    ("Cards", &[("c", "card from this topic", "/card"), ("b", "tutor suggests", "/card suggest"), ("j", "vet this card", "/vet this"), ("J", "vet the waiting cards", "/vet"), ("a", "send to Anki", "/send"), ("A", "send all vetted", "/send all"), ("k", "Anki status", "/anki status")]),
+    ("Panes", &[("o", "goals", "/goals"), ("t", "today", "/today"), ("C", "Anki cards", "/anki"), ("z", "zoom", "zoom"), ("q", "close side", "close")]),
+    ("App", &[("p", "all commands", "palette"), ("y", "sync", "/sync"), ("R", "sync remote", "/remote "), ("K", "API key", "/key"), ("v", "settings", "/set"), ("V", "Vim settings", "/vimrc"), ("T", "light / dark", "theme"), ("X", "stop tutor", "/stop"), ("?", "help", "/help")]),
 ];
 
 pub fn go(app: App, fut: impl Future<Output = ()> + 'static) {
@@ -1026,64 +1028,352 @@ async fn cmd_history(app: App, arg: &str) {
     }
 }
 
-/// Start a card from the open topic: the learner's own words on both sides.
-async fn cmd_card(app: App, arg: &str) {
-    let ws = app.ws.peek().clone();
-    if arg.trim() == "back" {
-        let text = app.cards_text.peek().clone();
-        let line = *app.cards_line.peek();
-        let all = cards::parse(&text);
-        let Some(card) = all.iter().find(|c| c.front_line <= line && line < c.end_line).or(all.last()).cloned() else {
-            app.note("No card under the cursor.");
-            return;
-        };
-        if card.front.trim().is_empty() {
-            app.note("Write the Front first: it is yours to phrase. Then `/card back` drafts the Back.");
-            return;
+/// The card file as it stands now: the open editor's text, else what is on disk.
+async fn cards_now(app: App) -> String {
+    if let Some(c) = app.ed_cards.peek().clone() {
+        if let Ok(text) = c.text().await {
+            return text;
         }
-        let Some(tutor) = app.tutor() else {
-            app.note("Drafting a Back needs the tutor (`/key`).");
-            return;
-        };
-        let source = card.source.clone().and_then(|k| app.state.peek().cards.get(&k).cloned());
-        let ctx = match &source {
-            Some(c) => context(app, c),
-            None => Context { model: app.cfg.peek().model.clone(), ..Default::default() },
-        };
-        app.say("drafting the Back…");
-        match tutor.draft_back(&ctx, &card.front, "").await {
-            Ok(back) => {
-                let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-                let at = card.back_line.min(lines.len());
-                lines.insert(at, back);
-                lines.insert(at, String::new());
-                if let Some(c) = app.ed_cards.peek().clone() {
-                    let _ = c.set_text(&lines.join("\n")).await;
-                }
-                app.say("Back drafted: check it against the excerpt before sending");
+    }
+    std::fs::read_to_string(app.ws.peek().cards()).unwrap_or_default()
+}
+
+/// Save the card file through the editor if it is open, else straight to disk.
+async fn put_cards(app: App, text: &str) -> bool {
+    let mut shown = app.cards_text;
+    if let Some(c) = app.ed_cards.peek().clone() {
+        if c.set_text(text).await.is_ok() {
+            shown.set(text.to_string());
+            return true;
+        }
+    }
+    match write_atomic(&app.ws.peek().cards(), text) {
+        Ok(()) => {
+            shown.set(text.to_string());
+            true
+        }
+        Err(e) => {
+            app.error(&format!("Could not save the card: {e:#}"));
+            false
+        }
+    }
+}
+
+/// The chapter a card was made from, if it names one.
+pub fn card_chapter(card: &cards::Card) -> Option<&str> {
+    card.source.as_deref().and_then(|s| s.rsplit_once('/')).map(|(chapter, _)| chapter)
+}
+
+/// Cards in the order the list shows them: waiting to be vetted first, then
+/// drafts, vetted, sent, rejected. Positions are those in the card file.
+pub fn card_order(app: App, all: &[cards::Card], filter: &str, only_to_vet: bool) -> Vec<usize> {
+    let needle = filter.trim().to_lowercase();
+    let mut order: Vec<usize> = (0..all.len())
+        .filter(|&i| {
+            let c = &all[i];
+            if c.front.trim().is_empty() && c.back.trim().is_empty() {
+                return false;
             }
-            Err(e) => app.error(&explain(&e)),
+            if only_to_vet && c.state() != CardState::ToVet {
+                return false;
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            let chapter = card_chapter(c).map(|slug| app.title(slug)).unwrap_or_default();
+            format!("{}\n{}\n{}\n{}\n{}", c.front, c.deck, c.tags.join(" "), chapter, c.state().label()).to_lowercase().contains(&needle)
+        })
+        .collect();
+    order.sort_by_key(|&i| (all[i].state(), i));
+    order
+}
+
+/// The card a key or command is about: the one selected in the list, or the one under the editor's cursor.
+pub fn current_card(app: App, all: &[cards::Card]) -> Option<usize> {
+    if *app.cards_list.peek() {
+        let order = card_order(app, all, &app.cards_filter.peek(), *app.vetting.peek());
+        let pick = *app.cards_pick.peek();
+        pick.filter(|i| order.contains(i)).or(order.first().copied())
+    } else {
+        let line = *app.cards_line.peek();
+        all.iter().position(|c| line < c.end_line).or(all.len().checked_sub(1))
+    }
+}
+
+/// The first lint error inside one card.
+fn card_error(text: &str, card: &cards::Card) -> Option<cards::Diagnostic> {
+    cards::lint(text)
+        .into_iter()
+        .find(|d| d.severity == cards::Severity::Error && d.line >= card.front_line.saturating_sub(1) && d.line < card.end_line)
+}
+
+/// Why a card may not go to Anki yet, if anything. Every card is vetted first; there is no way around it.
+fn not_sendable(text: &str, card: &cards::Card) -> Option<String> {
+    let vetted = card.vetted_as.as_deref() == Some(card.fingerprint().as_str());
+    Some(match card.state() {
+        CardState::Draft => "the card needs a Front and a Back".to_string(),
+        CardState::Sent if card.sent_as.is_some() => "it is already in Anki as it stands".to_string(),
+        CardState::Rejected => "it was rejected · Alt+v vets it after all".to_string(),
+        _ if !vetted => "vet it first (Alt+v) · every card is read before it goes to Anki".to_string(),
+        _ => match card_error(text, card) {
+            Some(d) => format!("line {}: {}", d.line, d.message),
+            None => return None,
+        },
+    })
+}
+
+/// Put the editor's cursor back on a card after its text was replaced.
+async fn back_to_card(app: App, line: usize) {
+    if !*app.cards_list.peek() {
+        if let Some(c) = app.ed_cards.peek().clone() {
+            let _ = c.command(&format!("normal! {line}G")).await;
         }
+    }
+}
+
+/// `/vet`: go through the cards that wait. `/vet this` approves one card as it stands, `/vet reject` shelves it.
+async fn cmd_vet(app: App, arg: &str) {
+    let text = cards_now(app).await;
+    let all = cards::parse(&text);
+    let (mut vetting, mut list, mut pick, mut suggestion) = (app.vetting, app.cards_list, app.cards_pick, app.suggestion);
+    let reject = match arg.trim() {
+        "" => {
+            let waiting = card_order(app, &all, "", true).len();
+            if waiting == 0 {
+                return app.say("Nothing is waiting to be vetted");
+            }
+            let mut filter = app.cards_filter;
+            filter.set(String::new());
+            suggestion.set(None);
+            vetting.set(true);
+            list.set(true);
+            pick.set(None);
+            app.focus(Pane::Cards);
+            return app.say(&format!("{waiting} to vet · Enter vets · e edits · x rejects · q stops"));
+        }
+        "stop" => {
+            vetting.set(false);
+            return app.say("");
+        }
+        "this" => false,
+        "reject" => true,
+        _ => return app.note("`/vet` goes through the cards that wait; `Alt+v` vets the card you are on."),
+    };
+    let Some(i) = current_card(app, &all) else {
+        return app.say("No card here");
+    };
+    let card = all[i].clone();
+    if !reject {
+        match card.state() {
+            CardState::Draft => return app.say("Not vetted: the card needs a Front and a Back"),
+            CardState::Sent if card.sent_as.is_some() => return app.say("Already in Anki as it stands"),
+            CardState::Vetted => return app.say("Already vetted · Alt+Enter sends it"),
+            _ if card.vetted_as.as_deref() == Some(card.fingerprint().as_str()) => return app.say("Already vetted · Alt+Enter sends it"),
+            _ => {}
+        }
+        if let Some(d) = card_error(&text, &card) {
+            app.say(&format!("Not vetted: line {}: {}", d.line, d.message));
+            return back_to_card(app, d.line).await;
+        }
+    }
+    // Where to go next: the following card that still waits, else an earlier one.
+    let waiting = card_order(app, &all, &app.cards_filter.peek(), true);
+    let next = waiting.iter().copied().find(|&j| j > i).or(waiting.iter().copied().find(|&j| j != i));
+    let new = if reject { cards::stamp_rejected(&text, &card) } else { cards::stamp_vetted(&text, &card, &chrono::Local::now().format("%Y-%m-%d").to_string()) };
+    if !put_cards(app, &new).await {
         return;
     }
-    let (key, back) = match app.phase.peek().clone() {
-        Phase::Awaiting(q) => (Some(q.key), String::new()),
-        Phase::Grading(p) | Phase::Elaborating(p) => (Some(p.q.key), p.answer),
-        _ => (app.recent.peek().last().cloned(), String::new()),
+    back_to_card(app, *app.cards_line.peek()).await;
+    let done = if reject { "Rejected: kept here, never sent" } else { "Vetted" };
+    match next {
+        Some(j) if *list.peek() => {
+            pick.set(Some(j));
+            app.say(&format!("{done} · {} left to vet", waiting.len().saturating_sub(1)));
+        }
+        _ => {
+            if *list.peek() {
+                pick.set(Some(i));
+            }
+            let was_walk = *vetting.peek();
+            vetting.set(false);
+            let ready = cards::parse(&new).iter().filter(|c| c.state() == CardState::Vetted).count();
+            app.say(&match (reject, was_walk || *list.peek()) {
+                (false, false) => "Vetted · Alt+Enter sends it".to_string(),
+                _ if ready == 0 => format!("{done} · nothing left to vet"),
+                _ => format!("{done} · nothing left to vet · /send all sends {ready}"),
+            });
+        }
+    }
+}
+
+/// The tutor's context for a card: the chapter it came from, else the open chapter.
+fn card_context(app: App, card: &cards::Card, question: &str) -> Context {
+    if let Some(source) = card.source.as_ref().and_then(|k| app.state.peek().cards.get(k).cloned()) {
+        return context(app, &source);
+    }
+    let ws = app.ws.peek().clone();
+    let chapter = card_chapter(card).map(str::to_string).filter(|c| ws.mastery(c).exists()).or(app.chapter.peek().clone());
+    let mut excerpt = chapter.as_ref().and_then(|c| std::fs::read_to_string(ws.excerpt(c)).ok()).unwrap_or_default();
+    if excerpt_is_blank(&excerpt) {
+        excerpt.clear();
+    }
+    Context {
+        model: app.cfg.peek().model.clone(),
+        excerpt,
+        chapter_title: chapter.map(|c| ws.chapter_title(&c)).unwrap_or_default(),
+        topic: question.to_string(),
+        ..Default::default()
+    }
+}
+
+/// Ask the tutor for a Front, a Back or both. The suggestion is shown beside
+/// the card; nothing of it is in the card until the learner takes it.
+async fn suggest_card(app: App, which: &str) {
+    let text = cards_now(app).await;
+    let all = cards::parse(&text);
+    let Some(i) = current_card(app, &all) else {
+        return app.note("No card here. `/card` starts one from the topic you are on.");
     };
-    let card = key.and_then(|k| app.state.peek().cards.get(&k).cloned());
-    let mut block = String::from("\n---\n\n");
+    let card = all[i].clone();
+    let bullet = card.source.as_ref().and_then(|k| app.state.peek().cards.get(k).map(|c| c.item.trim().to_string())).unwrap_or_default();
+    let (front, back) = (card.front.trim(), card.back.trim());
+    let question = if front.is_empty() { bullet.as_str() } else { front };
+    if question.is_empty() {
+        return app.note("Write the Front first, or start the card from a topic with `/card`.");
+    }
+    let (want_front, want_back) = match which {
+        "front" => (true, false),
+        "back" => (false, true),
+        // A Front that is still the bare topic may be reworded; one the learner wrote is left alone.
+        _ if back.is_empty() => (front.is_empty() || front == bullet, true),
+        _ if front.is_empty() => (true, false),
+        _ => (true, true),
+    };
+    let Some(tutor) = app.tutor() else {
+        return app.note("Suggestions need the tutor (`/key`). The card can still be written by hand.");
+    };
+    let ctx = card_context(app, &card, question);
+    app.say("asking the tutor…");
+    match tutor.suggest_card(&ctx, question, back, want_front, want_back, "").await {
+        Ok(s) => {
+            if want_back && !s.covered {
+                app.note(if ctx.excerpt.is_empty() {
+                    "This chapter has no text to check against, so the tutor suggests no Back. Add it with `/excerpt edit`, or write the Back yourself."
+                } else {
+                    "The chapter text does not cover this question, so the tutor suggests no Back. Write it yourself, or add the passage with `/excerpt edit`."
+                });
+            }
+            let front_new = if s.front == front { String::new() } else { s.front.clone() };
+            if front_new.is_empty() && s.back.is_empty() {
+                return app.say(if want_back && !s.covered { "No suggestion: not covered by the chapter text" } else { "The tutor has nothing to change" });
+            }
+            let mut suggestion = app.suggestion;
+            suggestion.set(Some(Suggestion { card: i, front: front_new, back: s.back, quote: s.quote }));
+            app.focus(Pane::Cards);
+            app.say("Tutor suggests · Enter takes it · Esc drops it");
+        }
+        Err(e) => app.error(&explain(&e)),
+    }
+}
+
+/// Put the tutor's suggestion into the card. It then waits to be vetted like any other change.
+async fn take_suggestion(app: App, take: bool) {
+    let mut suggestion = app.suggestion;
+    let Some(s) = suggestion.peek().clone() else {
+        return app.say("No suggestion is open");
+    };
+    suggestion.set(None);
+    if !take {
+        app.focus(Pane::Cards);
+        return app.say("Dropped: the card is as you left it");
+    }
+    let mut text = cards_now(app).await;
+    for (is_front, new) in [(true, &s.front), (false, &s.back)] {
+        if let (false, Some(card)) = (new.is_empty(), cards::parse(&text).get(s.card).cloned()) {
+            text = cards::with_side(&text, &card, is_front, new);
+        }
+    }
+    if let (false, Some(card)) = (s.back.is_empty(), cards::parse(&text).get(s.card).cloned()) {
+        text = cards::stamp_quote(&text, &card, &s.quote);
+    }
+    if put_cards(app, &text).await {
+        if let Some(card) = cards::parse(&text).get(s.card) {
+            back_to_card(app, card.front_line + 2).await;
+        }
+        app.focus(Pane::Cards);
+        app.say("Taken · read it against the chapter, then Alt+v vets it");
+    }
+}
+
+/// The topic a new card starts from, with the learner's answer if one is on the sheet.
+/// `Err` is a message for the learner.
+async fn card_topic(app: App, words: &str) -> Result<(Option<Card>, String, Vec<String>, String), String> {
+    let state_card = |key: &str| app.state.peek().cards.get(key).cloned();
+    let from = |c: Card, answer: String| (Some(c.clone()), c.item.clone(), c.tags.clone(), answer);
+    let chapter = app.chapter.peek().clone();
+    if !words.is_empty() {
+        let needle = words.to_lowercase();
+        let state = app.state.peek();
+        let hits: Vec<&Card> = state.live_cards().filter(|c| c.kind == "drill" && c.item.to_lowercase().contains(&needle)).collect();
+        let here: Vec<&Card> = hits.iter().copied().filter(|c| Some(&c.chapter) == chapter.as_ref()).collect();
+        return match (here.as_slice(), hits.as_slice()) {
+            ([one], _) | (_, [one]) => Ok(from((*one).clone(), String::new())),
+            (_, []) => Err(format!("No topic contains “{words}”.")),
+            _ => Err(format!(
+                "Several topics contain “{words}”; add a word or two:\n\n{}",
+                if here.is_empty() { &hits } else { &here }.iter().take(8).map(|c| format!("- {}", c.item.lines().next().unwrap_or(""))).collect::<Vec<_>>().join("\n")
+            )),
+        };
+    }
+    let open = match app.phase.peek().clone() {
+        Phase::Awaiting(q) => state_card(&q.key).map(|c| from(c, String::new())),
+        Phase::Grading(p) | Phase::Elaborating(p) => state_card(&p.q.key).map(|c| from(c, p.answer)),
+        _ => None,
+    };
+    // The bullet the cursor is on in the Topics pane.
+    let mut bullet = None;
+    if let Some(slug) = chapter {
+        let text = match app.ed_left.peek().clone() {
+            Some(c) => c.text().await.ok(),
+            None => None,
+        }
+        .unwrap_or_else(|| std::fs::read_to_string(app.ws.peek().mastery(&slug)).unwrap_or_default());
+        let doc = mastery::parse(&text);
+        let line = *app.mastery_line.peek();
+        if let Some(topic) = doc.topics.iter().rev().find(|t| t.line <= line && !t.build) {
+            let first = |t: &str| t.trim().lines().next().unwrap_or("").trim().to_string();
+            let known = app.state.peek().live_cards().find(|c| c.chapter == slug && c.kind == "drill" && first(&c.item) == first(&topic.text)).cloned();
+            bullet = Some(match known {
+                Some(c) => from(c, String::new()),
+                None => (None, topic.text.trim().to_string(), doc.tags.iter().chain(&topic.tags).cloned().collect(), String::new()),
+            });
+        }
+    }
+    let last = app.recent.peek().last().and_then(|k| state_card(k)).map(|c| from(c, String::new()));
+    // In the Topics pane the bullet under the cursor is what was pointed at; elsewhere an open question comes first.
+    let found = if *app.focus.peek() == Pane::Mastery { bullet.or(open).or(last) } else { open.or(bullet).or(last) };
+    Ok(found.unwrap_or((None, String::new(), Vec::new(), String::new())))
+}
+
+/// Start a card from a topic and open it in the Anki pane, or ask the tutor about the card that is open.
+async fn cmd_card(app: App, arg: &str) {
+    match arg.trim() {
+        "suggest" | "front" | "back" => return suggest_card(app, arg.trim()).await,
+        "take" => return take_suggestion(app, true).await,
+        "drop" => return take_suggestion(app, false).await,
+        _ => {}
+    }
+    let (card, front, tags, back) = match card_topic(app, arg.trim()).await {
+        Ok(found) => found,
+        Err(why) => return app.note(&why),
+    };
     // Deck and tags are stated for every new card, so it never inherits those of the card above it.
-    block.push_str(&format!("Deck: \nTags: {}\n", card.as_ref().map(|c| c.tags.join(", ")).unwrap_or_default()));
+    let mut block = format!("\n---\n\nDeck: \nTags: {}\n", tags.join(", "));
     if let Some(card) = &card {
         block.push_str(&format!("Source: {}\n", card.key));
     }
-    block.push_str(&format!("\n## Front\n\n{}\n\n## Back\n\n{}\n", card.as_ref().map(|c| c.item.as_str()).unwrap_or(""), back));
-    let current = match app.ed_cards.peek().clone() {
-        Some(c) => c.text().await.unwrap_or_default(),
-        None => std::fs::read_to_string(ws.cards()).unwrap_or_default(),
-    };
-    let mut text = current.trim_end().to_string();
+    block.push_str(&format!("\n## Front\n\n{front}\n\n## Back\n\n{back}\n"));
+    let mut text = cards_now(app).await.trim_end().to_string();
     // A fresh file is just the empty template: replace it rather than append.
     if cards::parse(&text).iter().all(|c| c.front.trim().is_empty() && c.back.trim().is_empty()) {
         text = block.trim_start_matches("\n---\n\n").to_string();
@@ -1093,96 +1383,130 @@ async fn cmd_card(app: App, arg: &str) {
     }
     // The new card is the last one; the cursor goes to the line under its Front heading.
     let front_line = cards::parse(&text).last().map_or(1, |c| c.front_line + 2);
-    let had_editor = app.ed_cards.peek().is_some();
-    match app.ed_cards.peek().clone() {
-        Some(c) => {
-            let _ = c.set_text(&text).await;
-        }
-        None => {
-            if let Err(e) = write_atomic(&ws.cards(), &text) {
-                app.error(&format!("Could not save the card: {e:#}"));
-            }
-            let mut ct = app.cards_text;
-            ct.set(text);
-        }
+    let had_editor = app.ed_cards.peek().is_some() && *app.side.peek() == Some(Pane::Cards);
+    if !put_cards(app, &text).await {
+        return;
     }
+    let (mut list, mut vetting, mut suggestion) = (app.cards_list, app.vetting, app.suggestion);
+    list.set(false);
+    vetting.set(false);
+    suggestion.set(None);
     app.focus(Pane::Cards);
-    app.say("One fact per card. Alt+Enter sends it when lint is clean");
+    app.say("Your card · Alt+a asks the tutor · Alt+v vets · Alt+Enter sends");
     // The pane may only now be opening; go to the new card once its editor is there.
     for _ in 0..40 {
-        if let Some(c) = app.ed_cards.peek().clone() {
+        // Read the signals before waiting: nothing may be held across an await.
+        let (editor, side) = (app.ed_cards.peek().clone(), *app.side.peek());
+        if let (Some(c), Some(Pane::Cards)) = (editor, side) {
             if !had_editor {
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                // An editor that has just started reads the file itself.
+                let _ = c.command("silent! checktime").await;
             }
-            let _ = c.command(&format!("normal! {front_line}Gzz")).await;
-            break;
+            if c.command(&format!("normal! {front_line}Gzz")).await.is_ok() {
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
-pub async fn send_card(app: App, force: bool) {
-    let text = match app.ed_cards.peek().clone() {
-        Some(c) => c.text().await.unwrap_or_default(),
-        None => app.cards_text.peek().clone(),
-    };
-    let line = *app.cards_line.peek();
+/// Send the current card, or with `all` every vetted card, to Anki over AnkiConnect.
+/// A card that was not vetted exactly as it stands is never sent.
+pub async fn send_card(app: App, arg: &str) {
+    let (everything, duplicate) = (arg.trim() == "all", arg.trim() == "duplicate");
+    let mut text = cards_now(app).await;
     let all = cards::parse(&text);
-    let Some(card) = all.iter().find(|c| c.front_line <= line && line < c.end_line).or(all.first()).cloned() else {
-        app.say("No card under the cursor");
-        return;
+    let targets: Vec<usize> = if everything {
+        (0..all.len()).filter(|&i| not_sendable(&text, &all[i]).is_none()).collect()
+    } else {
+        current_card(app, &all).into_iter().collect()
     };
-    let start = card.front_line;
-    let errors: Vec<_> = cards::lint(&text)
-        .into_iter()
-        .filter(|d| d.severity == cards::Severity::Error && d.line >= start.saturating_sub(1) && d.line < card.end_line)
-        .collect();
-    if let Some(first) = errors.first() {
-        app.say(&format!("Not sent: line {}: {}", first.line, first.message));
-        if let Some(c) = app.ed_cards.peek().clone() {
-            let _ = c.command(&format!("normal! {}G", first.line)).await;
+    let Some(&first) = targets.first() else {
+        return app.say(if everything { "No vetted card is waiting to be sent" } else { "No card here" });
+    };
+    if !everything {
+        if let Some(why) = not_sendable(&text, &all[first]) {
+            return app.say(&format!("Not sent: {why}"));
         }
-        return;
     }
     let cfg = app.cfg.peek().clone();
     let anki = Anki::new(&cfg.anki_url);
-    if !anki.available().await {
-        app.say("Anki is not reachable: open Anki with the AnkiConnect add-on, then send again");
-        return;
+    let up = anki.available().await;
+    let mut anki_up = app.anki_up;
+    anki_up.set(Some(up));
+    if !up {
+        return app.say("Anki is not open · the card stays vetted · /send all sends it once Anki is running with AnkiConnect");
     }
-    if card.note_id.is_none() && !force {
-        if let Ok(dups) = anki.duplicates(&card, &cfg.anki_note_type).await {
-            if let Some(d) = dups.first() {
-                app.note(&format!("Anki already has a note with this Front (note {}): *{}*. `/send force` adds it anyway.", d.note_id, d.front));
-                return;
+    let (mut added, mut updated, mut twins, mut failed) = (0, 0, 0, None);
+    for i in targets {
+        // Earlier stamps moved lines, so read the card again each time.
+        let Some(card) = cards::parse(&text).get(i).cloned() else { continue };
+        if not_sendable(&text, &card).is_some() {
+            continue;
+        }
+        if card.note_id.is_none() && !duplicate {
+            if let Ok(Some(twin)) = anki.duplicates(&card, &cfg.anki_note_type).await.map(|d| d.into_iter().next()) {
+                twins += 1;
+                if !everything {
+                    app.note(&format!("Anki already has a note with this Front: *{}*. Reword the Front, or `/send duplicate` adds this one as a second note.", twin.front));
+                }
+                continue;
+            }
+        }
+        match anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type).await {
+            Ok(note_id) => {
+                text = cards::stamp_note_id(&text, &card, note_id);
+                if card.note_id.is_some() {
+                    updated += 1;
+                } else {
+                    added += 1;
+                    app.record(Event::AnkiSent {
+                        note_id,
+                        deck: if card.deck.is_empty() { cfg.anki_deck.clone() } else { card.deck.clone() },
+                        front: card.front.chars().take(120).collect(),
+                        card_key: card.source.clone(),
+                    });
+                }
+            }
+            Err(e) => {
+                failed = Some(format!("{e:#}"));
+                break;
             }
         }
     }
-    match anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type).await {
-        Ok(note_id) => {
-            let updated = card.note_id.is_some();
-            let stamped = cards::stamp_note_id(&text, &card, note_id);
-            if let Some(c) = app.ed_cards.peek().clone() {
-                let _ = c.set_text(&stamped).await;
-                let _ = c.command(&format!("normal! {line}G")).await;
-            }
-            if !updated {
-                app.record(Event::AnkiSent {
-                    note_id,
-                    deck: if card.deck.is_empty() { cfg.anki_deck.clone() } else { card.deck.clone() },
-                    front: card.front.chars().take(120).collect(),
-                    card_key: card.source.clone(),
-                });
-            }
-            app.say(if updated { "Card updated in Anki" } else { "Card sent to Anki" });
-        }
-        Err(e) => app.say(&format!("Anki refused the card: {e:#}")),
+    if added + updated > 0 && put_cards(app, &text).await {
+        back_to_card(app, *app.cards_line.peek()).await;
     }
+    let mut said = match (everything, added, updated) {
+        (false, 1, _) => "Card sent to Anki".to_string(),
+        (false, _, 1) => "Card updated in Anki".to_string(),
+        (false, ..) => "Not sent".to_string(),
+        (true, a, u) => format!("{a} sent to Anki, {u} updated"),
+    };
+    if twins > 0 {
+        said.push_str(&if everything { format!(" · {twins} skipped: Anki already has that Front") } else { ": Anki already has that Front".to_string() });
+    }
+    if let Some(e) = failed {
+        said.push_str(&format!(" · Anki refused a card: {e}"));
+    }
+    app.say(&said);
+}
+
+/// Open the Anki pane on the list of cards.
+fn open_cards(app: App) {
+    let (mut list, mut vetting) = (app.cards_list, app.vetting);
+    list.set(true);
+    vetting.set(false);
+    app.focus(Pane::Cards);
 }
 
 async fn cmd_anki(app: App) {
     let anki = Anki::new(&app.cfg.peek().anki_url);
-    if !anki.available().await {
+    let up = anki.available().await;
+    let mut anki_up = app.anki_up;
+    anki_up.set(Some(up));
+    if !up {
         app.note("Anki is not reachable. Open Anki with the **AnkiConnect** add-on (code `2055492159`) installed. Cards are only ever added or updated; nothing in Anki's schedule is changed and nothing is deleted.");
         return;
     }
@@ -1531,8 +1855,10 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             app.focus(Pane::Answer);
         }
         "/card" => cmd_card(app, arg).await,
-        "/send" => send_card(app, arg == "force").await,
-        "/anki" => cmd_anki(app).await,
+        "/send" => send_card(app, arg).await,
+        "/vet" => cmd_vet(app, arg).await,
+        "/anki" if arg.trim() == "status" => cmd_anki(app).await,
+        "/anki" => open_cards(app),
         "/go" => handle_key(app, arg),
         "/mastery" => cmd_mastery(app, arg).await,
         "/study" => {
@@ -1616,7 +1942,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         }
         "/goal" => cmd_goal(app, arg).await,
         "/goals" => app.focus(Pane::Goals),
-        "/cards" => app.focus(Pane::Cards),
+        "/cards" => open_cards(app),
         "/today" => app.focus(Pane::Today),
         "/tag" => cmd_tag(app, arg).await,
         "/tags" => cmd_tags(app),
@@ -1706,7 +2032,18 @@ pub fn handle_key(app: App, key: &str) {
         "2" => app.focus(Pane::Answer),
         "3" => app.focus(Pane::Tutor),
         "4" => run_quiet(app, "/excerpt".into()),
-        "5" => app.focus(Pane::Cards),
+        // Again from inside the pane: back and forth between the list and the editor.
+        "5" => {
+            if focus == Pane::Cards {
+                let (mut list, mut vetting) = (app.cards_list, app.vetting);
+                let now = !*list.peek();
+                list.set(now);
+                vetting.set(false);
+            }
+            app.focus(Pane::Cards);
+        }
+        "v" => run_quiet(app, "/vet this".into()),
+        "a" => run_quiet(app, "/card suggest".into()),
         "6" => app.focus(Pane::Goals),
         "7" => app.focus(Pane::Today),
         "0" => app.focus(Pane::Home),
@@ -1753,7 +2090,7 @@ pub fn handle_key(app: App, key: &str) {
         }
         "Enter" => {
             if focus == Pane::Cards {
-                go(app, async move { send_card(app, false).await });
+                go(app, async move { send_card(app, "").await });
             } else {
                 go(app, async move { submit(app).await });
             }

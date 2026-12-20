@@ -61,18 +61,58 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   snap("goal-saved");
 
   // Card: start from the topic, draft the Back, send, resend.
-  await prompt("/card", 1500);
-  await prompt("/card back", 2000);
-  snap("card-back");
-  alt("5");
-  await wait(300);
+  await prompt("/card", 2000);
   alt("Enter");
-  await wait(2000);
+  await wait(800);
+  snap("card-draft");
+  // The tutor suggests both sides; nothing is in the card until it is taken.
+  alt("a");
+  await wait(2500);
+  snap("card-suggested");
+  key("Enter");
+  await wait(1300);
+  snap("card-back");
+  alt("Enter");
+  await wait(900);
+  snap("card-unvetted");
+  alt("v");
+  await wait(1000);
+  alt("Enter");
+  await wait(2200);
   snap("card-sent");
   alt("Enter");
-  await wait(2000);
+  await wait(900);
+  snap("card-again");
+  // A sent card that changes is vetted again, then the same note is updated.
+  await keys("GoA line added later.");
+  key("Escape");
+  await wait(900);
+  alt("Enter");
+  await wait(900);
+  snap("card-changed");
+  alt("v");
+  await wait(1000);
+  alt("Enter");
+  await wait(2200);
   snap("card-resent");
-  await prompt("/anki", 1500);
+  // A question the chapter text does not cover gets no Back from the tutor.
+  await prompt("/card", 2000);
+  await keys("A uncovered");
+  key("Escape");
+  await wait(600);
+  alt("a");
+  await wait(2500);
+  snap("card-uncovered");
+  // A dropped suggestion leaves the card alone.
+  await prompt("/card front", 2500);
+  snap("card-front-suggested");
+  key("Escape");
+  await wait(800);
+  snap("card-dropped");
+  alt("5");
+  await wait(700);
+  snap("card-list");
+  await prompt("/anki status", 1500);
   snap("anki");
 
   alt("7");

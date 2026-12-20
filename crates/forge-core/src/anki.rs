@@ -142,6 +142,17 @@ impl Anki {
         id.as_i64().ok_or_else(|| anyhow!("Anki did not return a note id"))
     }
 
+    /// The Front and Back Anki holds for a note, and its deck, read back for checking.
+    pub async fn read_back(&self, note_id: i64) -> Result<(String, String, String)> {
+        let info = self.call("notesInfo", json!({ "notes": [note_id] })).await?;
+        let note = info.as_array().and_then(|a| a.first()).filter(|n| n.get("noteId").is_some()).ok_or_else(|| anyhow!("Anki has no note {note_id}"))?;
+        let field = |name: &str| note["fields"][name]["value"].as_str().unwrap_or("").to_string();
+        let card = note["cards"].as_array().and_then(|c| c.first()).cloned().unwrap_or(Value::Null);
+        let cards = self.call("cardsInfo", json!({ "cards": [card] })).await?;
+        let deck = cards.as_array().and_then(|a| a.first()).and_then(|c| c["deckName"].as_str()).unwrap_or("").to_string();
+        Ok((field("Front"), field("Back"), deck))
+    }
+
     /// Sent cards that keep being forgotten in Anki (2 or more lapses).
     pub async fn flags(&self) -> Result<Vec<Flag>> {
         let ids: Vec<i64> =

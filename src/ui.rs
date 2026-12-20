@@ -5,6 +5,7 @@ use dioxus::prelude::*;
 use forge_core::events::{Event, Grade, Review};
 use forge_core::goals::{self, CardProgress, GoalKind};
 use forge_core::state::{local_date, Mastery};
+use forge_core::cards::CardState;
 use forge_core::{cards, today};
 
 use crate::app::{App, Entry, Kind, Layout, Pane, Phase};
@@ -75,6 +76,10 @@ fn LeftPane() -> Element {
                 NvimPane {
                     id: "ed-mastery",
                     file: app.ws.peek().mastery(&slug),
+                    on_cursor: move |l: usize| {
+                        let mut line = app.mastery_line;
+                        line.set(l);
+                    },
                     on_ready: move |c: NvimClient| {
                         let mut ed = app.ed_left;
                         ed.set(Some(c.clone()));
@@ -485,14 +490,37 @@ fn CardsView() -> Element {
     let app = use_context::<App>();
     let text = (app.cards_text)();
     let line = (app.cards_line)();
+    let list = (app.cards_list)();
+    let walk = (app.vetting)();
+    let filter = (app.cards_filter)();
+    let pick = (app.cards_pick)();
+    let suggestion = (app.suggestion)();
+    let anki_up = (app.anki_up)();
     let diags = use_memo(move || cards::lint(&app.cards_text.read()));
     let all = cards::parse(&text);
-    let current = all.iter().find(|c| c.front_line <= line && line < c.end_line).or(all.first()).cloned();
-    let preview = current.as_ref().map(|c| (cards::render(&c.front), cards::render(&c.back), c.note_id, c.tags.join(", "), c.deck.clone()));
+    let order = session::card_order(app, &all, &filter, walk);
+    let at = pick.and_then(|i| order.iter().position(|&j| j == i)).unwrap_or(0);
+    let current = if list { order.get(at).copied() } else { all.iter().position(|c| line < c.end_line).or(all.len().checked_sub(1)) };
+    let shown = suggestion.as_ref().map(|s| s.card).or(current).and_then(|i| all.get(i).cloned());
+    let count = |state: CardState| all.iter().filter(|c| c.state() == state && !(c.front.trim().is_empty() && c.back.trim().is_empty())).count();
+    let (to_vet, ready) = (count(CardState::ToVet), count(CardState::Vetted));
+    let open_title = app.chapter.read().as_ref().map(|c| app.title(c)).unwrap_or_default();
+
+    // Whether Anki is there, asked while the pane is open.
+    use_future(move || async move {
+        loop {
+            let up = forge_core::anki::Anki::new(&app.cfg.peek().anki_url).available().await;
+            let mut known = app.anki_up;
+            if *known.peek() != Some(up) {
+                known.set(Some(up));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        }
+    });
 
     // Show lint results inside the editor as signs and end-of-line text.
     use_effect(move || {
-        let list: Vec<serde_json::Value> = diags
+        let found: Vec<serde_json::Value> = diags
             .read()
             .iter()
             .map(|d| {
@@ -502,7 +530,7 @@ fn CardsView() -> Element {
                 })
             })
             .collect();
-        let json = serde_json::Value::Array(list).to_string().replace("]==]", "] ==]");
+        let json = serde_json::Value::Array(found).to_string().replace("]==]", "] ==]");
         if let Some(c) = app.ed_cards.read().clone() {
             spawn(async move {
                 let lua = format!("local ns = vim.api.nvim_create_namespace('forge_lint')\nvim.diagnostic.set(ns, 0, vim.json.decode([==[{json}]==]))");
@@ -511,67 +539,265 @@ fn CardsView() -> Element {
         }
     });
 
+    let order_keys = order.clone();
+    // Close the pane and go back to the pane that was in use before it.
+    let leave = move || {
+        let before = *app.prev_focus.peek();
+        app.close_side();
+        app.focus(if before.is_side() { Pane::Tutor } else { before });
+    };
+    let edit = move |card: Option<usize>| {
+        let all = cards::parse(&app.cards_text.peek());
+        let (mut list, mut vetting) = (app.cards_list, app.vetting);
+        list.set(false);
+        vetting.set(false);
+        app.focus(Pane::Cards);
+        if let (Some(c), Some(card)) = (app.ed_cards.peek().clone(), card.and_then(|i| all.get(i).cloned())) {
+            spawn(async move {
+                let _ = c.command(&format!("normal! {}Gzz", card.front_line + 2)).await;
+            });
+        }
+    };
+    let rows: Vec<(usize, usize, cards::Card, CardState, Option<(String, usize)>)> = order
+        .iter()
+        .enumerate()
+        .map(|(n, &i)| {
+            let state = all[i].state();
+            let head = (n == 0 || all[order[n - 1]].state() != state).then(|| (state.label().to_string(), order.iter().filter(|&&j| all[j].state() == state).count()));
+            (n, i, all[i].clone(), state, head)
+        })
+        .collect();
+
     rsx! {
-        NvimPane {
-            id: "ed-cards",
-            file: app.ws.peek().cards(),
-            on_problem: move |text: String| editor_problem(app, &text),
-            on_ready: move |c: NvimClient| {
-                let mut ed = app.ed_cards;
-                ed.set(Some(c.clone()));
-                spawn(theme_editor(c, app.cfg.peek().theme.clone()));
-            },
-            on_text: move |t: String| {
-                let mut text = app.cards_text;
-                if *text.peek() != t {
-                    text.set(t);
-                }
-            },
-            on_cursor: move |l: usize| {
-                let mut line = app.cards_line;
-                line.set(l);
-            },
-            on_mode: move |m: String| {
-                let mut mode = app.mode;
-                mode.set(m);
-            },
-            on_command: move |cmd: String| session::run(app, format!("/{}", cmd.trim_start_matches('/'))),
-        }
-        if !diags.read().is_empty() {
-            div { class: "diags",
-                for d in diags.read().iter() {
-                    div {
-                        span { class: match d.severity { cards::Severity::Error => "E", cards::Severity::Warning => "W", cards::Severity::Info => "I" },
-                            match d.severity { cards::Severity::Error => "E", cards::Severity::Warning => "W", cards::Severity::Info => "I" }
+        div { class: if list { "cards list" } else { "cards edit" },
+            div { id: "cards-list", class: "pane-body pad side-body cards-list", tabindex: "0",
+                onkeydown: move |e: KeyboardEvent| {
+                    let order = order_keys.clone();
+                    let go = |d: i32| {
+                        if let Some(&i) = order.get((at as i32 + d).clamp(0, order.len() as i32 - 1).max(0) as usize) {
+                            let mut pick = app.cards_pick;
+                            pick.set(Some(i));
                         }
-                        span { class: "dim", "{d.line}" }
-                        span { class: "m", "{d.message}" }
+                        document::eval("window.forgeReveal && window.forgeReveal()");
+                    };
+                    let here = order.get(at).copied();
+                    match e.key() {
+                        Key::Enter if walk => session::run_quiet(app, "/vet this".into()),
+                        Key::Enter => edit(here),
+                        Key::Escape if walk => session::run_quiet(app, "/vet stop".into()),
+                        // Out of the pane in one key, back where you were.
+                        Key::Escape => leave(),
+                        Key::ArrowDown => go(1),
+                        Key::ArrowUp => go(-1),
+                        Key::Character(c) => match c.as_str() {
+                            "j" => go(1),
+                            "k" => go(-1),
+                            "g" => go(-(order.len() as i32)),
+                            "G" => go(order.len() as i32),
+                            "e" | "l" => edit(here),
+                            "v" => session::run_quiet(app, "/vet this".into()),
+                            "x" => session::run_quiet(app, "/vet reject".into()),
+                            "s" => session::run_quiet(app, "/send".into()),
+                            "S" => session::run_quiet(app, "/send all".into()),
+                            "a" => session::run_quiet(app, "/card suggest".into()),
+                            "w" => session::run_quiet(app, if walk { "/vet stop".into() } else { "/vet".into() }),
+                            "q" if walk => session::run_quiet(app, "/vet stop".into()),
+                            "q" => leave(),
+                            "n" => session::run_quiet(app, "/card".into()),
+                            // Only the open chapter's cards, and back.
+                            "c" => {
+                                let mut filter = app.cards_filter;
+                                let here = app.chapter.peek().as_ref().map(|c| app.title(c)).unwrap_or_default();
+                                let now = if *filter.peek() == here { String::new() } else { here };
+                                filter.set(now);
+                            }
+                            "/" => { e.prevent_default(); document::eval("window.forgeFocus('cards-filter')"); }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                },
+                div { class: "seg",
+                    if walk {
+                        span { class: "dim", "vetting · {order.len()} left" }
+                    } else {
+                        span { class: "dim", "{order.len()} cards" }
+                        if !filter.is_empty() && filter == open_title { span { class: "dim", "· this chapter" } }
+                    }
+                    input { id: "cards-filter", placeholder: "/ filter", value: "{filter}",
+                        oninput: move |e| {
+                            let (mut filter, mut pick) = (app.cards_filter, app.cards_pick);
+                            filter.set(e.value());
+                            pick.set(None);
+                        },
+                        onkeydown: move |e: KeyboardEvent| {
+                            e.stop_propagation();
+                            if matches!(e.key(), Key::Enter | Key::Escape) { document::eval("window.forgeFocus('cards-list')"); }
+                        },
                     }
                 }
-            }
-        }
-        div { class: "preview",
-            if let Some((front, back, note, tags, deck)) = preview {
-                div { class: "card",
-                    div { class: "face",
-                        div { class: "label", "FRONT" }
-                        div { class: "md", dangerous_inner_html: "{front}" }
+                if rows.is_empty() {
+                    div { class: "empty",
+                        if filter.is_empty() && !walk {
+                            p { b { "No cards yet." } }
+                            p { "Put the cursor on a topic and press " kbd { "Alt" } kbd { "c" } ": the topic becomes the Front of a card." }
+                        } else {
+                            p { "No card matches." }
+                        }
                     }
-                    div { class: "face",
-                        div { class: "label", "BACK" }
-                        div { class: "md", dangerous_inner_html: "{back}" }
+                }
+                div { class: "card-rows",
+                    for (n, i, card, state, head) in rows.iter() {
+                        Fragment { key: "{i}",
+                            if let Some((label, k)) = head {
+                                div { class: "branch", span { class: "t", "{label}" } span { class: "w", "{k}" } }
+                            }
+                            div { class: if *n == at { "row sel leaf" } else { "row leaf" },
+                                onclick: { let (i, n) = (*i, *n); move |_| { if n == at { edit(Some(i)); } else { let mut pick = app.cards_pick; pick.set(Some(i)); } } },
+                                span { class: "cstate {state.label().replace(' ', \"-\")}", "{state.label()}" }
+                                span { class: "t", {card.front.trim().lines().next().unwrap_or("(no Front yet)").to_string()} }
+                                if let Some(chapter) = session::card_chapter(card) { span { class: "w", {app.title(chapter)} } }
+                                if !card.deck.is_empty() { span { class: "w", "{card.deck}" } }
+                            }
+                        }
                     }
                 }
                 div { class: "hints",
-                    if !deck.is_empty() { span { "deck {deck}" } }
-                    if !tags.is_empty() { span { "tags {tags}" } }
-                    match note {
-                        Some(id) => rsx! { span { "in Anki (note {id}) · Alt+Enter updates it" } },
-                        None => rsx! { span { "not sent · Alt+Enter sends" } },
+                    if walk {
+                        span { kbd { "Enter" } " vets, next" }
+                        span { kbd { "e" } " edit" }
+                        span { kbd { "x" } " reject" }
+                        span { kbd { "q" } " stop" }
+                    } else {
+                        span { kbd { "j" } kbd { "k" } " move" }
+                        span { kbd { "Enter" } " change" }
+                        span { kbd { "v" } " vet" }
+                        span { kbd { "s" } " send" }
+                        span { kbd { "a" } " ask tutor" }
+                        span { kbd { "c" } " this chapter" }
+                        span { kbd { "/" } " filter" }
+                        span { kbd { "q" } " close" }
+                    }
+                }
+            }
+            div { class: "cards-editor",
+                NvimPane {
+                    id: "ed-cards",
+                    file: app.ws.peek().cards(),
+                    on_problem: move |text: String| editor_problem(app, &text),
+                    on_ready: move |c: NvimClient| {
+                        let mut ed = app.ed_cards;
+                        ed.set(Some(c.clone()));
+                        spawn(theme_editor(c, app.cfg.peek().theme.clone()));
+                    },
+                    on_text: move |t: String| {
+                        let mut text = app.cards_text;
+                        if *text.peek() != t {
+                            text.set(t);
+                        }
+                    },
+                    on_cursor: move |l: usize| {
+                        let mut line = app.cards_line;
+                        line.set(l);
+                    },
+                    on_mode: move |m: String| {
+                        let mut mode = app.mode;
+                        mode.set(m);
+                    },
+                    on_command: move |cmd: String| session::run(app, format!("/{}", cmd.trim_start_matches('/'))),
+                }
+                if !diags.read().is_empty() {
+                    div { class: "diags",
+                        for d in diags.read().iter() {
+                            div {
+                                span { class: match d.severity { cards::Severity::Error => "E", cards::Severity::Warning => "W", cards::Severity::Info => "I" },
+                                    match d.severity { cards::Severity::Error => "E", cards::Severity::Warning => "W", cards::Severity::Info => "I" }
+                                }
+                                span { class: "dim", "{d.line}" }
+                                span { class: "m", "{d.message}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(s) = suggestion {
+                // The tutor's words are shown beside the card, never in it, until they are taken.
+                div { id: "card-suggestion", class: "preview suggestion", tabindex: "0",
+                    onkeydown: move |e: KeyboardEvent| match e.key() {
+                        Key::Enter => { e.prevent_default(); session::run_quiet(app, "/card take".into()); }
+                        Key::Escape => { e.prevent_default(); session::run_quiet(app, "/card drop".into()); }
+                        _ => {}
+                    },
+                    div { class: "label2", "Tutor suggests" }
+                    div { class: "card",
+                        if !s.front.is_empty() {
+                            div { class: "face",
+                                div { class: "label", "FRONT" }
+                                div { class: "md", dangerous_inner_html: "{cards::render_untrusted(&s.front)}" }
+                            }
+                        }
+                        if !s.back.is_empty() {
+                            div { class: "face",
+                                div { class: "label", "BACK" }
+                                div { class: "md", dangerous_inner_html: "{cards::render_untrusted(&s.back)}" }
+                            }
+                        }
+                    }
+                    if !s.quote.is_empty() { div { class: "quote", span { class: "dim", "from the chapter  " } "{s.quote}" } }
+                    if let Some(card) = &shown {
+                        div { class: "label2", "Your card now" }
+                        div { class: "card",
+                            div { class: "face", div { class: "label", "FRONT" } div { class: "md", dangerous_inner_html: "{cards::render(&card.front)}" } }
+                            div { class: "face", div { class: "label", "BACK" } div { class: "md", dangerous_inner_html: "{cards::render(&card.back)}" } }
+                        }
+                    }
+                    div { class: "hints",
+                        span { kbd { "Enter" } " takes it" }
+                        span { kbd { "Esc" } " drops it" }
+                        span { "it is vetted like any other card" }
                     }
                 }
             } else {
-                div { class: "empty", "A card is " code { "## Front" } " then " code { "## Back" } ". Fenced code with a language tag is highlighted. " code { "/card" } " starts one from the open topic." }
+                div { class: "preview",
+                    if let Some(card) = &shown {
+                        div { class: "card",
+                            div { class: "face",
+                                div { class: "label", "FRONT" }
+                                div { class: "md", dangerous_inner_html: "{cards::render(&card.front)}" }
+                            }
+                            div { class: "face",
+                                div { class: "label", "BACK" }
+                                div { class: "md", dangerous_inner_html: "{cards::render(&card.back)}" }
+                            }
+                        }
+                        if let Some(quote) = &card.quote { div { class: "quote", span { class: "dim", "from the chapter  " } "{quote}" } }
+                        div { class: "hints",
+                            span { class: "cstate {card.state().label().replace(' ', \"-\")}", "{card.state().label()}" }
+                            match card.state() {
+                                CardState::Draft => rsx! { span { kbd { "Alt" } kbd { "a" } " asks the tutor for a suggestion" } },
+                                CardState::ToVet => rsx! { span { "read it, then " kbd { "Alt" } kbd { "v" } " vets it" } },
+                                CardState::Vetted => rsx! { span { kbd { "Alt" } kbd { "Enter" } if card.note_id.is_some() { " updates it in Anki" } else { " sends it to Anki" } } },
+                                CardState::Sent => rsx! { span { "in Anki as it stands" } },
+                                CardState::Rejected => rsx! { span { "kept here, never sent · " kbd { "Alt" } kbd { "v" } " vets it after all" } },
+                            }
+                            if !card.deck.is_empty() { span { "deck {card.deck}" } }
+                            if !card.tags.is_empty() { span { "tags {card.tags.join(\", \")}" } }
+                        }
+                    } else {
+                        div { class: "empty", "A card is " code { "## Front" } " then " code { "## Back" } ". Fenced code with a language tag is highlighted. " code { "/card" } " starts one from the topic you are on." }
+                    }
+                    div { class: "hints",
+                        if to_vet > 0 { span { "{to_vet} to vet" } }
+                        if ready > 0 { span { "{ready} vetted, not sent" } }
+                        match anki_up {
+                            Some(true) => rsx! { span { "Anki connected" } },
+                            Some(false) => rsx! { span { "Anki is not open: vetted cards wait" } },
+                            None => rsx! {},
+                        }
+                        span { kbd { "Alt" } kbd { "5" } if list { " editor" } else { " list" } }
+                        if !list { span { kbd { "Alt" } kbd { "q" } " close" } }
+                    }
+                }
             }
         }
     }
@@ -1074,6 +1300,11 @@ fn HomeView() -> Element {
     drop(state);
     let count = rows.len();
     let open_slug = picked.as_ref().map(|r| r.0.clone());
+    let made: Vec<usize> = {
+        let all = cards::parse(&app.cards_text.read());
+        rows.iter().map(|r| all.iter().filter(|c| session::card_chapter(c) == Some(r.0.as_str())).count()).collect()
+    };
+    let picked_title = picked.as_ref().map(|r| r.1.clone());
     let open = move |slug: Option<String>| {
         if let Some(slug) = slug {
             session::go(app, async move {
@@ -1095,6 +1326,16 @@ fn HomeView() -> Element {
                         "k" => step(-1),
                         "l" => open(open_slug.clone()),
                         "n" => { e.prevent_default(); let mut input = app.input; input.set("/new ".into()); app.focus(Pane::Tutor); }
+                        // The Anki cards made from this chapter.
+                        "c" => {
+                            if let Some(title) = picked_title.clone() {
+                                let (mut filter, mut list, mut pick) = (app.cards_filter, app.cards_list, app.cards_pick);
+                                filter.set(title);
+                                list.set(true);
+                                pick.set(None);
+                                app.focus(Pane::Cards);
+                            }
+                        }
                         "/" => { e.prevent_default(); document::eval("window.forgeFocus('home-filter')"); }
                         _ => {}
                     },
@@ -1132,6 +1373,7 @@ fn HomeView() -> Element {
                         if wip.contains(slug) {
                             span { class: "w wip", "in progress · {n} topics" }
                         } else {
+                            if made[i] > 0 { span { class: "w", if made[i] == 1 { "1 card" } else { "{made[i]} cards" } } }
                             if *due > 0 { span { class: "w", "{due} due" } }
                             span { class: "w", "{proven}/{n}" }
                             span { class: "meter", i { width: "{(*proven * 100).checked_div(*n).unwrap_or(0)}%" } }
@@ -1155,6 +1397,7 @@ fn HomeView() -> Element {
                 span { kbd { "j" } kbd { "k" } " move" }
                 span { kbd { "Enter" } " open" }
                 span { kbd { "n" } " new" }
+                span { kbd { "c" } " its cards" }
                 span { code { "/tag" } " files the open chapter" }
                 span { kbd { "/" } " filter" }
             }
@@ -1174,6 +1417,7 @@ fn SidePane(pane: Pane) -> Element {
         _ => 7,
     };
     let right = match pane {
+        Pane::Cards if (app.cards_list)() => "your cards".to_string(),
         Pane::Cards => {
             let d = cards::lint(&app.cards_text.read());
             let e = d.iter().filter(|x| x.severity == cards::Severity::Error).count();

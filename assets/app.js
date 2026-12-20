@@ -5,7 +5,7 @@
   window.forgeKeysInstalled = true;
 
   const ALT = new Set(["0", "b", "m", "w", "f", "1", "2", "3", "4", "5", "6", "7", "h", "j", "k", "l", "o", "q", "z", "p",
-    "/", "Enter", "n", "d", "x", "r", "c", "t", ".", "e", "g", ";", "H", "J", "K", "L"]);
+    "/", "Enter", "n", "d", "x", "r", "c", "t", ".", "e", "g", ";", "H", "J", "K", "L", "v", "a"]);
   let chord = false; // Alt+g was pressed; the next key is a grade
   let leader = false; // Alt+; was pressed; the next key picks from the which-key strip
 
@@ -48,7 +48,7 @@
     const attempt = () => {
       const el = document.getElementById(id);
       // A pane that is about to be shown (focus mode, a side pane opening) cannot take focus until it is.
-      if (el && el.offsetParent !== null) {
+      if (el && el.offsetParent !== null && getComputedStyle(el).visibility !== "hidden") {
         el.focus();
         if (el.tagName === "TEXTAREA") el.setSelectionRange(el.value.length, el.value.length);
       } else if (tries++ < 40) requestAnimationFrame(attempt);
