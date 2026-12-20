@@ -5,6 +5,7 @@ use forge_core::{events::Log, import, sync};
 
 mod app;
 mod editor;
+mod launcher;
 mod nvim;
 mod session;
 mod ui;
@@ -25,6 +26,8 @@ const USAGE: &str = "Mr. Forge Fire: study by recall, with Vim.
   mr_forge_fire check-tutor     one live round with the tutor, using the stored API key
   mr_forge_fire check-anki      send one test card to the deck MrForgeFire::Test in the Anki
                                 that is open, read it back and update it
+  mr_forge_fire install-launcher
+                                add the app and its icon to your launcher (also done on first start)
   mr_forge_fire path            print the data folder
 
 The data folder is $FORGE_DATA, or ~/.local/share/mr_forge_fire.";
@@ -41,7 +44,12 @@ fn main() {
         });
     }
     use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
-    let window = WindowBuilder::new().with_title("Mr. Forge Fire").with_inner_size(LogicalSize::new(1400.0, 900.0));
+    // A normal start puts the app in the launcher; a run on other data (a test, a trial) leaves the desktop alone.
+    if std::env::var_os("FORGE_DATA").is_none() {
+        let _ = launcher::ensure();
+    }
+    let icon = dioxus::desktop::tao::window::Icon::from_rgba(launcher::LOGO_RGBA.to_vec(), 64, 64).ok();
+    let window = WindowBuilder::new().with_title("Mr. Forge Fire").with_window_icon(icon).with_inner_size(LogicalSize::new(1400.0, 900.0));
     dioxus::LaunchBuilder::desktop().with_cfg(Config::new().with_menu(None).with_window(window)).launch(Root);
 }
 
@@ -92,6 +100,10 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
             println!("{}", import::import_bookdojo(std::path::Path::new(dir), &ws, &mut log, &sched)?.summary());
         }
         ("path", _) => println!("{}", root.display()),
+        ("install-launcher", _) => match launcher::ensure()? {
+            Some(entry) => println!("Added to your launcher: {}", entry.display()),
+            None => println!("Already in your launcher."),
+        },
         ("check-tutor", _) => rt.block_on(check_tutor())?,
         ("check-anki", _) => rt.block_on(check_anki(&Workspace::open(&root)?.config()))?,
         ("-h" | "--help" | "help", _) => println!("{USAGE}"),

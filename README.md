@@ -1,5 +1,7 @@
 # Mr. Forge Fire
 
+<img src="assets/logo.png" width="96" alt="Mr. Forge Fire logo">
+
 A desktop app for studying by recall. You write the questions you want to be
 able to answer, the app asks them back on a spaced schedule, you answer in a
 Vim editor, and a tutor checks the answer against the chapter text. It never
@@ -19,6 +21,10 @@ cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire
 ```
 
 That installs the app alone and uses the `nvim` on your PATH (0.10 or newer).
+
+The first start adds Mr. Forge Fire, with its icon, to your app launcher (rofi,
+GNOME, wofi and the like); `mr_forge_fire install-launcher` does it without
+opening the app.
 
 The bundle carries the app, its fonts and its own Neovim. The only things it
 expects from the system are WebKitGTK (present on GNOME desktops) and, for

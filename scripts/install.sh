@@ -13,13 +13,7 @@ cat > "$BIN/mr-forge-fire" <<LAUNCH
 exec "$DEST/mr_forge_fire" "\$@"
 LAUNCH
 chmod +x "$BIN/mr-forge-fire"
-cat > "$APPS/mr-forge-fire.desktop" <<ENTRY
-[Desktop Entry]
-Type=Application
-Name=Mr. Forge Fire
-Comment=Study by recall, with Vim
-Exec=$DEST/mr_forge_fire
-Terminal=false
-Categories=Education;
-ENTRY
+# The launcher entry and icon are written by the app itself.
+rm -f "$APPS/mr-forge-fire.desktop"
+"$DEST/mr_forge_fire" install-launcher
 echo "Installed. Open “Mr. Forge Fire” from your launcher, or run: mr-forge-fire"

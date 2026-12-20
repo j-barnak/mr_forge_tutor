@@ -3,7 +3,7 @@ members = [".", "crates/forge-core"]
 
 [package]
 name = "mr_forge_fire"
-version = "0.1.1"
+version = "0.1.2"
 authors = ["Jared B"]
 edition = "2021"
 description = "A study app with a Neovim engine: recall, elaboration, spaced repetition"
