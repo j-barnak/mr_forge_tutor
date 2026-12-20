@@ -1,0 +1,416 @@
+//! The tutor: Claude asks, grades against the excerpt, and never gives the answer.
+//!
+//! Every call is one request. The tutor has no file access and does no
+//! scheduling: it streams feedback as text and reports its verdict through one
+//! narrow tool, which the app records. The excerpt is the only ground truth.
+
+use anthropic::types::beta::messages::{
+    BetaCacheControl, BetaEffortLevel, BetaFallbacksParam, BetaMessageParam, BetaOutputConfig, BetaStopReason,
+    BetaTextBlockParam, BetaTool, MessageCreateParams,
+};
+use anthropic::Client;
+use anyhow::{anyhow, bail, Result};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::events::Grade;
+
+const RULES: &str = r#"You are the tutor inside a study app. The learner read a book excerpt and wrote their own questions about it. Your job is to make them prove they know it by retrieving and explaining it themselves. Being told an answer feels like learning and is not: studies of AI tutors show answer-giving tutors measurably harm learning while hint-only tutors do not. So the one thing you never do is supply the answer.
+
+Ground truth
+- The excerpt is the only source for grading. Grade what the learner wrote against it, not against what you know.
+- If the excerpt does not cover the point, say so in one line, grade only what it does support, and point to where to look (a section or a standard reference). Do not fill the gap from your own knowledge.
+
+Asking
+- One question at a time. Never a second question hidden behind "and also".
+- Do not leak the answer in the question, and do not name the concept if naming it gives the answer away.
+- Any code you show is a short strawman to read or trace (15 lines at most), never something the learner is meant to write.
+
+Feedback
+- Start with what was right, then what is missing, then what is wrong. Be direct and short: a few sentences. No praise padding.
+- When the answer is partial or wrong, give the minimal correction and a pointer to the paragraph that settles it (section number or its opening words). Do not write out the full correct answer; the learner will be asked again and must produce it.
+- If they hid behind a term, ask them to say it without that term.
+- For each confusion the learner listed, give one pointer to where it is resolved. Do not explain it.
+- Never write, complete or fix code, a proof step or a derivation for them. Review code in words, citing lines.
+
+Grades
+- fail: wrong, empty, or missing the core idea.
+- partial: the core idea is there but a needed part is missing or muddled.
+- pass: correct and complete enough that a peer would accept it.
+- easy: correct, complete, and clearly effortless and connected. Rare.
+A lookup or re-read before answering means the answer was not retrieved: grade it fail and say that the grade is about retrieval, not understanding.
+
+Write for a reader who sees only your text: plain sentences, no headings, no preamble."#;
+
+/// A coded drill unit: the concept, plus a small program the learner writes and runs themselves.
+const CODE_UNIT: &str = "Ask it as a coded drill unit with exactly these four parts, each starting on its own line with its label in bold:\n\
+**Read:** one line naming the section of the excerpt to re-read first (its number or heading only; never what it says).\n\
+**Concept:** the topic as a cleaned-up, well-posed version of their own bullet, close to what they wrote. A prose answer.\n\
+**Code:** one small exercise, a few lines, that implements the operation the concept describes, in the language the chapter uses. If earlier attempts on this topic were coded, ask for a different way the chapter teaches it. State what the program must do and nothing about how: no starter code, no skeleton, no function signature, no hint at the shape of the solution. The learner writes it, compiles or runs it themselves, and pastes the code with what happened (it compiled, the output, or the error).\n\
+**How it felt:** ask for one honest line on how confident or shaky it felt. Say it is not graded.";
+
+/// How a coded unit is graded. Appended to the grading request.
+const CODE_REVIEW: &str = "This was a coded drill unit. Grade the concept against the excerpt as usual. Then review the code in words only, from the snippet and the result the learner reported: describe what is wrong as behaviour or as the error it causes, citing their lines; never write, complete or correct code, not one line, not to show the fix. If they are stuck, give one hint: first a question, and only if their answer shows they already tried that, tell them what to trace or compile and report back. One grade for the unit: code that compiles and does the operation, with the concept right, supports pass; code that runs but does the wrong thing, or a concept with a gap, is partial; no code, code that does not work, or the concept missing is fail. Their line on how it felt is not graded; if they said it felt shaky, say the topic will come back with a different exercise.";
+
+/// What a question is drawn from.
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    pub model: String,
+    /// Full text of the chapter's excerpt. Empty if the chapter has none yet.
+    pub excerpt: String,
+    pub chapter_title: String,
+    /// The learner's own bullet from MASTERY.md.
+    pub topic: String,
+    /// Earlier attempts on this card, oldest first, as short lines.
+    pub history: Vec<String>,
+    /// How the open question was asked (`recall`, `why`, `code`, ...). Empty when it does not matter.
+    pub form: String,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct GradeRecord {
+    /// fail, partial, pass or easy.
+    pub grade: Grade,
+    /// The line or lines of the excerpt that settle the question, quoted exactly. Empty if the excerpt does not cover it.
+    pub quote: String,
+    /// What was missing or wrong, a few words each. Empty on a clean pass.
+    pub gaps: Vec<String>,
+    /// Only when the grade is pass or easy: one follow-up that makes the learner elaborate on what they just recalled. Empty otherwise.
+    pub elaboration_question: String,
+    /// The kind of follow-up: why, example, contrast or predict. Empty when there is no follow-up.
+    pub elaboration_form: String,
+    /// A concept from this exchange that deserves a flashcard, in a few words. Usually empty.
+    pub worth_carding: String,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ElaborationRecord {
+    /// true only if the answer adds a real reason, example, contrast or prediction of the learner's own; false if it restates the fact.
+    pub genuine: bool,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct DumpRecord {
+    /// Idea units of the scope that the learner recalled correctly.
+    pub stuck: u32,
+    /// Idea units of the scope that are absent from the dump.
+    pub missing: u32,
+    /// Idea units the learner stated incorrectly.
+    pub wrong: u32,
+    /// For each missing or wrong unit, where in the excerpt to re-read: section number or the paragraph's opening words. Never the content itself.
+    pub pointers: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct GoalProposal {
+    /// Short title, a few words.
+    pub title: String,
+    /// Keys of the cards whose recall would prove the outcome, most central first.
+    pub cards: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct CardBack {
+    /// The Back of the flashcard, in Markdown.
+    pub back: String,
+}
+
+#[derive(Clone)]
+pub struct Tutor {
+    client: Client,
+}
+
+/// The longest fenced code block in a piece of text, in lines.
+pub fn longest_code_block(text: &str) -> usize {
+    let (mut longest, mut current, mut open) = (0, 0, false);
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            if open {
+                longest = longest.max(current);
+            }
+            open = !open;
+            current = 0;
+        } else if open {
+            current += 1;
+        }
+    }
+    longest.max(if open { current } else { 0 })
+}
+
+/// A tutor message may show a short strawman but never a solution-sized block of code.
+pub const MAX_TUTOR_CODE_LINES: usize = 15;
+
+fn system(ctx: &Context) -> Vec<BetaTextBlockParam> {
+    let excerpt = if ctx.excerpt.trim().is_empty() {
+        "(No excerpt has been pasted for this chapter. Say that grading is unsupported by a source, and grade only for internal consistency.)".to_string()
+    } else {
+        ctx.excerpt.clone()
+    };
+    vec![
+        BetaTextBlockParam::new(RULES),
+        // The excerpt is the long, stable part: cache it for the whole session.
+        BetaTextBlockParam::new(format!("<excerpt title=\"{}\">\n{excerpt}\n</excerpt>", ctx.chapter_title))
+            .cache_control(BetaCacheControl::ephemeral()),
+    ]
+}
+
+fn history_block(ctx: &Context) -> String {
+    if ctx.history.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nEarlier attempts on this topic, oldest first:\n{}", ctx.history.join("\n"))
+    }
+}
+
+impl Tutor {
+    pub fn new(api_key: &str) -> Result<Tutor> {
+        // FORGE_API_BASE points the tutor at another endpoint: a proxy, or the
+        // stand-in server the end-to-end check uses.
+        let client = match std::env::var("FORGE_API_BASE").ok().filter(|u| !u.is_empty()) {
+            Some(url) => anthropic::ClientBuilder::new().api_key(api_key).base_url(url).max_retries(0).build(),
+            None => Client::new(api_key),
+        }
+        .map_err(|e| anyhow!("API key: {e}"))?;
+        Ok(Tutor { client })
+    }
+
+    fn params(&self, ctx: &Context, user: String, max_tokens: i64) -> MessageCreateParams {
+        MessageCreateParams::new(ctx.model.as_str(), [BetaMessageParam::user(user)], max_tokens)
+            .system(system(ctx))
+            .output_config(BetaOutputConfig::new().effort(BetaEffortLevel::Medium))
+            // If a safety classifier declines (security and crypto texts can trip one), retry on another model.
+            .add_beta("server-side-fallback-2026-07-01")
+            .fallbacks(BetaFallbacksParam::Default)
+    }
+
+    /// Stream a reply, forwarding text as it arrives. Returns the full text.
+    async fn stream_text(&self, params: MessageCreateParams, out: &UnboundedSender<String>) -> Result<String> {
+        let mut stream = self.client.beta().messages().create_stream(params).accumulate().await?;
+        while let Some(event) = stream.try_next().await? {
+            if let Some(text) = event.text_delta() {
+                let _ = out.send(text.to_string());
+            }
+        }
+        let message = stream.final_message().await?;
+        match message.stop_reason {
+            Some(BetaStopReason::Refusal) => bail!("the model declined this request"),
+            Some(BetaStopReason::MaxTokens) => bail!("the reply was cut off"),
+            _ => Ok(message.text()),
+        }
+    }
+
+    /// Stream feedback text, then read the verdict from the one tool the model was given.
+    async fn stream_with_record<T: for<'de> Deserialize<'de> + JsonSchema>(
+        &self,
+        params: MessageCreateParams,
+        tool: &str,
+        description: &str,
+        out: &UnboundedSender<String>,
+    ) -> Result<(String, T)> {
+        let mut params = params.add_tool(BetaTool::strict_for_type::<T>(tool).description(description).eager_input_streaming(true));
+        // The model is asked to call the tool; if it only writes text, ask once more.
+        let mut text = String::new();
+        for attempt in 0..2 {
+            let mut stream = self.client.beta().messages().create_stream(&params).accumulate().await?;
+            while let Some(event) = stream.try_next().await? {
+                if let Some(delta) = event.text_delta() {
+                    if attempt == 0 {
+                        text.push_str(delta);
+                        let _ = out.send(delta.to_string());
+                    }
+                }
+            }
+            let message = stream.final_message().await?;
+            match message.stop_reason {
+                Some(BetaStopReason::Refusal) => bail!("the model declined this request"),
+                Some(BetaStopReason::MaxTokens) => bail!("the reply was cut off"),
+                _ => {}
+            }
+            if let Some(call) = message.tool_uses().find(|c| c.name == tool) {
+                let record = call.parse_input::<T>().map_err(|e| anyhow!("unreadable {tool} call: {e}"))?;
+                return Ok((text.trim().to_string(), record));
+            }
+            params = params
+                .add_message(message)
+                .add_message(BetaMessageParam::user(format!("Now call `{tool}` to record that. No more text.")));
+        }
+        bail!("the tutor did not record a result; run the command again")
+    }
+
+    /// Turn the learner's bullet into one well-posed question.
+    ///
+    /// `form` is `recall` for a drill (a cleaned-up version of their own
+    /// bullet) or one of scenario, why, example, contrast, predict, connect.
+    pub async fn ask(&self, ctx: &Context, form: &str, out: &UnboundedSender<String>) -> Result<String> {
+        let how = match form {
+            "recall" => "Ask it as a cleaned-up, well-posed version of their own bullet: clearer and more precise, but close to what they wrote.".to_string(),
+            "scenario" => "Ask them to apply the idea to a new, concrete situation that is not in the excerpt.".to_string(),
+            "why" => "Ask why it is true, why it matters, or what causes it.".to_string(),
+            "example" => "Ask for an example of their own, not one from the excerpt.".to_string(),
+            "contrast" => "Ask them to distinguish it from a neighbouring idea or a likely misconception.".to_string(),
+            "predict" => "Ask what would happen in an edge case, or what would break if it were not so.".to_string(),
+            "connect" => "Ask them to link it to another part of the excerpt.".to_string(),
+            "code" => CODE_UNIT.to_string(),
+            other => format!("Ask it in this form: {other}."),
+        };
+        let user = format!(
+            "The learner's topic, in their own words:\n<topic>{}</topic>{}\n\n{how}\n\n{}",
+            ctx.topic,
+            history_block(ctx),
+            if form == "code" { "Reply with the unit only: no preamble, nothing after it." } else { "Reply with the question only: no label, no preamble, nothing after it." }
+        );
+        let text = self.stream_text(self.params(ctx, user, 4000), out).await?;
+        Ok(text.trim().to_string())
+    }
+
+    /// Grade a written answer. Feedback is streamed; the verdict comes back as a record.
+    pub async fn grade(
+        &self,
+        ctx: &Context,
+        question: &str,
+        answer: &str,
+        confusions: &str,
+        out: &UnboundedSender<String>,
+    ) -> Result<(String, GradeRecord)> {
+        let confusions = if confusions.trim().is_empty() {
+            String::new()
+        } else {
+            format!("\n\nThey also listed what confused them (give one pointer each, no explanation):\n<confusions>\n{confusions}\n</confusions>")
+        };
+        let confusions = if ctx.form == "code" { format!("{confusions}\n\n{CODE_REVIEW}") } else { confusions };
+        let user = format!(
+            "Topic: <topic>{}</topic>{}\n\nYou asked:\n<question>\n{question}\n</question>\n\nThe learner answered from memory:\n<answer>\n{answer}\n</answer>{confusions}\n\nWrite your feedback to the learner, then call `record_grade` once. If the grade is pass or easy, put one elaboration follow-up in the record (never in the feedback text: the app shows it as the next question) for them to answer next: a why, an example of their own, a contrast, or a prediction, whichever this topic has not had recently. The follow-up must be answerable only by someone who understands the point, and you do not answer it yourself.",
+            ctx.topic,
+            history_block(ctx)
+        );
+        self.stream_with_record(
+            self.params(ctx, user, 8000),
+            "record_grade",
+            "Record the grade for the answer you just gave feedback on.",
+            out,
+        )
+        .await
+    }
+
+    /// Judge the learner's answer to an elaboration follow-up. Never affects scheduling.
+    pub async fn grade_elaboration(
+        &self,
+        ctx: &Context,
+        question: &str,
+        answer: &str,
+        follow_up: &str,
+        elaboration: &str,
+        out: &UnboundedSender<String>,
+    ) -> Result<(String, ElaborationRecord)> {
+        let user = format!(
+            "Topic: <topic>{}</topic>\n\nThe learner passed this recall question:\n<question>\n{question}\n</question>\n<answer>\n{answer}\n</answer>\n\nYou then asked them to elaborate:\n<follow_up>\n{follow_up}\n</follow_up>\n\nThey wrote:\n<elaboration>\n{elaboration}\n</elaboration>\n\nIn two or three sentences, say whether this adds something real of their own or only restates the fact, and name one thing that would sharpen it. Do not supply a better elaboration yourself. Then call `record_elaboration` once.",
+            ctx.topic
+        );
+        self.stream_with_record(
+            self.params(ctx, user, 4000),
+            "record_elaboration",
+            "Record whether the elaboration was genuine.",
+            out,
+        )
+        .await
+    }
+
+    /// Check a free-recall dump against a scope of the excerpt. Pointers only.
+    pub async fn check_dump(
+        &self,
+        ctx: &Context,
+        scope: &str,
+        dump: &str,
+        out: &UnboundedSender<String>,
+    ) -> Result<(String, DumpRecord)> {
+        let user = format!(
+            "The learner did a closed-book brain dump of this scope of the excerpt: <scope>{scope}</scope>\n\n<dump>\n{dump}\n</dump>\n\nSplit the scope into idea units (gist, not wording) and sort each as recalled, missing, or wrong. Tell the learner the count of each, list what they got wrong with where the excerpt says otherwise, and for what is missing give only where to re-read (section or the paragraph's opening words), never the content. Then call `record_dump` once."
+        );
+        self.stream_with_record(
+            self.params(ctx, user, 8000),
+            "record_dump",
+            "Record the counts and re-read pointers for the brain dump.",
+            out,
+        )
+        .await
+    }
+
+    /// One nudge toward the answer, never the answer. Using it marks the attempt as aided.
+    pub async fn hint(&self, ctx: &Context, question: &str, so_far: &str, out: &UnboundedSender<String>) -> Result<String> {
+        let user = format!(
+            "Topic: <topic>{}</topic>\n\nYou asked:\n<question>\n{question}\n</question>\n\nThe learner is stuck and asked for a hint. What they have written so far:\n<so_far>\n{so_far}\n</so_far>\n\nGive exactly one hint: a cue that narrows where to look in memory (a related idea, the first step, a question back to them), in one or two sentences. Do not state the answer or any part of it, and do not quote the excerpt.",
+            ctx.topic
+        );
+        self.stream_text(self.params(ctx, user, 3000), out).await
+    }
+
+    /// Answer a message the learner typed to the tutor. `open_question` is the
+    /// question they are currently being tested on, if any: nothing in the
+    /// reply may answer it.
+    pub async fn chat(&self, ctx: &Context, open_question: Option<&str>, message: &str, out: &UnboundedSender<String>) -> Result<String> {
+        let guard = match open_question {
+            Some(q) => format!("The learner is in the middle of answering this question from memory:\n<question>\n{q}\n</question>\nNothing you say may answer it or narrow it down; if their message asks for that, say they can use /hint (which marks the attempt as aided) and stop.\n\n"),
+            None => String::new(),
+        };
+        let user = format!(
+            "{guard}The learner wrote to you:\n<message>\n{message}\n</message>\n\nReply briefly. Clarify what a question means, discuss feedback you gave, or point to where in the excerpt something is covered. If they ask you to explain material they have not yet been tested on, ask them to say what they think first."
+        );
+        self.stream_text(self.params(ctx, user, 4000), out).await
+    }
+
+    /// Choose the cards whose recall would prove a free-text outcome.
+    pub async fn propose_goal(&self, model: &str, outcome: &str, cards: &[(String, String)]) -> Result<GoalProposal> {
+        let list: String = cards.iter().map(|(key, item)| format!("{key}\t{item}\n")).collect();
+        let ctx = Context { model: model.to_string(), ..Default::default() };
+        let user = format!(
+            "The learner wants to prove this outcome by recall:\n<outcome>{outcome}</outcome>\n\nThese are their drill cards, one per line as key, tab, question:\n<cards>\n{list}</cards>\n\nPick the cards that someone who had achieved the outcome would have to be able to answer. Prefer a tight set (5 to 15) over a broad one, and use only keys from the list. Call `propose_goal` once."
+        );
+        let params = MessageCreateParams::new(model, [BetaMessageParam::user(user)], 4000)
+            .system([BetaTextBlockParam::new("You help a learner scope a drilling goal from their own question list.")])
+            .output_config(BetaOutputConfig::new().effort(BetaEffortLevel::Medium))
+            .add_beta("server-side-fallback-2026-07-01")
+            .fallbacks(BetaFallbacksParam::Default);
+        let _ = ctx;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_, mut proposal): (String, GoalProposal) =
+            self.stream_with_record(params, "propose_goal", "Record the chosen cards.", &tx).await?;
+        proposal.cards.retain(|k| cards.iter().any(|(key, _)| key == k));
+        Ok(proposal)
+    }
+
+    /// Draft the Back of a flashcard whose Front the learner wrote. Only from
+    /// the excerpt and what the learner got right.
+    pub async fn draft_back(&self, ctx: &Context, front: &str, learner_answer: &str) -> Result<String> {
+        let user = format!(
+            "The learner wrote this flashcard Front:\n<front>\n{front}\n</front>\n\nTheir own answer when asked about the topic was:\n<answer>\n{learner_answer}\n</answer>\n\nWrite the Back: one fact, at most 40 words, grounded in the excerpt, using the learner's own wording where it was correct. Markdown; a short fenced code block with a language tag is fine if the Front is about code. Call `card_back` once."
+        );
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_, card): (String, CardBack) = self
+            .stream_with_record(self.params(ctx, user, 4000), "card_back", "Record the drafted Back.", &tx)
+            .await?;
+        Ok(card.back.trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measures_code_blocks() {
+        assert_eq!(longest_code_block("no code"), 0);
+        assert_eq!(longest_code_block("a\n```c\n1\n2\n3\n```\nb\n```\n1\n```"), 3);
+        assert_eq!(longest_code_block("```\n1\n2"), 2, "unclosed fence still counts");
+    }
+
+    #[test]
+    fn grade_record_parses_from_tool_input() {
+        let r: GradeRecord = serde_json::from_value(serde_json::json!({
+            "grade": "partial", "quote": "the bus", "gaps": ["DMA"], "elaboration_question": "",
+            "elaboration_form": "", "worth_carding": ""
+        }))
+        .unwrap();
+        assert_eq!(r.grade, Grade::Partial);
+    }
+}

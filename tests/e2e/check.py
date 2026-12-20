@@ -1,0 +1,500 @@
+"""Assertions over what the end-to-end flow saw, and over what it left on disk."""
+import glob, json, os, subprocess, sys
+
+ROOT = sys.argv[1]
+W = os.path.join(ROOT, "a")
+steps = {}
+try:
+    for line in open(os.path.join(W, "report.jsonl")):
+        r = json.loads(line)
+        steps[r["step"]] = r
+except FileNotFoundError:
+    pass
+failed = []
+count = 0
+
+
+def jl(path):
+    """Records of a log file. A torn record (one check tears one on purpose) is skipped, as the app does."""
+    out = []
+    for line in open(path, errors="replace"):
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+FIRST, FIRST_TEXT = "comparch-14-2-transistors/D1", "semi conductor"
+
+
+def check(name, ok, detail=""):
+    global count
+    count += 1
+    if not ok:
+        failed.append(f"{name}: {str(detail)[:300]}")
+
+
+def step(name):
+    if name not in steps:
+        check(f"{name} reached", False, "the flow stopped before this step")
+        return None
+    return steps[name]
+
+
+def log(r):
+    return "\n".join(r["log"])
+
+
+if (r := step("start")):
+    check("three panes and Home at start", r["panes"] == 4, r["panes"])
+    check("chapter restored and shown by title, not file name", r["heads"][0].startswith("1 Topics · Lecture 14.2 Computer Architecture"), r["heads"])
+    check("no file names in the pane headers", not any(".md" in h for h in r["heads"]), r["heads"])
+    check("quiet start: nothing in the log", r["log"] == [], r["log"])
+    check("imported topics visible", "of 24 proven" in r["heads"][0], r["heads"])
+    check("topics shown in Neovim without the old tool's boilerplate", "Tags: CS61C" in r["mastery"] and "<!--" not in r["mastery"] and "Mastery goals" not in r["mastery"] and "Why is it called a semi conductor?" in r["mastery"], r["mastery"][:200])
+if (r := step("help")):
+    check("help lists commands and keys", "/drill goals" in log(r) and "Alt+Enter" in log(r))
+if (r := step("asked")):
+    check("question focuses the answer editor", r["focus"] == "ed-answer", r["focus"])
+    check("question shown above a blank editor", "comparch-14-2-transistors/D" in r["question"] and "?" in r["question"] and "#" not in r["answer"] and r["answer"].replace("~", "").strip() == "", (r["question"], r["answer"][:80]))
+    check("question in the log", any(e.startswith("question:") for e in r["log"]))
+    check("bar says how to hand in", "Alt+Enter submits" in r["bar"], r["bar"])
+if (r := step("answered")):
+    check("typing reaches Neovim", "A transistor is a voltage controlled switch." in r["answer"], r["answer"][:300])
+if (r := step("submitted")):
+    check("submit moves to the prompt", r["focus"] == "prompt", r["focus"])
+    check("confidence asked before feedback", "how sure" in r["bar"].lower(), r["bar"])
+if (r := step("confidence")):
+    check("self-grade bar without a key", "Your call" in r["bar"] and "Pass" in r["bar"] and "Fail" in r["bar"], r["bar"])
+if (r := step("start")):
+    check("home opens first with every chapter and the open one's topics", r["focus"] == "side-home" and "23 chapters" in r["side"] and "Why is it called a semi conductor?" in r["side"] and "open" in r["side"], r["side"][:300])
+if (r := step("home-opened")) and (h := step("home-moved")):
+    check("Enter on Home switches chapter and lands in Topics", r["focus"] == "ed-mastery" and r["panes"] == 3 and "Lecture 14.2" not in r["heads"][0], r["heads"][0])
+if (r := step("home-filtered")):
+    check("Home filter narrows the list", "1 chapters" in r["side"] and "Transistors" in r["side"], r["side"][:200])
+if (r := step("home-back")):
+    check("back to the first chapter with its text intact", "Lecture 14.2" in r["heads"][0] and "semi conductor" in r["mastery"], r["heads"][0])
+if (r := step("switch-away")) and (b := step("home-back")):
+    check("Alt+b goes to the previous chapter and says the last one was saved", r["heads"][0] != b["heads"][0] and ("saved" in r["status"] or "Topics:" in r["status"]), (r["heads"][0], r["status"]))
+if (r := step("switch-return")):
+    check("typing that was never saved by hand is still there after switching away and back", "An unsaved topic typed before switching?" in r["mastery"] and "Lecture 14.2" in r["heads"][0], r["mastery"][-200:])
+if (r := step("leader-prefill")):
+    check("a leader key that needs a name waits in the prompt", r["input"] == "/new " and r["focus"] == "prompt", (r["input"], r["focus"]))
+if (r := step("key-saved")):
+    check("key is saved to the keyring and never shown", "saved in the OS keyring" in log(r) and "sk-test" not in json.dumps(r) and "self-graded" not in r["heads"][2], r["heads"][2])
+if (r := step("key-cleared")):
+    check("key can be removed", "API key removed" in log(r) and "self-graded" in r["heads"][2], r["heads"][2])
+if (r := step("confidence")):
+    check("grade buttons show what each grade schedules", "1Fail" in r["bar"].replace(" ", "").replace("\n", "") and "10 min" in r["bar"] and "1 day" in r["bar"] and "Your call" in r["bar"], r["bar"])
+    check("bundled fonts are loaded", r["fonts"] == [True, True], r["fonts"])
+    check("question label names the chapter by title, not by id", "Lecture 14.2" in r["question"] and "· drill" in r["question"], r["question"])
+if (r := step("whichkey")):
+    check("leader shows the which-key strip in groups", all(w in r["which"].upper() for w in ("STUDY", "CARDS", "PANES", "APP")) and "review due" in r["which"], r["which"])
+if (r := step("whichkey-ran")):
+    check("a leader key runs its action and the strip closes", r["which"] == "" and r["focus"] == "side-today", (r["which"], r["focus"]))
+if (r := step("whichkey-cancel")):
+    check("Escape closes the strip and does nothing else", r["which"] == "" and r["focus"] == "side-today", (r["which"], r["focus"]))
+if (r := step("resized")) and (z := step("zoom")):
+    check("keyboard resize changes the pane sizes", r["sizes"] != z["sizes"] and "--h-tutor: 46" in r["sizes"], (z["sizes"], r["sizes"]))
+if (r := step("motion-off")):
+    check("motion can be turned off", "motion = off" in r["status"], r["status"])
+if (r := step("graded")):
+    check("grade recorded in the log", any(e.startswith("grade pass:") and "next tomorrow" in e and "pass-day 1 of 2" in e for e in r["log"]), r["log"][-1])
+    check("done count went up", "done 2" in r["status"], r["status"])
+if (r := step("asked2")) and (a := step("asked")):
+    check("empty Enter asks the next one", r["question"] and r["question"] != a["question"], r["question"])
+if (r := step("blocked")):
+    check("an open question is not silently replaced", "A question is still open" in log(r))
+if (r := step("skipped")):
+    check("skip drops the question", "Dropped without a grade" in r["status"] and r["bar"] == "", r["status"])
+if (r := step("excerpt")):
+    check("excerpt opens as fourth pane and is focused", r["panes"] == 4 and r["focus"] == "side-excerpt", (r["panes"], r["focus"]))
+    check("excerpt text rendered", "transistor" in r["side"].lower(), r["side"][:100])
+    check("looking marks the attempt aided", "aided" in r["question"] and "counts as aided" in log(r), r["question"])
+    # The first topic not passed yet: D1, unless the drill that was passed just before happened to be D1.
+    drilled = {(steps.get(n) or {}).get("question", "").split(" ")[0] for n in ("asked",)}
+    FIRST = next(k for k in ("comparch-14-2-transistors/D1", "comparch-14-2-transistors/D2", "comparch-14-2-transistors/D3") if k not in drilled)
+    FIRST_TEXT = {"D1": "semi conductor", "D2": "Which preceded transistors?", "D3": "integrated circuit"}[FIRST.split("/")[1]]
+    check("/next asks in the order the topics were written", FIRST + " " in r["question"] and FIRST_TEXT in r["question"], (r["question"], drilled))
+    check("commands are not echoed into the log", not any(e.startswith("user:") for e in r["log"]), r["log"])
+if (r := step("empty-answer-fail")):
+    check("empty answer can be recorded as a miss", any(e.startswith("grade fail:") and "aided" in e and "min" in e for e in r["log"]), r["log"][-1])
+if (r := step("goals")):
+    check("goals pane focused", r["focus"] == "side-goals", r["focus"])
+    check("goals pane lists goals, chapter goals and chapters", all(w in r["side"] for w in ["DRILL GOALS", "CHAPTER GOALS", "CHAPTERS"]), r["side"][:200])
+    check("multi-chapter goal scope pools cards", "0/0" not in r["side"], r["side"][:300])
+if (r := step("goal-detail")):
+    check("goal detail shows the rule and cards", "proven by an unaided pass on 2 different days" in r["side"] and "never asked" in r["side"], r["side"][:300])
+if (r := step("goals-mastered")):
+    check("mastered filter", "Nothing is mastered yet" in r["side"], r["side"][:200])
+if (r := step("today")):
+    check("today pane focused", r["focus"] == "side-today", r["focus"])
+    check("today shows due load and recall counts", "due, about" in r["side"] and "recalls today · 1 passed" in r["side"], r["side"][:400])
+    check("today shows elaboration and retention", "Elaborated after a pass" in r["side"] and "true retention" in r["side"])
+if (r := step("card")):
+    check("card editor focused", r["focus"] == "ed-cards", r["focus"])
+    check("card prefilled from the topic", "## Front" in r["cards"] and "Source: " + FIRST in r["cards"] and FIRST_TEXT in r["cards"], r["cards"][:300])
+    check("lint flags the empty Back", "Back is empty" in r["diags"], r["diags"])
+    check("preview shows the Front", FIRST_TEXT in r["preview"], r["preview"][:200])
+if (r := step("card-code")):
+    check("fenced rust renders highlighted in the preview", "<pre" in r["preview"] and "u8" in r["preview"] and "<span style=" in r["preview"], r["preview"][-400:])
+    check("lint clean once the Back has content", "lint clean" in " ".join(r["heads"]), r["heads"])
+if (r := step("card-send")):
+    check("send reports Anki unreachable instead of failing silently", "Anki is not reachable" in r["status"], r["status"])
+if (r := step("new-chapter")):
+    check("/mastery <title> opens a new chapter in mastery mode, as work in progress", r["heads"][0].startswith("1 Topics · E2E Chapter") and "work in progress" in r["heads"][0] and r["focus"] == "ed-mastery" and "mastery" in r["layout"] and r["panes"] == 2, (r["heads"], r["layout"], r["panes"]))
+    check("template shown and the editor is ready to type", "## Topics" in r["mastery"] and "INSERT" in r["status"], (r["mastery"][:200], r["status"]))
+    check("status message is cleared by the next command", "Anki" not in r["status"], r["status"])
+if (r := step("mastery-typed")):
+    check("Enter on a bullet starts the next bullet", "- What does the e2e check prove? #e2e::flow" in r["mastery"] and "- Is a second bullet started for me?" in r["mastery"] and "- - " not in r["mastery"], r["mastery"][-200:])
+    check("autosave wrote the topics without :w", "Is a second bullet started for me?" in open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "MASTERY.md")).read() and "work in progress · 2 topics" in r["heads"][0], r["heads"][0])
+if (r := step("wip-not-asked")):
+    check("a chapter in progress is not asked", "work in progress" in r["log"][-1] and r["question"] == "", r["log"][-1])
+if (r := step("wip-saved")):
+    check("Alt+w saves as work in progress", "Kept as work in progress" in r["status"], r["status"])
+if (r := step("topic-saved")):
+    check("Alt+f finishes the chapter and registers its topics", "Finished · 2 topics in rotation" in r["status"] and "0 of 2 proven" in r["heads"][0], (r["status"], r["heads"][0]))
+if (r := step("history")):
+    check("earlier versions are listed", "Earlier versions" in r["log"][-1] and "work in progress" in r["log"][-1] and "2 topics" in r["log"][-1], r["log"][-1])
+if (r := step("ctrl-j")):
+    check("Ctrl+j from the editor goes to the command line", r["focus"] == "prompt", r["focus"])
+if (r := step("ctrl-k")):
+    check("Ctrl+k goes back up to the editor", r["focus"] == "ed-mastery", r["focus"])
+if (r := step("ctrl-l")):
+    check("Ctrl+l moves a pane to the right", r["focus"] == "ed-answer", r["focus"])
+if (r := step("ctrl-h")):
+    check("Ctrl+h moves a pane to the left", r["focus"] == "ed-mastery", r["focus"])
+if (r := step("ctrl-h-insert")):
+    check("in insert mode Ctrl+h stays Vim's", r["focus"] == "ed-mastery" and "- abc" in r["mastery"] and "- abcd" not in r["mastery"], r["mastery"][-120:])
+if (r := step("vimrc")):
+    check("/vimrc opens the Vim settings in a pane", r["focus"] == "ed-vimrc" and "Your Vim settings" in r["vimrc"], (r["focus"], r["vimrc"][:80]))
+if (r := step("vimrc-applied")):
+    check("saving the Vim settings applies them to open editors at once", "applied to every editor" in r["status"] and any(l.strip().startswith("1 ") for l in r["mastery"].split("\n")[:1]), (r["status"], r["mastery"][:60]))
+if (r := step("vimrc-broken")):
+    check("a mistake in the Vim settings is reported, not fatal", "Vim settings have a mistake" in r["log"][-1] and "## Topics" in r["mastery"], r["log"][-1][:200])
+if (r := step("vimrc-fixed")):
+    check("fixing the Vim settings clears the problem", "applied to every editor" in r["status"] and not r["mastery"].lstrip().startswith("1 "), (r["status"], r["mastery"][:40]))
+if (r := step("focus-on")):
+    check("/focus gives one pane the window", "zoom" in r["layout"] and r["panes"] == 1, (r["layout"], r["panes"]))
+if (r := step("focus-prompt")):
+    check("in focus mode the command line takes the window when called", r["focus"] == "prompt" and r["panes"] == 1 and "/" in (r.get("input") or "/"), (r["focus"], r["panes"]))
+if (r := step("focus-off")):
+    check("/focus again returns", "zoom" not in r["layout"] and r["panes"] == 3, (r["layout"], r["panes"]))
+if (r := step("history-two")):
+    check("each save adds a version", "3 topics" in r["log"][-1] and "2 topics" in r["log"][-1], r["log"][-1])
+if (r := step("history-restored")):
+    check("an earlier version comes back, and the replaced text is kept", "Brought back the version" in r["status"] and "A topic I will regret" not in r["mastery"] and "Is a second bullet started for me?" in r["mastery"], (r["status"], r["mastery"][-200:]))
+    kept = glob.glob(os.path.join(W, "config", "mr_forge_fire", "history", "chapters_e2e-chapter_MASTERY.md", "*"))
+    check("the replaced text is still in history", any("A topic I will regret" in open(k).read() for k in kept), kept)
+if (r := step("refined")):
+    check("part of a name reopens the chapter instead of making a new one", "Topics · E2E Chapter" in r["heads"][0] and not os.path.exists(os.path.join(W, "data-first", "chapters", "e2e-chap")), r["heads"][0])
+    check("a question added to a finished chapter joins the rotation on save", "Topics: 1 new" in r["status"] and "A question added weeks later?" in r["mastery"] and "- - " not in r["mastery"], (r["status"].replace("\n", " / "), r["mastery"][-160:]))
+if (r := step("tagged")):
+    check("/tag files the chapter and retags its topics", "Filed under OS › OSTEP › IO" in r["status"] and "Tags: OS::OSTEP::IO" in r["mastery"], (r["status"].replace("\n", " / "), r["mastery"][:60]))
+if (r := step("tree")):
+    side = r["side"].lower()
+    check("chapters are a tree: subject, then book, then chapters", "ostep › io" in side and side.index("os\n") < side.index("ostep › io") < side.index("e2e chapter") and "firmware" in side and "intel › portio" in side, r["side"][:400])
+    check("a subject shows what is proven under it", any(l.strip().lower() == "firmware" and "/" in nxt for l, nxt in zip(r["side"].split("\n"), r["side"].split("\n")[1:])), r["side"][:300])
+if (r := step("study-again")):
+    check("Alt+m returns to the three panes", "mastery" not in r["layout"] and r["panes"] == 3, (r["layout"], r["panes"]))
+if (r := step("drill-tag")):
+    check("tags listed", "e2e::flow 1" in log(r), log(r)[-300:])
+    check("drill by tag prefix asks the tagged topic", "What does the e2e check prove?" in r["question"] and "#e2e" not in r["question"], r["question"])
+if (r := step("goal-declared")):
+    check("goal declared over a tag", "Goal g5 declared over 1 topics" in r["log"][-1], r["log"][-1])
+if (r := step("goal-drilled")):
+    check("declared goal drills its topic", "e2e-chapter/D1" in r["question"], r["question"])
+if (r := step("goal-deleted")):
+    check("goal removed", "Goal g5 removed" in log(r) and "g5" not in r["log"][-1].split("g4")[-1], r["log"][-1][-200:])
+if (r := step("excerpt-edit")):
+    check("excerpt edits in its own pane", r["focus"] == "ed-excerpt" and r["panes"] == 4 and "editing" in r["heads"][3], (r["focus"], r["heads"]))
+if (r := step("excerpt-read")):
+    check("saved excerpt is rendered for reading", "The e2e excerpt body." in r["side"] and r["focus"] == "side-excerpt", r["side"][:200])
+if (r := step("switched")):
+    check("switching chapter swaps the Topics pane", "Lecture 14.2" in r["heads"][0] and "semi conductor" in r["mastery"], r["heads"][0])
+if (r := step("switched-back")):
+    check("switching back shows what was written", "What does the e2e check prove?" in r["mastery"], r["mastery"][:300])
+if (r := step("dump")):
+    check("brain dump prompt above a blank editor", "brain dump" in r["question"] and "Section one" in r["question"] and "Alt+Enter submits" in r["bar"], r["question"])
+if (r := step("drill-goals")):
+    check("drill goals listed", "g3" in log(r) and "of 62 proven" in log(r), log(r)[-300:])
+if (r := step("drill-goal-g3")):
+    check("goal drill asks a goal card", "ret2-browser-js-fundamentals/" in r["question"] and "· goal" in log(r), r["question"])
+if (r := step("review")):
+    check("review asks a due card", "· review" in log(r) and r["question"] != "", r["question"])
+if (r := step("settings")):
+    check("settings listed", "pass-days 2" in log(r) and "retention 0.95" in log(r))
+    check("theme switches", r["theme"] == "light", r["theme"])
+if (r := step("palette")):
+    check("palette opens focused", r["palette"] and r["focus"] == "palette-input", r["focus"])
+    check("theme switches back", r["theme"] == "dark")
+if (r := step("zoom")):
+    check("zoom", r["zoom"] and "ZOOM" in r["status"], r["status"])
+    check("palette closed by Escape", not r["palette"])
+if (r := step("focus-left")):
+    check("Alt+h moves focus left", r["focus"] == "ed-mastery" and not r["zoom"], r["focus"])
+if (r := step("sync")):
+    check("sync without a remote saves locally", "saved locally (no remote set)" in log(r), r["log"][-1])
+if (r := step("remote")):
+    check("setting a remote pushes", r["log"][-1].startswith("note: pushed") and "synced" in r["status"], (r["log"][-1], r["status"]))
+if (r := step("unknown")):
+    check("unknown command is explained", "No command /nonsense" in log(r), r["log"][-1])
+step("done")
+
+# What the session left on disk.
+events = []
+for path in glob.glob(os.path.join(W, "data-first", "log", "*.jsonl")):
+    events += jl(path)
+mine = [e for e in events if e.get("type") == "review" and not e.get("imported")]
+tagged = [e for e in events if e.get("type") == "card_edited" and e.get("key", "").startswith("e2e-chapter/") and "os::ostep::io" in e.get("tags", [])]
+check("retagging reaches every topic of the chapter", len(tagged) >= 3, len(tagged))
+
+check("two reviews written to the log", len(mine) == 2, len(mine))
+if len(mine) == 2:
+    mine.sort(key=lambda e: e["at"])
+    a, b = mine
+    check("pass stored with confidence, time, answer, self-graded", a["grade"] == "pass" and a.get("confidence") == 75 and a["self_reported"] and "voltage controlled" in a["answer"] and a.get("seconds") is not None, a)
+    check("miss stored as aided", b["grade"] == "fail" and b.get("aided") is True and b["key"] == FIRST, b)
+check("new topic stored with its tag", any(e.get("type") == "card_added" and e.get("key") == "e2e-chapter/D1" and "e2e::flow" in e.get("tags", []) for e in events))
+cfg = json.load(open(os.path.join(W, "data-first", "config.json")))
+check("retention setting saved", abs(cfg["desired_retention"] - 0.9) < 1e-6, cfg["desired_retention"])
+cards_md = open(os.path.join(W, "data-first", "CARDS.md")).read()
+check("card saved to CARDS.md with code", "```rust" in cards_md and "## Back" in cards_md, cards_md[-200:])
+check("API key never written to the data folder", not any("sk-ant" in open(p, errors="ignore").read() for p in glob.glob(os.path.join(W, "data-first", "*")) if os.path.isfile(p)))
+
+# A second computer: clone, see the same progress, add to it, and merge back.
+binary = sys.argv[2]
+env2 = dict(os.environ, FORGE_DATA=os.path.join(W, "data2"), XDG_CONFIG_HOME=os.path.join(W, "config2"))
+subprocess.run(["rm", "-rf", env2["FORGE_DATA"], env2["XDG_CONFIG_HOME"]])
+env1 = dict(os.environ, FORGE_DATA=os.path.join(W, "data"), XDG_CONFIG_HOME=os.path.join(W, "config"))
+out = subprocess.run([binary, "sync"], env=env1, capture_output=True, text=True)
+check("command-line sync from the first computer", out.returncode == 0, out.stdout + out.stderr)
+out = subprocess.run([binary, "clone", os.path.join(W, "remote.git")], env=env2, capture_output=True, text=True)
+check("clone on a second computer", out.returncode == 0, out.stdout + out.stderr)
+events2 = []
+for path in glob.glob(os.path.join(W, "data2", "log", "*.jsonl")):
+    events2 += jl(path)
+# One record is torn on purpose in a later session; everything else must have travelled.
+check("second computer has all progress", len(events2) >= len(events) - 1 and len(events) > 800, (len(events2), len(events)))
+check("second computer has chapters and cards file", os.path.exists(os.path.join(W, "data2", "chapters", "e2e-chapter", "MASTERY.md")) and os.path.exists(os.path.join(W, "data2", "CARDS.md")))
+check("scratch answer sheet is not synced", not os.path.exists(os.path.join(W, "data2", "ANSWER.md")) or open(os.path.join(W, "data2", "ANSWER.md")).read() == "")
+
+
+# ---- Session b: tutor and Anki connected (local stand-ins) ----
+T = os.path.join(ROOT, "b")
+steps = {}
+try:
+    for line in open(os.path.join(T, "report.jsonl")):
+        r = json.loads(line)
+        steps[r["step"]] = r
+except FileNotFoundError:
+    pass
+_step = step
+
+
+def step(name):
+    return _step(name) if name in steps else (check(f"tutor: {name} reached", False, "the flow stopped before this step") or None)
+
+
+if (r := step("start")):
+    check("tutor: key detected", "self-graded" not in " ".join(r["heads"]), r["heads"])
+if (r := step("asked")):
+    check("tutor: question streamed into the log and shown above the editor", "MOCK QUESTION (recall)" in log(r) and "MOCK QUESTION (recall)" in r["question"], r["question"])
+if (r := step("feedback")):
+    check("tutor: feedback streamed", any(e.startswith("tutor: MOCK FEEDBACK: the core idea is there.") for e in r["log"]), r["log"][-2:])
+    check("tutor: suggestion shown, learner decides", "Tutor suggests pass" in r["bar"], r["bar"])
+    check("tutor: card suggestion", "Worth a card: mock concept" in log(r))
+if (r := step("graded")):
+    check("tutor: Enter accepts the suggestion", any(e.startswith("grade pass:") for e in r["log"]))
+    check("tutor: elaboration follow-up only after the pass", r["log"][-1].startswith("question: elaborate · why") and "MOCK FOLLOW-UP" in r["log"][-1] and "Follow-up" in r["bar"] and "MOCK FOLLOW-UP" in r["question"], r["log"][-1])
+if (r := step("elaborated")):
+    check("tutor: elaboration judged", "MOCK ELABORATION FEEDBACK" in r["log"][-1] and r["bar"] == "", r["log"][-1])
+if (r := step("hint")):
+    check("tutor: hint given and attempt marked aided", "MOCK HINT" in log(r) and "aided" in r["question"], r["question"])
+if (r := step("feedback-fail")):
+    check("tutor: wrong answer suggested as fail", "Tutor suggests fail" in r["bar"], r["bar"])
+if (r := step("override")):
+    check("tutor: learner's key overrides the suggestion", r["log"][-1].startswith("grade partial:") and "tutor suggested fail" in r["log"][-1] and "aided" in r["log"][-1], r["log"][-1])
+if (r := step("chat")):
+    check("tutor: chat reply, with model markup shown as text", "MOCK CHAT: here is <b>markup</b>" in r["log"][-1], r["log"][-1])
+if (r := step("dump-predict")):
+    check("tutor: dump asks for a prediction first", "How much of it did you get down?" in r["bar"], r["bar"])
+if (r := step("dump-checked")):
+    check("tutor: brain dump checked against prediction", "Recalled 3 of 4 idea units (75%). You predicted 75%." in r["log"][-1], r["log"][-1])
+if (r := step("goal-proposed")):
+    check("tutor: goal proposal lists only real cards", "Proposed goal: Mock goal" in log(r) and "not-a-real" not in log(r) and "Enter saves" in r["bar"], r["log"][-1])
+if (r := step("goal-saved")):
+    check("tutor: goal saved", "Saved as goal g5" in r["log"][-1], r["log"][-1])
+if (r := step("card-back")):
+    check("tutor: Back drafted into the card", "MOCK BACK: one fact." in r["cards"] and "```rust" in r["cards"], r["cards"][:300])
+if (r := step("card-sent")):
+    check("anki: card sent and stamped", "Card sent to Anki" in r["status"] and "<!-- anki: 1001 -->" in r["cards"], r["status"])
+if (r := step("card-resent")):
+    check("anki: second send updates the same note", "Card updated in Anki" in r["status"] and r["cards"].count("anki:") == 1, r["status"])
+if (r := step("anki")):
+    check("anki: lapsing cards reported", "3 lapses · MOCK LAPSING CARD · comparch-14-2-transistors/D1" in r["log"][-1], r["log"][-1])
+if (r := step("today")):
+    check("today: recall and elaboration counted", "recalls today · 1 passed" in r["side"] and "1\nelaborations today" in r["side"], r["side"][:500])
+step("done")
+
+ev = []
+for path in glob.glob(os.path.join(T, "data", "log", "*.jsonl")):
+    ev += jl(path)
+rv = sorted([e for e in ev if e.get("type") == "review" and not e.get("imported")], key=lambda e: e["at"])
+check("tutor: reviews logged (pass, elaboration, partial, coded pass)", [(e["grade"], e.get("elaboration", False)) for e in rv] == [("pass", False), ("pass", True), ("partial", False), ("pass", False)] and rv[-1].get("form") == "code", [(e["grade"], e.get("elaboration")) for e in rv])
+if len(rv) == 3:
+    check("tutor: pass is tutor-graded with confidence and feedback", not rv[0]["self_reported"] and rv[0].get("confidence") == 95 and "MOCK FEEDBACK" in rv[0]["feedback"], rv[0])
+    check("tutor: elaboration stored with its form and text", rv[1].get("form") == "why" and "build logic" in rv[1]["answer"], rv[1])
+    check("tutor: aided attempt flagged", rv[2].get("aided") is True, rv[2])
+dumps = [e for e in ev if e.get("type") == "dump"]
+check("tutor: dump logged", len(dumps) == 1 and dumps[0]["stuck"] == 3 and dumps[0]["missing"] == 1 and dumps[0].get("predicted") == 75, dumps)
+# Notes that came over with the import are in the log too; these are the ones sent in this session.
+sent = [e for e in ev if e.get("type") == "anki_sent" and e.get("at", "") > "2026-12-20"]
+sent = [e for e in sent if e["note_id"] < 100000]
+# The card starts from the topic asked last; which one that is depends on the drill's random pick.
+last_key = (steps.get("hint") or {}).get("question", " ").split(" ")[0]
+check("anki: one send logged", len(sent) == 1 and sent[0]["note_id"] == 1001 and sent[0].get("card_key") == last_key and last_key.startswith("comparch-14-2-transistors/D"), (last_key, sent))
+goals_md = open(os.path.join(T, "data", "GOALS.md")).read()
+check("tutor: goal written to GOALS.md", "## Goal g5 · Mock goal" in goals_md and "comparch-14-2-transistors/D1" in goals_md.split("## Goal g5")[1], goals_md[-300:])
+
+reqs = [json.loads(l) for l in open(os.path.join(ROOT, "mock.jsonl"))]
+api = [r for r in reqs if r["kind"] == "api"]
+anki = [r["body"] for r in reqs if r["kind"] == "anki"]
+check("api: every tutor feature made a request", len(api) == 13, len(api))
+if (r := step("code-asked")):
+    check("coded drill: the unit has a section to read, a concept and a program to write", all(w in r["question"] for w in ("Read:", "MOCK CODED UNIT", "Code:", "How it felt:")), r["question"])
+    check("coded drill: coverage is shown", "0 of " in r["status"] and "topics coded" in r["status"], r["status"].replace("\n", " / "))
+if (r := step("code-feedback")):
+    check("coded drill: the code is reviewed in words and one grade suggested", any("MOCK CODE REVIEW" in e for e in r["log"]) and "Tutor suggests pass" in r["bar"], r["log"][-2:])
+if (r := step("code-again")):
+    check("coded drill: a coded topic counts, and an uncoded one comes next", "1 of " in r["status"] and "topics coded" in r["status"], r["status"].replace("\n", " / "))
+coded_requests = [a for a in api if "This was a coded drill unit" in json.dumps(a)]
+check("coded drill: the grading request carries the words-only code review rule", len(coded_requests) == 1 and "never write, complete or correct code" in json.dumps(coded_requests[0]), len(coded_requests))
+grade_reqs = [r for r in api if any(t["name"] == "record_grade" for t in r["body"].get("tools", []))]
+if grade_reqs:
+    g = grade_reqs[0]["body"]
+    system = g["system"]
+    check("api: default model", g["model"] == "claude-opus-5-5", g["model"])
+    check("api: rules and excerpt in the system prompt, excerpt cached", "never do is supply the answer" in system[0]["text"] and "<excerpt" in system[1]["text"] and "DAN GARCIA" in system[1]["text"] and system[1].get("cache_control", {}).get("type") == "ephemeral", [b.get("cache_control") for b in system])
+    check("api: verdict tool is strict and not forced", g["tools"][0].get("strict") is True and g.get("tool_choice", {"type": "auto"}).get("type") == "auto", g.get("tool_choice"))
+    check("api: learner's answer sent for grading", "gate voltage decides" in g["messages"][0]["content"] if isinstance(g["messages"][0]["content"], str) else "gate voltage decides" in json.dumps(g["messages"]))
+    check("api: refusal fallback enabled", g.get("fallbacks") == "default" and "server-side-fallback" in grade_reqs[0]["headers"].get("anthropic-beta", ""), (g.get("fallbacks"), grade_reqs[0]["headers"]))
+    check("api: effort set, no sampling or thinking overrides", g.get("output_config", {}).get("effort") == "medium" and "temperature" not in g and "thinking" not in g, g.get("output_config"))
+hint = [r["body"] for r in api if "asked for a hint" in json.dumps(r["body"]["messages"])]
+check("api: hint request forbids the answer", bool(hint) and "Do not state the answer" in json.dumps(hint[0]["messages"]))
+adds = [a for a in anki if a["action"] == "addNote"]
+check("anki: exactly one note added, nothing deleted or rescheduled", len(adds) == 1 and not any(a["action"] in ("deleteNotes", "setDueDate", "answerCards", "forgetCards", "suspend", "setSpecificValueOfCard") for a in anki), [a["action"] for a in anki])
+if adds:
+    note = adds[0]["params"]["note"]
+    check("anki: note carries deck, tags and highlighted code", note["deckName"] == "Forge" and "forge" in note["tags"] and "forge::" + last_key.replace("/", "::") in note["tags"] and "<pre" in note["fields"]["Back"] and "?" in note["fields"]["Front"], note)
+check("anki: resend updates fields", any(a["action"] == "updateNoteFields" and a["params"]["note"]["id"] == 1001 for a in anki), [a["action"] for a in anki])
+
+
+# ---- Session c: a fresh install joins from inside the app ----
+C = os.path.join(ROOT, "c")
+steps = {}
+try:
+    for line in open(os.path.join(C, "report.jsonl")):
+        r = json.loads(line)
+        steps[r["step"]] = r
+except FileNotFoundError:
+    pass
+
+
+def step(name):
+    return _step(name) if name in steps else (check(f"join: {name} reached", False, "the flow stopped before this step") or None)
+
+
+if (r := step("fresh")):
+    check("join: fresh install starts empty with one line of guidance", "No chapter open" in r["left"] and len(r["log"]) == 1, r["log"])
+if (r := step("joined")):
+    check("join: progress arrives after /remote", "Topics · " in r["heads"][0] and "synced" in r["status"] and r["mastery"].strip() != "", (r["heads"][0], r["status"], r["log"][-1:]))
+if (r := step("drill")):
+    check("join: drilling works on the joined data", r["question"] != "", r["question"])
+if (r := step("today")):
+    check("join: today's work from the first computer is counted", "recalls today" in r["side"] and "due, about" in r["side"], r["side"][:200])
+step("done")
+ev_c = []
+for path in glob.glob(os.path.join(C, "data", "log", "*.jsonl")):
+    ev_c += jl(path)
+# The first computer goes on working after the second one joined, so it may hold a few more.
+check("join: the full history is present", len(ev_c) >= len(events) > 800, (len(ev_c), len(events)))
+
+
+def session_steps(name):
+    out = {}
+    try:
+        for line in open(os.path.join(ROOT, name, "report.jsonl")):
+            r = json.loads(line)
+            out[r["step"]] = r
+    except FileNotFoundError:
+        pass
+    return lambda step_name: out.get(step_name) or (check(f"{name}: {step_name} reached", False, "the flow stopped before this step") or None)
+
+
+def read(*parts):
+    try:
+        return open(os.path.join(ROOT, *parts), errors="replace").read()
+    except FileNotFoundError:
+        return ""
+
+
+def git_show(repo, path):
+    return subprocess.run(["git", "--git-dir", repo, "show", f"main:{path}"], capture_output=True, text=True).stdout
+
+
+TOPICS = ("data", "chapters", "e2e-chapter", "MASTERY.md")
+
+# Sync between two computers, including the same line changed on both.
+if (r := step("c-synced")):
+    check("sync: a change made on the second computer is sent", "synced" in r["status"] and "Edited on the second computer?" in r["mastery"], (r["status"].replace("\n", " / "), r["mastery"][-120:]))
+s2 = session_steps("a2")
+if (r := s2("a2-start")):
+    whole = "\n".join(r["log"])
+    check("sync: a line changed on both computers is reported at start", "edited on this computer and on another" in whole, r["log"][-2:])
+    check("sync: the report is not an error and sync still works", "sync failed" not in r["status"], r["status"].replace("\n", " / "))
+if (r := s2("a2-open")):
+    check("sync: this computer's text is kept as it was", "Edited on the first computer?" in r["mastery"] and "second computer" not in r["mastery"], r["mastery"][-160:])
+    check("sync: no merge markers reach the text", "<<<<<<<" not in r["mastery"] and ">>>>>>>" not in r["mastery"], r["mastery"][-160:])
+if (r := s2("a2-history")):
+    check("sync: the other computer's version is in history", "other computer" in r["log"][-1], r["log"][-1])
+    other = [f for f in glob.glob(os.path.join(ROOT, "a", "config", "mr_forge_fire", "history", "*", "*other-computer*"))]
+    check("sync: that version holds the other computer's line", any("Edited on the second computer?" in open(f).read() for f in other), other)
+if (r := s2("a2-synced")):
+    check("sync: a second sync is clean", r["log"][-1].strip() in ("note: up to date", "note: synced", "note: pushed", "note: pulled; nothing to push"), r["log"][-1])
+    check("sync: the shared copy now has this computer's line", "Edited on the first computer?" in git_show(os.path.join(ROOT, "a", "remote.git"), "chapters/e2e-chapter/MASTERY.md"), "")
+    check("sync: history from both computers is in the shared copy", "\n" in git_show(os.path.join(ROOT, "a", "remote.git"), "config.json"), "")
+
+# Killed outright while typing, then started on damaged files.
+check("crash: the app was killed mid-typing", os.path.exists(os.path.join(ROOT, "a2", "killed")), "")
+s3 = session_steps("a3")
+if (r := s3("a3-start")):
+    whole = "\n".join(r["log"])
+    check("crash: text typed before the kill is still there", "Typed just before the crash?" in r["mastery"], r["mastery"][-200:])
+    check("crash: unsaved text from the safety copy is brought back and said so", "Recovered from the safety copy?" in r["mastery"] and "were brought back" in whole, r["log"][-3:])
+    check("damage: unreadable settings fall back to defaults and say so", "settings could not be read" in whole, r["log"][-3:])
+    check("damage: a torn history record is skipped and said so", "of study history could not be read" in whole, r["log"][-3:])
+    check("damage: the app still opens the chapter", "Topics · E2E Chapter" in r["heads"][0], r["heads"][0])
+check("damage: the unreadable settings are set aside, not thrown away", os.path.exists(os.path.join(ROOT, "a", "data", "config.damaged.json")), "")
+if (r := s3("a3-drill")):
+    check("damage: studying works afterwards", r["question"] != "", r["log"][-1])
+if (r := s3("a3-synced")):
+    check("damage: sync works afterwards", "sync failed" not in r["status"] and not r["log"][-1].startswith("error"), r["log"][-1])
+    check("crash: recovered text was saved by :w", "Recovered from the safety copy?" in read("a", *TOPICS), read("a", *TOPICS)[-200:])
+check("two copies: a second window says the app is already open", "already open" in read("a3", "second-copy.log"), read("a3", "second-copy.log")[-200:])
+check("two copies: a command-line import is refused while the app is open", read("a3", "second-import.status").strip() not in ("", "0") and "open" in read("a3", "second-import.log"), read("a3", "second-import.log")[-200:])
+bad = [f for f in glob.glob(os.path.join(ROOT, "*", "data", "**", "*"), recursive=True) if os.path.isfile(f) and ("<<<<<<< " in open(f, errors="replace").read() or ".tmp-" in f)]
+check("no file is left with merge markers or half written", not bad, bad)
+
+for name, most in (("a", 5), ("b", 3), ("c", 2)):
+    try:
+        n = int(open(os.path.join(ROOT, name, "editors.count")).read())
+    except (FileNotFoundError, ValueError):
+        n = -1
+    check(f"editors: no stray Neovim processes in session {name}", 2 <= n <= most, n)
+
+print(f"{count - len(failed)} of {count} end-to-end checks passed")
+for f in failed:
+    print("  FAIL", f)
+sys.exit(1 if failed else 0)

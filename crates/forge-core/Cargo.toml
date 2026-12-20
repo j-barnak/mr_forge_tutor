@@ -1,0 +1,25 @@
+[package]
+name = "forge-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+fsrs = { version = "7", default-features = false }
+chrono = { version = "0.4.46", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+rand = "0.10.5"
+regex = "1.13.2"
+pulldown-cmark = "0.13.6"
+syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
+tokio = { version = "1.54.2", features = ["rt", "macros", "process", "time"] }
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "rustls", "http2"] }
+dirs = "6"
+anthropic = { version = "0.3.0", features = ["schemars"] }
+schemars = "1.2.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"

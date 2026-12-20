@@ -1,0 +1,32 @@
+[workspace]
+members = [".", "crates/forge-core"]
+
+[package]
+name = "mr_forge_fire"
+version = "0.1.0"
+authors = ["Jared B"]
+edition = "2021"
+description = "A study app with a Neovim engine: recall, elaboration, spaced repetition"
+repository = "https://github.com/j-barnak/mr_forge_tutor"
+
+# cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/mr-forge-fire-linux-x86_64.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "mr-forge-fire/{ bin }{ binary-ext }"
+
+[dependencies]
+forge-core = { path = "crates/forge-core" }
+tempfile = "3.27.0"
+dioxus = { version = "0.7.1", features = ["desktop"] }
+nvim-rs = { version = "0.10", features = ["use_tokio"] }
+tokio = { version = "1", features = ["process", "io-util", "rt", "sync", "time", "macros"] }
+rmpv = { version = "1", features = ["with-serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+dirs = "6"
+keyring = "4.2.0"
+chrono = "0.4.46"
+rfd = "0.17"
+base64 = "0.22"

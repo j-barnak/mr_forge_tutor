@@ -1,0 +1,352 @@
+// The app with no API key: your own bullets as questions, self-graded.
+window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
+  await wait(600);
+  snap("start");
+  // Home: move to another chapter, open it, come back by key.
+  key("j");
+  await wait(300);
+  snap("home-moved");
+  key("Enter");
+  await wait(1500);
+  snap("home-opened");
+  alt("0");
+  await wait(700);
+  key("/");
+  await wait(200);
+  await (async () => { const el = document.getElementById("home-filter"); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(el, "transistors"); el.dispatchEvent(new Event("input", { bubbles: true })); })();
+  await wait(300);
+  key("Enter");
+  await wait(300);
+  snap("home-filtered");
+  key("Enter");
+  await wait(1500);
+  snap("home-back");
+  // Unsaved typing survives a switch away and back (Alt+b toggles the last two).
+  alt("1");
+  await wait(300);
+  key("G"); key("o"); key("Escape"); await keys("0C- An unsaved topic typed before switching?");
+  key("Escape");
+  await wait(200);
+  alt("b");
+  await wait(1500);
+  snap("switch-away");
+  alt("b");
+  await wait(1500);
+  key("G");
+  await wait(300);
+  snap("switch-return");
+  // Put the chapter back as it was.
+  await keys("Gdd:w");
+  key("Enter");
+  await wait(600);
+
+  await prompt("/help");
+  snap("help");
+
+  // One full question: ask, answer in Vim, submit, confidence, grade.
+  await prompt("/drill", 1200);
+  snap("asked");
+  await keys("iA transistor is a voltage controlled switch.");
+  key("Escape");
+  await wait(300);
+  snap("answered");
+  alt("Enter");
+  await wait(600);
+  snap("submitted");
+  key("3");
+  await wait(600);
+  snap("confidence");
+  key("3");
+  await wait(600);
+  snap("graded");
+
+  // Empty Enter repeats the drill; a second question may not be the same card.
+  key("Enter");
+  await wait(1200);
+  snap("asked2");
+  await prompt("/drill");
+  snap("blocked");
+  await prompt("/skip");
+  snap("skipped");
+
+  // Excerpt during a question marks it aided.
+  await prompt("/next", 1200);
+  alt("4");
+  await wait(700);
+  snap("excerpt");
+  alt("q");
+  await wait(200);
+  alt("Enter");
+  await wait(500);
+  key("1");
+  await wait(500);
+  snap("empty-answer-fail");
+
+  // Goals: list, filter, detail, back.
+  alt("6");
+  await wait(900);
+  snap("goals");
+  key("j"); key("j");
+  await wait(100);
+  key("Enter");
+  await wait(400);
+  snap("goal-detail");
+  key("h");
+  await wait(200);
+  key("m");
+  await wait(300);
+  snap("goals-mastered");
+
+  alt("7");
+  await wait(900);
+  snap("today");
+
+  // Cards: start one from the last topic, add highlighted code, lint, preview.
+  await prompt("/card", 1500);
+  snap("card");
+  await keys("Go```rust");
+  key("Enter");
+  await keys("let x: u8 = 1;");
+  key("Enter");
+  await keys("```");
+  key("Escape");
+  await wait(700);
+  snap("card-code");
+  alt("Enter");
+  await wait(1500);
+  snap("card-send");
+
+  // A new chapter: write a tagged topic, save, drill by tag.
+  alt("q");
+  // Mastery mode: a new chapter, typed as bullets, kept as work in progress, then finished.
+  await prompt("/mastery E2E Chapter", 2000);
+  snap("new-chapter");
+  await keys("What does the e2e check prove? #e2e::flow");
+  key("Enter");
+  await keys("Is a second bullet started for me?");
+  key("Escape");
+  await wait(1500);
+  snap("mastery-typed");
+  await prompt("/next");
+  snap("wip-not-asked");
+  alt("w");
+  await wait(900);
+  snap("wip-saved");
+  alt("f");
+  await wait(1200);
+  snap("topic-saved");
+  await prompt("/history");
+  snap("history");
+  // Ctrl+j / Ctrl+k move between the editor and the command line, from Vim normal mode.
+  alt("1");
+  await wait(300);
+  key("Escape");
+  key("j", { ctrlKey: true });
+  await wait(400);
+  snap("ctrl-j");
+  key("k", { ctrlKey: true });
+  await wait(400);
+  snap("ctrl-k");
+  alt("m");
+  await wait(1200);
+  snap("study-again");
+  // Ctrl+l / Ctrl+h across the three panes.
+  key("l", { ctrlKey: true });
+  await wait(400);
+  snap("ctrl-l");
+  key("h", { ctrlKey: true });
+  await wait(400);
+  snap("ctrl-h");
+  // In insert mode Ctrl+h keeps its Vim meaning (delete a character) and focus stays.
+  key("G"); key("o"); key("Escape"); await keys("0C- abcd");
+  key("h", { ctrlKey: true });
+  await wait(300);
+  snap("ctrl-h-insert");
+  key("Escape");
+  await keys("dd");
+  // Vim settings are edited in the app and apply to every open editor on save.
+  await prompt("/vimrc", 1800);
+  snap("vimrc");
+  await keys("Goset number");
+  key("Escape");
+  await keys(":w");
+  key("Enter");
+  await wait(1500);
+  snap("vimrc-applied");
+  await keys("Gothis is not vim at all");
+  key("Escape");
+  await keys(":w");
+  key("Enter");
+  await wait(1500);
+  snap("vimrc-broken");
+  await keys("Gdddd:w");
+  key("Enter");
+  await wait(1500);
+  alt("q");
+  await wait(500);
+  snap("vimrc-fixed");
+  // /focus gives the current pane the whole window, and back.
+  alt("1");
+  await wait(400);
+  await prompt("/focus", 600);
+  snap("focus-on");
+  // With one pane on screen, the command line is a key away and takes over the window.
+  alt("/");
+  await wait(400);
+  snap("focus-prompt");
+  await prompt("/focus", 600);
+  snap("focus-off");
+  // An earlier version of the topics can be brought back.
+  alt("1");
+  await wait(200);
+  key("G"); key("o"); key("Escape"); await keys("0C- A topic I will regret");
+  key("Escape");
+  await keys(":w");
+  key("Enter");
+  await wait(900);
+  await prompt("/history");
+  snap("history-two");
+  await prompt("/history 2", 1500);
+  snap("history-restored");
+  // Coming back later to add to a finished chapter: part of its name is enough.
+  await prompt("/mastery e2e chap", 2000);
+  await keys("A question added weeks later?");
+  key("Escape");
+  await keys(":w");
+  key("Enter");
+  await wait(1000);
+  snap("refined");
+  alt("m");
+  await wait(1000);
+  // Filing the chapter under a subject and a book: tags are the chapter tree.
+  await prompt("/tag OS::OSTEP::IO", 1500);
+  snap("tagged");
+  alt("0");
+  await wait(700);
+  snap("tree");
+  alt("q");
+  await wait(400);
+  await prompt("/tags");
+  await prompt("/drill e2e", 1200);
+  snap("drill-tag");
+  await prompt("/skip");
+
+  // Goals by command: pool a tag, drill it, remove it.
+  await prompt("/goal E2E goal = e2e");
+  snap("goal-declared");
+  await prompt("/drill goals g5", 1200);
+  snap("goal-drilled");
+  await prompt("/skip");
+  await prompt("/goal delete g5");
+  await prompt("/drill goals g5");
+  snap("goal-deleted");
+
+  // The excerpt is edited in its own pane, then read there.
+  await prompt("/excerpt edit", 1500);
+  snap("excerpt-edit");
+  await keys("GoThe e2e excerpt body.");
+  key("Escape");
+  await keys(":w");
+  key("Enter");
+  await wait(500);
+  await prompt("/excerpt", 900);
+  snap("excerpt-read");
+  alt("q");
+
+  // Switching chapter and back keeps what was written.
+  await prompt("/open comparch", 1500);
+  snap("switched");
+  await prompt("/open e2e-chapter", 1500);
+  snap("switched-back");
+
+  await prompt("/dump Section one", 900);
+  snap("dump");
+  await prompt("/skip");
+
+  await prompt("/drill goals");
+  snap("drill-goals");
+  await prompt("/drill goals g1", 1200);
+  snap("drill-goal-g1");
+  await prompt("/skip");
+  await prompt("/drill goals g3", 1200);
+  snap("drill-goal-g3");
+  await prompt("/skip");
+
+  await prompt("/review", 1200);
+  snap("review");
+  await prompt("/skip");
+
+  await prompt("/set");
+  await prompt("/set retention 0.9");
+  await prompt("/set theme light", 900);
+  snap("settings");
+  await prompt("/set theme dark", 600);
+
+  alt("p");
+  await wait(400);
+  snap("palette");
+  key("Escape");
+  await wait(200);
+  alt("2");
+  await wait(200);
+  alt("z");
+  await wait(300);
+  snap("zoom");
+  alt("z");
+  await wait(300);
+
+  // Leader strip, then a key from it.
+  alt(";");
+  await wait(500);
+  snap("whichkey");
+  key("t");
+  await wait(900);
+  snap("whichkey-ran");
+  alt(";");
+  await wait(100);
+  key("Escape");
+  await wait(300);
+  snap("whichkey-cancel");
+
+  // Resize by keyboard: the left column, then the tutor dock.
+  alt("1");
+  await wait(300);
+  key("L", { altKey: true, shiftKey: true });
+  key("L", { altKey: true, shiftKey: true });
+  key("K", { altKey: true, shiftKey: true });
+  await wait(600);
+  snap("resized");
+  await prompt("/set motion off");
+  snap("motion-off");
+  await prompt("/set motion on");
+  alt("q");
+  await wait(200);
+  alt("2");
+  await wait(200);
+  alt("h");
+  await wait(200);
+  snap("focus-left");
+  alt("3");
+
+  await prompt("/sync", 2500);
+  snap("sync");
+  await prompt("/remote " + window.FORGE_E2E_REMOTE, 3500);
+  snap("remote");
+  // Leader key that needs a word waits in the prompt.
+  alt(";");
+  await wait(100);
+  key("N");
+  await wait(400);
+  snap("leader-prefill");
+  await prompt("");
+
+  // The key is stored in the keyring (a test entry), then removed.
+  await prompt("/key");
+  await prompt("sk-test-not-a-real-key", 1500);
+  snap("key-saved");
+  await prompt("/key clear", 1200);
+  snap("key-cleared");
+
+  await prompt("/nonsense");
+  snap("unknown");
+});

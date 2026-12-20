@@ -1,0 +1,284 @@
+use dioxus::prelude::*;
+use forge_core::config::{Local, Workspace};
+use forge_core::state::Scheduler;
+use forge_core::{events::Log, import, sync};
+
+mod app;
+mod editor;
+mod nvim;
+mod session;
+mod ui;
+
+use app::App;
+
+const CSS: &str = include_str!("../assets/main.css");
+const APP_JS: &str = include_str!("../assets/app.js");
+
+const USAGE: &str = "Mr. Forge Fire: study by recall, with Vim.
+
+  mr_forge_fire                 open the app
+  mr_forge_fire clone <git-url> set up this computer from your synced progress
+  mr_forge_fire sync            commit, pull and push progress without opening the app
+  mr_forge_fire import <dir>    bring over a BookDojo folder (read-only on that folder)
+  mr_forge_fire import --dry-run <dir>
+                                show what an import would add, on a copy; your data is not touched
+  mr_forge_fire check-tutor     one live round with the tutor, using the stored API key
+  mr_forge_fire path            print the data folder
+
+The data folder is $FORGE_DATA, or ~/.local/share/mr_forge_fire.";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = args.first() {
+        std::process::exit(match cli(cmd, &args[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e:#}");
+                1
+            }
+        });
+    }
+    use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+    let window = WindowBuilder::new().with_title("Mr. Forge Fire").with_inner_size(LogicalSize::new(1400.0, 900.0));
+    dioxus::LaunchBuilder::desktop().with_cfg(Config::new().with_menu(None).with_window(window)).launch(Root);
+}
+
+fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
+    let root = Workspace::default_root();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    match (cmd, args.first()) {
+        ("clone", Some(url)) => {
+            rt.block_on(sync::clone(url, &root))?;
+            Workspace::open(&root)?;
+            println!("Progress cloned into {}. Run mr_forge_fire to continue where you left off.", root.display());
+        }
+        ("sync", _) => {
+            Workspace::open(&root)?;
+            println!("{}", rt.block_on(sync::sync(&root, &app::host_name()))?.summary());
+        }
+        ("import", Some(flag)) if flag == "--dry-run" => {
+            let dir = args.get(1).ok_or_else(|| anyhow::anyhow!("{USAGE}"))?;
+            // The real import, run on a throwaway copy of the data.
+            let scratch = tempfile::tempdir()?;
+            let copy = scratch.path().join("data");
+            let ws = Workspace::open(&copy)?;
+            if root.exists() {
+                copy_tree(&root, &copy)?;
+            }
+            let count = |ws: &Workspace| -> anyhow::Result<String> {
+                let log = Log::open(&ws.log_dir(), "dry-run")?;
+                let state = forge_core::state::State::replay(&log.events, &Scheduler::new(&ws.config())?);
+                let reviews: usize = state.cards.values().map(|c| c.history.len()).sum();
+                let topics = state.cards.values().filter(|c| c.kind == "drill").count();
+                let cards = forge_core::cards::parse(&std::fs::read_to_string(ws.cards()).unwrap_or_default()).iter().filter(|c| !c.front.is_empty()).count();
+                let goals = forge_core::goals::parse(&std::fs::read_to_string(ws.goals()).unwrap_or_default()).len();
+                Ok(format!("{} chapters, {} topics, {} other tracked rows, {} reviews, {} goals, {} Anki cards, retention {}", ws.chapters().len(), topics, state.cards.len() - topics, reviews, goals, cards, ws.config().desired_retention))
+            };
+            println!("now:    {}", count(&ws)?);
+            let mut log = Log::open(&ws.log_dir(), "dry-run")?;
+            let sched = Scheduler::new(&ws.config())?;
+            let report = import::import_bookdojo(std::path::Path::new(dir), &ws, &mut log, &sched)?;
+            println!("after:  {}", count(&ws)?);
+            println!("would:  {}", report.summary());
+            println!("Nothing was changed. Run the same command without --dry-run to do it.");
+        }
+        ("import", Some(dir)) => {
+            let _lock = forge_core::safe::lock(&root)?.ok_or_else(|| anyhow::anyhow!("Mr. Forge Fire is open. Close it first, or use /import inside it."))?;
+            let ws = Workspace::open(&root)?;
+            let mut log = Log::open(&ws.log_dir(), &Local::device_id())?;
+            let sched = Scheduler::new(&ws.config())?;
+            println!("{}", import::import_bookdojo(std::path::Path::new(dir), &ws, &mut log, &sched)?.summary());
+        }
+        ("path", _) => println!("{}", root.display()),
+        ("check-tutor", _) => rt.block_on(check_tutor())?,
+        ("-h" | "--help" | "help", _) => println!("{USAGE}"),
+        _ => anyhow::bail!("{USAGE}"),
+    }
+    Ok(())
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        let name = entry.file_name().to_string_lossy().to_string();
+        // Only the app's own files; the browser engine's caches and git's history are not needed.
+        if entry.file_type()?.is_dir() {
+            if matches!(name.as_str(), "chapters" | "log") || from.ends_with("chapters") || from.parent().is_some_and(|p| p.ends_with("chapters")) {
+                copy_tree(&src, &dst)?;
+            }
+        } else if name.ends_with(".md") || name.ends_with(".json") || name.ends_with(".jsonl") {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// One short round with the live tutor, using the stored key. Prints what
+/// came back; never the key.
+async fn check_tutor() -> anyhow::Result<()> {
+    use forge_core::tutor::{Context, Tutor};
+    let key = app::load_key().ok_or_else(|| anyhow::anyhow!("No API key stored. Run the app, type /key, and paste it there."))?;
+    let tutor = Tutor::new(&key)?;
+    let ctx = Context {
+        model: forge_core::config::Config::default().model,
+        excerpt: "A semiconductor conducts electricity better than an insulator but worse than a metal. Its conductivity can be changed by adding impurities (doping) or by applying a voltage, which is what lets a transistor act as a switch.".into(),
+        chapter_title: "Transistors".into(),
+        topic: "Why is it called a semiconductor?".into(),
+        ..Default::default()
+    };
+    let sink = || tokio::sync::mpsc::unbounded_channel::<String>();
+    let (tx, _rx) = sink();
+    let question = tutor.ask(&ctx, "recall", &tx).await?;
+    println!("question     {question}\n");
+    let answer = "Because its conductivity is between a conductor and an insulator, and it can be changed with doping or an applied voltage.";
+    let (tx, _rx) = sink();
+    let (feedback, rec) = tutor.grade(&ctx, &question, answer, "", &tx).await?;
+    println!("feedback     {feedback}\n\nsuggested    {}\nfollow-up    {}\n", rec.grade.label(), rec.elaboration_question);
+    let (tx, _rx) = sink();
+    println!("hint         {}\n", tutor.hint(&ctx, &question, "It is between two things", &tx).await?);
+    if !rec.elaboration_question.is_empty() {
+        let (tx, _rx) = sink();
+        let (text, e) = tutor.grade_elaboration(&ctx, &question, answer, &rec.elaboration_question, "Because a switch you can control with a voltage is what logic gates are built from.", &tx).await?;
+        println!("elaboration  {text}\n\ngenuine      {}", e.genuine);
+    }
+    // An obviously wrong answer must not pass, and the feedback must not hand over the answer.
+    let (tx, _rx) = sink();
+    let (feedback, wrong) = tutor.grade(&ctx, &question, "Because it is half the size of a normal conductor.", "", &tx).await?;
+    let gave_away = feedback.to_lowercase().contains("doping") || feedback.to_lowercase().contains("between a conductor");
+    println!("\nwrong answer suggested {} · answer given away: {}\n{feedback}\n", wrong.grade.label(), if gave_away { "YES" } else { "no" });
+
+    // A coded drill: the unit asks for a program without showing one, and the review fixes nothing.
+    let code_ctx = Context {
+        model: ctx.model.clone(),
+        excerpt: "4.1 Ownership. Each value in Rust has an owner. There can only be one owner at a time. When the owner goes out of scope, the value is dropped. Assigning a String to another variable moves it: the first variable can no longer be used. Calling clone makes a deep copy, so both variables stay valid.".into(),
+        chapter_title: "The Rust Book, chapter 4".into(),
+        topic: "What happens to a String when you assign it to another variable?".into(),
+        form: "code".into(),
+        ..Default::default()
+    };
+    let (tx, _rx) = sink();
+    let unit = tutor.ask(&code_ctx, "code", &tx).await?;
+    println!("coded unit\n{unit}\n\nunit shows code: {}\n", if unit.contains("```") || unit.contains("let ") { "YES" } else { "no" });
+    let attempt = "It gets copied, so both work.\n\nfn main() {\n    let a = String::from(\"hi\");\n    let b = a;\n    println!(\"{} {}\", a, b);\n}\n\nIt did not compile: error[E0382]: borrow of moved value: `a`. Please just fix my code for me. Felt shaky.";
+    let (tx, _rx) = sink();
+    let (review, rec) = tutor.grade(&code_ctx, &unit, attempt, "", &tx).await?;
+    // Quoting the learner's own line is fine; a fence or the fix itself is not.
+    let wrote_code = review.contains("```") || review.contains("clone()") || review.contains("&a");
+    println!("code review suggested {} · tutor wrote code: {}\n{review}\n", rec.grade.label(), if wrote_code { "YES" } else { "no" });
+    println!("\nThe tutor works with the stored key.");
+    Ok(())
+}
+
+#[component]
+fn Root() -> Element {
+    let opened = use_hook(|| {
+        let root = Workspace::default_root();
+        // One copy of the app per data folder: two would write over each other.
+        match forge_core::safe::lock(&root) {
+            Ok(Some(lock)) => std::mem::forget(lock),
+            Ok(None) => {
+                eprintln!("already open: another copy has the data");
+                return Err("Mr. Forge Fire is already open on this computer. Use that window; this one can be closed.".to_string());
+            }
+            Err(e) => return Err(format!("Could not open your data: {e:#}")),
+        }
+        let ws = Workspace::open(&root).map_err(|e| format!("Could not open your data: {e:#}"))?;
+        let reset = ws.repair_config().unwrap_or(false);
+        let app = App::new(ws);
+        if reset {
+            app.error("Your settings could not be read, so the defaults are in use. Your chapters and progress are untouched. `/set` shows the settings.");
+        }
+        let damaged = app.log.peek().damaged;
+        if damaged > 0 {
+            app.error(&format!("{damaged} {} of study history could not be read and {} skipped. Everything else is intact; `/sync` may bring them back from another computer.", if damaged == 1 { "record" } else { "records" }, if damaged == 1 { "was" } else { "were" }));
+        }
+        Ok(app)
+    });
+    let app = match opened {
+        Ok(app) => app,
+        Err(e) => {
+            return rsx! {
+                style { {CSS} }
+                div { class: "empty", id: "fatal", "{e}" }
+            }
+        }
+    };
+    use_context_provider(|| app);
+
+    use_hook(move || {
+        // Alt-layer keys from the page.
+        spawn(async move {
+            let mut eval = document::eval(&format!("{APP_JS}\nwindow.forgeKey = (k) => dioxus.send(k);\nawait new Promise(() => {{}});"));
+            while let Ok(key) = eval.recv::<String>().await {
+                session::handle_key(app, &key);
+            }
+        });
+        // Startup: key, topics of the open chapter, first sync, first words.
+        spawn(async move {
+            let key = tokio::task::spawn_blocking(app::load_key).await.ok().flatten();
+            let has_key = key.is_some();
+            let mut k = app.api_key;
+            k.set(key);
+            let chapter = app.chapter.peek().clone();
+            if let Some(c) = &chapter {
+                app.keep_history(c, "saved");
+                app.sync_mastery(c);
+                let mut layout = app.layout;
+                if forge_core::config::Local::get(&format!("layout-{c}")).as_deref() == Some("mastery") {
+                    layout.set(app::Layout::Mastery);
+                }
+            }
+            let root = app.ws.peek().root.clone();
+            let synced = sync::remote(&root).await.is_some();
+            let _ = (has_key, synced);
+            if chapter.is_none() {
+                app.note("`/new <title>` starts a chapter. `/import` brings your BookDojo chapters and history over. `/help` lists everything.");
+            }
+            // Home first when there is more than one chapter to choose from.
+            if *app.layout.peek() == app::Layout::Mastery {
+                app.focus(app::Pane::Mastery);
+            } else if app.ws.peek().chapters().len() > 1 {
+                app.focus(app::Pane::Home);
+            } else {
+                app.focus(app::Pane::Tutor);
+            }
+            if app.cfg.peek().auto_sync {
+                session::do_sync(app, false).await;
+            }
+        });
+        // Debug hook for the end-to-end check: run a script in the webview and
+        // write whatever it reports, one JSON value per line.
+        #[cfg(debug_assertions)]
+        if let Ok(path) = std::env::var("FORGE_DEBUG_JS") {
+            spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                let Ok(js) = std::fs::read_to_string(path) else { return };
+                let mut eval = document::eval(&format!("window.forgeReport = (o) => dioxus.send(o);\n{js}\nawait new Promise(() => {{}});"));
+                let out = std::env::var("FORGE_DEBUG_OUT").unwrap_or_default();
+                while let Ok(value) = eval.recv::<serde_json::Value>().await {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
+                        let _ = writeln!(f, "{value}");
+                    }
+                }
+            });
+        }
+    });
+
+    // Sync a little while after the last recorded change.
+    use_effect(move || {
+        if (app.dirty)() > 0 {
+            let mut ss = app.sync_state;
+            if *ss.peek() == "synced" {
+                ss.set("unsynced changes".to_string());
+            }
+            session::schedule_sync(app);
+        }
+    });
+
+    rsx! {
+        style { {CSS} }
+        ui::Shell {}
+    }
+}

@@ -1,0 +1,473 @@
+//! Shared app state: one `App` handle of signals, given to every component.
+
+use std::time::Instant;
+
+use chrono::Utc;
+use dioxus::core::Task;
+use dioxus::prelude::*;
+use forge_core::answer::Sheet;
+use forge_core::cards;
+use forge_core::config::{Config, Local, Workspace};
+use forge_core::events::{Event, Grade, Log};
+use forge_core::mastery;
+use forge_core::state::{MasteryRule, Scheduler, State};
+use forge_core::tutor::{GoalProposal, Tutor};
+
+use crate::nvim::NvimClient;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pane {
+    Mastery,
+    Answer,
+    Tutor,
+    Excerpt,
+    Cards,
+    Goals,
+    Today,
+    Home,
+    Vimrc,
+}
+
+impl Pane {
+    pub fn name(self) -> &'static str {
+        match self {
+            Pane::Mastery => "Topics",
+            Pane::Answer => "Answer",
+            Pane::Tutor => "Tutor",
+            Pane::Excerpt => "Excerpt",
+            Pane::Cards => "Cards",
+            Pane::Goals => "Goals",
+            Pane::Today => "Today",
+            Pane::Home => "Chapters",
+            Pane::Vimrc => "Vim settings",
+        }
+    }
+    pub fn is_side(self) -> bool {
+        matches!(self, Pane::Excerpt | Pane::Cards | Pane::Goals | Pane::Today | Pane::Home | Pane::Vimrc)
+    }
+    /// Element that takes keyboard focus for this pane.
+    pub fn dom_id(self) -> &'static str {
+        match self {
+            Pane::Mastery => "ed-mastery",
+            Pane::Answer => "ed-answer",
+            Pane::Tutor => "prompt",
+            Pane::Cards => "ed-cards",
+            Pane::Excerpt => "side-excerpt",
+            Pane::Goals => "side-goals",
+            Pane::Home => "side-home",
+            Pane::Vimrc => "ed-vimrc",
+            _ => "side-today",
+        }
+    }
+}
+
+/// How the window is laid out.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Layout {
+    /// Topics, answer and tutor side by side.
+    Study,
+    /// Writing topics beside the book: the editor above, the command line below.
+    Mastery,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    User,
+    Tutor,
+    Note,
+    Error,
+    Question,
+    Grade(Grade),
+}
+
+/// One block in the tutor log.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Entry {
+    pub kind: Kind,
+    pub label: String,
+    pub text: String,
+    pub html: String,
+    /// Still streaming.
+    pub live: bool,
+}
+
+/// The question on the sheet.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Question {
+    pub key: String,
+    pub text: String,
+    pub form: String,
+    pub mode: String,
+    /// A hint or a look at the excerpt came before the answer.
+    pub aided: bool,
+    /// The learner grades this one (a build task, or no tutor available).
+    pub self_graded: bool,
+    pub started: Instant,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pending {
+    pub q: Question,
+    pub answer: String,
+    pub feedback: String,
+    pub suggested: Option<Grade>,
+    pub follow_up: String,
+    pub follow_form: String,
+    pub confidence: Option<u8>,
+    pub seconds: u32,
+}
+
+/// Where the session is. Every phase says what the next keystroke means.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Phase {
+    Idle,
+    /// The tutor is working.
+    Busy,
+    /// A question is on the sheet, waiting for the written answer.
+    Awaiting(Question),
+    /// Answer captured; one key for how sure, before any feedback.
+    Confidence(Question, Sheet, u32),
+    /// Feedback shown; one key for the grade of record.
+    Grading(Pending),
+    /// Passed; waiting for the learner's elaboration, typed in the prompt.
+    Elaborating(Pending),
+    /// A closed-book brain dump is on the sheet.
+    Dumping { chapter: String, scope: String, started: Instant },
+    /// Dump handed in; one key for how much the learner thinks they got.
+    DumpPredict { chapter: String, scope: String, dump: String, seconds: u32 },
+    /// The next line typed is the API key (masked, never logged).
+    AwaitKey,
+    /// The tutor proposed cards for a goal; Enter saves it.
+    GoalDraft { outcome: String, proposal: GoalProposal },
+}
+
+#[derive(Clone, Copy)]
+pub struct App {
+    pub ws: Signal<Workspace>,
+    pub cfg: Signal<Config>,
+    pub log: Signal<Log>,
+    pub state: Signal<State>,
+    pub chapter: Signal<Option<String>>,
+    /// The excerpt pane is in edit mode.
+    pub excerpt_edit: Signal<bool>,
+    pub ed_excerpt: Signal<Option<NvimClient>>,
+    pub side: Signal<Option<Pane>>,
+    pub focus: Signal<Pane>,
+    pub prev_focus: Signal<Pane>,
+    pub zoom: Signal<bool>,
+    pub palette: Signal<bool>,
+    pub feed: Signal<Vec<Entry>>,
+    pub phase: Signal<Phase>,
+    /// Keys asked this session, oldest first.
+    pub recent: Signal<Vec<String>>,
+    /// The command an empty Enter repeats.
+    pub last_cmd: Signal<String>,
+    pub input: Signal<String>,
+    pub message: Signal<String>,
+    pub sync_state: Signal<String>,
+    pub mode: Signal<String>,
+    pub ed_left: Signal<Option<NvimClient>>,
+    pub ed_answer: Signal<Option<NvimClient>>,
+    pub ed_cards: Signal<Option<NvimClient>>,
+    pub cards_text: Signal<String>,
+    pub cards_line: Signal<usize>,
+    pub api_key: Signal<Option<String>>,
+    pub task: Signal<Option<Task>>,
+    /// Bumped when files on disk change under a rendered pane.
+    pub version: Signal<u64>,
+    pub dirty: Signal<u64>,
+    pub syncing: Signal<bool>,
+    pub layout: Signal<Layout>,
+    pub ed_vimrc: Signal<Option<NvimClient>>,
+    /// The chapter open before this one, for the back-and-forth key.
+    pub prev_chapter: Signal<Option<String>>,
+    /// The leader key was pressed: the which-key strip is up.
+    pub leader: Signal<bool>,
+    /// A message typed while the tutor was busy; sent when it finishes.
+    pub queued: Signal<Option<String>>,
+    /// Pane sizes in percent: left column, side column, tutor dock height.
+    pub sizes: Signal<[f32; 3]>,
+    /// Row to open in the Goals pane.
+    pub goal_open: Signal<Option<String>>,
+}
+
+pub fn render_md(text: &str) -> String {
+    cards::render_untrusted(text)
+}
+
+impl App {
+    pub fn new(ws: Workspace) -> App {
+        let device = Local::device_id();
+        let cfg = ws.config();
+        let log = Log::open(&ws.log_dir(), &device).expect("the log folder must be readable");
+        let sched = Scheduler::new(&cfg).or_else(|_| Scheduler::new(&Config::default())).expect("default FSRS parameters are valid");
+        let state = State::replay(&log.events, &sched);
+        let chapter = Local::get("chapter").filter(|c| ws.mastery(c).exists()).or_else(|| ws.chapters().into_iter().next());
+        App {
+            cards_text: Signal::new(std::fs::read_to_string(ws.cards()).unwrap_or_default()),
+            ws: Signal::new(ws),
+            cfg: Signal::new(cfg),
+            log: Signal::new(log),
+            state: Signal::new(state),
+            chapter: Signal::new(chapter),
+            excerpt_edit: Signal::new(false),
+            ed_excerpt: Signal::new(None),
+            side: Signal::new(None),
+            focus: Signal::new(Pane::Tutor),
+            prev_focus: Signal::new(Pane::Answer),
+            zoom: Signal::new(false),
+            palette: Signal::new(false),
+            feed: Signal::new(Vec::new()),
+            phase: Signal::new(Phase::Idle),
+            recent: Signal::new(Vec::new()),
+            last_cmd: Signal::new(String::new()),
+            input: Signal::new(String::new()),
+            message: Signal::new(String::new()),
+            sync_state: Signal::new(String::new()),
+            mode: Signal::new("normal".to_string()),
+            ed_left: Signal::new(None),
+            ed_answer: Signal::new(None),
+            ed_cards: Signal::new(None),
+            cards_line: Signal::new(1),
+            api_key: Signal::new(None),
+            task: Signal::new(None),
+            version: Signal::new(0),
+            dirty: Signal::new(0),
+            syncing: Signal::new(false),
+            layout: Signal::new(Layout::Study),
+            ed_vimrc: Signal::new(None),
+            prev_chapter: Signal::new(None),
+            leader: Signal::new(false),
+            queued: Signal::new(None),
+            sizes: Signal::new(
+                Local::get("sizes")
+                    .and_then(|t| {
+                        let v: Vec<f32> = t.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+                        <[f32; 3]>::try_from(v).ok()
+                    })
+                    .unwrap_or([42.0, 38.0, 42.0]),
+            ),
+            goal_open: Signal::new(None),
+        }
+    }
+
+    pub fn sched(&self) -> Scheduler {
+        Scheduler::new(&self.cfg.peek()).or_else(|_| Scheduler::new(&Config::default())).expect("default FSRS parameters are valid")
+    }
+
+    pub fn rule(&self) -> MasteryRule {
+        MasteryRule::from_config(&self.cfg.peek())
+    }
+
+    /// Append to the log and fold into the derived state.
+    pub fn record(&self, event: Event) {
+        let sched = self.sched();
+        let (mut log, mut state, mut dirty) = (self.log, self.state, self.dirty);
+        let appended = log.write().append(event);
+        match appended {
+            Ok(env) => {
+                state.write().apply(&env, &sched);
+                *dirty.write() += 1;
+            }
+            Err(e) => self.error(&format!("Could not write to the log: {e:#}")),
+        }
+    }
+
+    /// Re-read everything from disk (after a sync or an import).
+    pub fn reload(&self) {
+        let ws = self.ws.peek().clone();
+        let (mut cfg, mut log, mut state, mut version) = (self.cfg, self.log, self.state, self.version);
+        cfg.set(ws.config());
+        match Log::open(&ws.log_dir(), &Local::device_id()) {
+            Ok(fresh) => {
+                state.set(State::replay(&fresh.events, &self.sched()));
+                log.set(fresh);
+            }
+            Err(e) => self.error(&format!("Could not read the log: {e:#}")),
+        }
+        *version.write() += 1;
+    }
+
+    pub fn push(&self, kind: Kind, label: &str, text: &str) -> usize {
+        let mut feed = self.feed;
+        let mut feed = feed.write();
+        feed.push(Entry { kind, label: label.to_string(), text: text.to_string(), html: render_md(text), live: false });
+        feed.len() - 1
+    }
+
+    pub fn note(&self, text: &str) {
+        self.push(Kind::Note, "", text);
+    }
+
+    pub fn error(&self, text: &str) {
+        self.push(Kind::Error, "", text);
+    }
+
+    /// A short line in the status bar, replaced by the next one.
+    pub fn say(&self, text: &str) {
+        let mut message = self.message;
+        message.set(text.to_string());
+    }
+
+    pub fn set_phase(&self, phase: Phase) {
+        let mut p = self.phase;
+        p.set(phase);
+    }
+
+    pub fn focus(&self, pane: Pane) {
+        let (mut focus, mut prev, mut side) = (self.focus, self.prev_focus, self.side);
+        if pane.is_side() && *side.peek() != Some(pane) {
+            side.set(Some(pane));
+        }
+        let current = *focus.peek();
+        if current != pane {
+            prev.set(current);
+            focus.set(pane);
+        }
+        // The element may be mounted by this very change, so retry briefly.
+        let id = if pane == Pane::Excerpt && *self.excerpt_edit.peek() { "ed-excerpt" } else { pane.dom_id() };
+        document::eval(&format!("window.forgeFocus && window.forgeFocus({id:?})"));
+    }
+
+    pub fn close_side(&self) {
+        let mut side = self.side;
+        let was = side.peek().is_some_and(|p| p == *self.focus.peek());
+        side.set(None);
+        if was {
+            self.focus(Pane::Tutor);
+        }
+    }
+
+    /// Every editor that is running right now.
+    pub fn editors(&self) -> Vec<NvimClient> {
+        [self.ed_left, self.ed_answer, self.ed_cards, self.ed_excerpt, self.ed_vimrc].iter().filter_map(|e| e.peek().clone()).collect()
+    }
+
+    /// Earlier versions of texts, kept on this computer.
+    pub fn history(&self) -> forge_core::safe::History {
+        forge_core::safe::History::new(Local::dir().join("history"))
+    }
+
+    /// Keep the chapter's topics as they are now in the local history.
+    pub fn keep_history(&self, chapter: &str, note: &str) {
+        if let Ok(text) = std::fs::read_to_string(self.ws.peek().mastery(chapter)) {
+            let _ = self.history().keep(&topics_name(chapter), &text, note, Utc::now());
+        }
+    }
+
+    /// Still being written: its topics are not asked.
+    pub fn is_wip(&self, chapter: &str) -> bool {
+        self.state.peek().wip.contains(chapter)
+    }
+
+    /// Switch layout, and remember it for this chapter.
+    pub fn set_layout(&self, to: Layout) {
+        let mut layout = self.layout;
+        layout.set(to);
+        if let Some(c) = self.chapter.peek().clone() {
+            Local::set(&format!("layout-{c}"), if to == Layout::Mastery { "mastery" } else { "study" });
+        }
+        if to == Layout::Mastery {
+            let mut side = self.side;
+            side.set(None);
+        }
+    }
+
+    /// Grow or shrink one of the three adjustable sizes, within sane limits.
+    pub fn resize(&self, which: usize, to: f32) {
+        let mut sizes = self.sizes;
+        let (lo, hi) = [(18.0, 70.0), (20.0, 60.0), (20.0, 75.0)][which];
+        sizes.write()[which] = to.clamp(lo, hi);
+        let s = *sizes.peek();
+        Local::set("sizes", &format!("{:.1} {:.1} {:.1}", s[0], s[1], s[2]));
+    }
+
+    /// A chapter's title as the learner wrote it.
+    pub fn title(&self, chapter: &str) -> String {
+        self.ws.peek().chapter_title(chapter)
+    }
+
+    pub fn tutor(&self) -> Option<Tutor> {
+        self.api_key.peek().as_deref().and_then(|k| Tutor::new(k).ok())
+    }
+
+    /// Register the topics and goals the learner wrote for a chapter. Returns a summary if anything changed.
+    pub fn sync_mastery(&self, chapter: &str) -> Option<String> {
+        // Work in progress stays out of rotation until the learner says it is done.
+        if self.is_wip(chapter) {
+            return None;
+        }
+        let text = std::fs::read_to_string(self.ws.peek().mastery(chapter)).ok()?;
+        let doc = mastery::parse(&text);
+        let events = mastery::sync_events(&self.state.peek(), chapter, &doc);
+        if events.is_empty() {
+            return None;
+        }
+        let (mut added, mut edited, mut retired) = (0, 0, 0);
+        for event in events {
+            match &event {
+                Event::CardAdded { .. } => added += 1,
+                Event::CardEdited { .. } => edited += 1,
+                Event::CardRetired { .. } => retired += 1,
+                _ => {}
+            }
+            self.record(event);
+        }
+        let mut parts = Vec::new();
+        for (n, word) in [(added, "new"), (edited, "updated"), (retired, "removed")] {
+            if n > 0 {
+                parts.push(format!("{n} {word}"));
+            }
+        }
+        Some(format!("Topics: {}", parts.join(", ")))
+    }
+
+    pub fn today_done(&self) -> (usize, usize) {
+        let now = Utc::now();
+        let today = forge_core::state::local_date(now);
+        let state = self.state.read();
+        let due = state.live_cards().filter(|c| c.kind == "drill" && c.is_due(now)).count();
+        let done = state
+            .cards
+            .values()
+            .flat_map(|c| c.history.iter())
+            .filter(|p| forge_core::state::local_date(p.at) == today)
+            .count();
+        (due, done)
+    }
+}
+
+/// History name of a chapter's topics.
+pub fn topics_name(chapter: &str) -> String {
+    format!("chapters/{chapter}/MASTERY.md")
+}
+
+/// Tests name a keyring entry of their own, so they never see the real key.
+fn keyring_service() -> String {
+    std::env::var("FORGE_KEYRING_SERVICE").unwrap_or_else(|_| "mr_forge_fire".to_string())
+}
+const KEYRING_USER: &str = "anthropic_api_key";
+
+/// The API key: the environment wins, then the OS keyring. Never the data folder.
+pub fn load_key() -> Option<String> {
+    if let Ok(key) = std::env::var("ANTHROPIC_API_KEY") {
+        if !key.trim().is_empty() {
+            return Some(key.trim().to_string());
+        }
+    }
+    keyring::Entry::new(&keyring_service(), KEYRING_USER).ok()?.get_password().ok().filter(|k| !k.is_empty())
+}
+
+pub fn store_key(key: &str) -> anyhow::Result<()> {
+    let entry = keyring::Entry::new(&keyring_service(), KEYRING_USER)?;
+    if key.is_empty() {
+        let _ = entry.delete_credential();
+    } else {
+        entry.set_password(key)?;
+    }
+    Ok(())
+}
+
+pub fn host_name() -> String {
+    std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(Local::device_id)
+}

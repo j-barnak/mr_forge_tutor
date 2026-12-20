@@ -1,0 +1,123 @@
+#!/bin/bash
+# End-to-end check of the real app: a private headless display, throwaway data
+# folders made by importing Sample/BookDojo, real Neovim panes, scripted keys.
+# Nothing outside the work folder is touched: the tutor and Anki are local
+# stand-ins (tests/e2e/mock.py), and no real API key or keyring is used.
+#   tests/e2e/run.sh          run and check
+#   KEEP=1 tests/e2e/run.sh   also keep screenshots in the work folder
+set -u
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+W=${E2E_DIR:-$(mktemp -d)}
+rm -rf "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+[ -d "$ROOT/Sample/BookDojo" ] || { echo "skipped: the end-to-end suite imports Sample/BookDojo, which is not part of the repository"; exit 0; }
+cd "$ROOT" && cargo build -q 2>/dev/null || { echo "build failed"; exit 1; }
+BIN=$ROOT/target/debug/mr_forge_fire
+PORT=$((20000 + RANDOM % 20000))
+python3 "$ROOT/tests/e2e/mock.py" $PORT "$W/mock.jsonl" & MOCK=$!
+printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' > "$W/sway.conf"
+before=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$')
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WAYLAND_DISPLAY= DISPLAY= sway -c "$W/sway.conf" >"$W/sway.log" 2>&1 &
+SWAY=$!
+sleep 1.5
+after=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$')
+WD=$(comm -13 <(echo "$before") <(echo "$after") | head -1)
+[ -z "$WD" ] && { kill $SWAY $MOCK; echo "no headless display (is sway installed?)"; exit 1; }
+
+# session <name> <flow file> <anki url> <api key> [remote to join instead of importing] [whose data to use]
+# The name is where the report and log go. With a sixth argument the session
+# runs on data an earlier session left behind (a later start of the same computer).
+session() {
+  local D=$W/$1 DATA=$W/${6:-$1}
+  mkdir -p "$D" "$DATA/config"
+  export FORGE_DATA=$DATA/data XDG_CONFIG_HOME=$DATA/config FORGE_KEYRING_SERVICE=mr_forge_fire_e2e
+  local REMOTE=${5:-$DATA/remote.git}
+  if [ -z "${5:-}" ] && [ -z "${6:-}" ]; then
+    "$BIN" import "$ROOT/Sample/BookDojo" >/dev/null || return 1
+    python3 - "$DATA/data/config.json" "$3" <<'PY'
+import json, sys
+p = sys.argv[1]; c = json.load(open(p)); c["anki_url"] = sys.argv[2]; json.dump(c, open(p, "w"), indent=2)
+PY
+    git init -q --bare -b main "$DATA/remote.git"
+  fi
+  { echo "window.FORGE_E2E_REMOTE = \"$REMOTE\";"; cat "$ROOT/tests/e2e/lib.js" "$ROOT/tests/e2e/$2"; } > "$D/flow.js"
+  WAYLAND_DISPLAY=$WD DISPLAY= GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+    ANTHROPIC_API_KEY=$4 FORGE_API_BASE=http://127.0.0.1:$PORT \
+    FORGE_DEBUG_JS=$D/flow.js FORGE_DEBUG_OUT=$D/report.jsonl "$BIN" >"$D/app.log" 2>&1 &
+  local APP=$! hooked=
+  for i in $(seq 1 300); do
+    grep -q '"step":"done"' "$D/report.jsonl" 2>/dev/null && break
+    kill -0 $APP 2>/dev/null || break
+    # A flow can ask to be killed outright, the way a crash or a power cut would end it.
+    if grep -q '"step":"kill-now"' "$D/report.jsonl" 2>/dev/null; then
+      local kids; kids=$(pgrep -P $APP)
+      kill -9 $APP 2>/dev/null; sleep 0.3
+      [ -n "$kids" ] && kill $kids 2>/dev/null
+      echo killed > "$D/killed"
+      break
+    fi
+    # Something to do from outside while this app has the data open.
+    if [ -z "$hooked" ] && [ -s "$D/report.jsonl" ] && declare -F "during_$1" >/dev/null; then hooked=1; "during_$1" "$D"; fi
+    [ -n "${KEEP:-}" ] && [ $((i % 8)) = 0 ] && WAYLAND_DISPLAY=$WD grim "$W/$1-$((i / 8)).png" 2>/dev/null
+    sleep 0.5
+  done
+  pgrep -P $APP -x nvim | wc -l > "$D/editors.count"
+  kill $APP 2>/dev/null; sleep 0.4
+}
+# PROBE=<flow file> runs just that flow in session a and skips the checks.
+if [ -n "${PROBE:-}" ]; then
+  cp "$PROBE" "$ROOT/tests/e2e/.probe.js"
+  session a .probe.js http://127.0.0.1:9 ""
+  rm -f "$ROOT/tests/e2e/.probe.js"
+  kill $SWAY $MOCK 2>/dev/null
+  echo "work folder: $W"
+  exit 0
+fi
+session a flow.js http://127.0.0.1:9 ""
+session b flow_tutor.js http://127.0.0.1:$PORT test-key
+session c flow_join.js http://127.0.0.1:9 "" "$W/a/remote.git"
+
+# What the first computer held when its first session ended, for the checks of that session.
+cp -r "$W/a/data" "$W/a/data-first"
+
+# The first computer again. Meanwhile the second one changed a line and synced;
+# here the same line was changed too, without syncing.
+python3 - "$W/a/data/chapters/e2e-chapter/MASTERY.md" <<'PY'
+import sys
+p = sys.argv[1]; lines = open(p).read().rstrip("\n").split("\n")
+lines[-1] = "- Edited on the first computer?"
+open(p, "w").write("\n".join(lines) + "\n")
+PY
+session a2 flow_sync.js http://127.0.0.1:9 "" "" a
+
+# It was killed mid-typing. Before the next start: the settings file is cut
+# off, the history file ends in a torn record, and a safety copy of unsaved
+# topics is waiting.
+python3 - "$W/a" <<'PY'
+import glob, os, sys
+root = sys.argv[1]
+cfg = os.path.join(root, "data", "config.json")
+open(cfg, "w").write(open(cfg).read()[:40])
+device = open(os.path.join(root, "config", "mr_forge_fire", "device")).read().strip()
+log = os.path.join(root, "data", "log", device + ".jsonl")
+raw = open(log, "rb").read()
+open(log, "wb").write(raw[:-25])
+topics = os.path.join(root, "data", "chapters", "e2e-chapter", "MASTERY.md")
+name = "".join(c if c.isalnum() or c == "." else "_" for c in topics)
+drafts = os.path.join(root, "config", "mr_forge_fire", "drafts")
+os.makedirs(drafts, exist_ok=True)
+open(os.path.join(drafts, name), "w").write(open(topics).read().rstrip("\n") + "\n- Recovered from the safety copy?\n")
+PY
+# While it runs, a second copy and a command-line import are tried on the same data.
+during_a3() {
+  "$BIN" import "$ROOT/Sample/BookDojo" > "$1/second-import.log" 2>&1; echo $? > "$1/second-import.status"
+  WAYLAND_DISPLAY=$WD DISPLAY= GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 "$BIN" > "$1/second-copy.log" 2>&1 &
+  local second=$!; sleep 3; kill $second 2>/dev/null
+}
+session a3 flow_recover.js http://127.0.0.1:9 "" "" a
+kill $SWAY $MOCK 2>/dev/null
+unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE
+python3 "$ROOT/tests/e2e/check.py" "$W" "$BIN"
+STATUS=$?
+echo "work folder: $W"
+exit $STATUS
