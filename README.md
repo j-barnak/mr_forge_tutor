@@ -41,6 +41,37 @@ sync, `git`.
 - `/remote <git url>` syncs progress to a private repository. On another computer, install the app and give it the same command.
 - `/help` lists every command. `Alt+;` shows the one-key actions. `Ctrl+Shift+P` opens the palette.
 
+## Workflows
+
+**Add a chapter**
+1. `/mastery <title>`
+2. Copy the chapter, `/paste`
+3. Write topics as bullets on the left
+4. `/done`
+
+**Study**
+- `/next`: this chapter, in order
+- `/drill [chapter or tag]`: mixed, spaced
+- `/drill-code [chapter or tag]`: answer, then write code
+- `/review`: what is due
+- Answer, `Alt+Enter`, grade
+
+**Refine a chapter**
+- `Alt+m`: edit topics and text, `:w` saves
+- `/history`: bring back an earlier version
+- `/tag OS::OSTEP::IO`: file it in the tree
+
+**Anki**
+1. `Alt+c`: card from the current question
+2. `Alt+a`: tutor suggests Front and Back
+3. `Alt+v`: vet
+4. `/send`
+
+**Another computer**
+1. `cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire`
+2. `/remote <your private repo URL>`
+3. Sync is automatic from then on: at start, after each change, and every two minutes
+
 ## Keys
 
 The app takes only `Alt+<key>` and `Ctrl+Shift+P`; everything else goes to Vim.
