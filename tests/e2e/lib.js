@@ -4,7 +4,7 @@ window.forgeFlow = async (body) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const $ = (s) => document.querySelector(s);
   const grid = (id) => [...document.querySelectorAll(`#${id} .nv-row`)].map((r) => r.textContent.trimEnd()).join("\n");
-  const snap = (step) => window.forgeReport({
+  const snap = (step, extra) => window.forgeReport({
     step,
     focus: document.activeElement && document.activeElement.id,
     status: $(".status") ? $(".status").innerText : "",
@@ -40,7 +40,20 @@ window.forgeFlow = async (body) => {
     zoom: !!$(".app.zoom"),
     theme: $(".app").dataset.theme,
     panes: [...document.querySelectorAll(".pane")].filter((p) => p.offsetParent !== null).length,
+    feed: [...document.querySelectorAll("#log .entry")].map((e) => e.className.replace("entry ", "") + ": " + e.textContent),
+    focusVisible: !!(document.activeElement && document.activeElement.offsetParent !== null),
+    shown: [...document.querySelectorAll(".pane")].filter((p) => p.offsetParent !== null).map((p) => ((p.querySelector(".pane-head .name") || {}).textContent || "").split(" · ")[0].trim()),
+    focusedPanes: [...document.querySelectorAll(".pane.focused")].filter((p) => p.offsetParent !== null).map((p) => ((p.querySelector(".pane-head .name") || {}).textContent || "").split(" · ")[0].trim()),
+    items: [...document.querySelectorAll(".home-list .row")].map((r) => r.dataset.item || "").filter((x) => x),
+    homeFilter: $("#home-filter") ? $("#home-filter").value : "",
+    focusTag: document.activeElement ? document.activeElement.tagName : "",
+    ...(extra || {}),
   });
+  // A snapshot that is on record, with what the app and its editors held, before the flow moves on.
+  const shot = async (step, extra) => {
+    snap(step, extra);
+    for (let i = 0; i < 400 && !window.forgeAcks.has(step); i++) await wait(15);
+  };
   const key = (k, mods = {}) => {
     const el = document.activeElement || document.body;
     el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
@@ -68,7 +81,12 @@ window.forgeFlow = async (body) => {
   };
   const keys = async (text) => { for (const ch of text) { key(ch); await wait(4); } };
   const prompt = async (text, pause = 500) => {
-    const el = $("#prompt");
+    let el = $("#prompt");
+    // Not on screen (a pane is zoomed): Alt+3 goes to it, as a person would.
+    if (!el || el.offsetParent === null) {
+      alt("3");
+      for (let i = 0; i < 60 && (!(el = $("#prompt")) || el.offsetParent === null); i++) await wait(25);
+    }
     el.focus();
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
@@ -121,6 +139,6 @@ window.forgeFlow = async (body) => {
   const tree = () => homeRows().map((r) => "  ".repeat(Math.max(0, r.depth)) + (r.cls.includes("continue") ? "> " : "") + r.name);
 
   await wait(800);
-  await body({ wait, $, snap, key, alt, keys, prompt, type, click, wheel, mouse, pick, name, drag, tree, homeRows });
+  await body({ wait, $, snap, shot, key, alt, keys, prompt, type, click, wheel, mouse, pick, name, drag, tree, homeRows });
   window.forgeReport({ step: "done" });
 };

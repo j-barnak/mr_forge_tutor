@@ -423,6 +423,8 @@ impl State {
                 let path = crate::tree::clean(path);
                 if *gone {
                     self.shelves.remove(&crate::tree::key(&path));
+                    // Only an empty one goes, so its order is of things no longer in it: a later book of the same name starts clean.
+                    self.order.remove(&crate::tree::key(&path));
                 } else if !path.is_empty() {
                     self.renamed.remove(&crate::tree::key(&path));
                     self.shelves.entry(crate::tree::key(&path)).or_insert(path);
@@ -448,6 +450,10 @@ impl State {
                 self.renamed.insert(asked, to.clone());
                 self.renamed.insert(key(&from), to.clone());
                 self.renamed.remove(&key(&to));
+                // Nothing is at the new name yet: an order left there by something long gone is not this one's.
+                if !self.shelves.contains_key(&key(&to)) && !self.place.values().any(|p| under(p, &to)) && !under(&to, &from) {
+                    self.order.retain(|k, _| !under(k, &to));
+                }
                 let shelves = std::mem::take(&mut self.shelves);
                 for (_, path) in shelves {
                     let path = if under(&path, &from) { rebase(&path, &from, &to) } else { path };
@@ -468,6 +474,10 @@ impl State {
                 let same_parent = key(parent(&from)) == key(parent(&to));
                 if let Some(items) = self.order.get_mut(&key(parent(&from))) {
                     if same_parent {
+                        // An entry left behind by something that once had the new name is not this one's place.
+                        if old != new {
+                            items.retain(|i| *i != new);
+                        }
                         for item in items.iter_mut().filter(|i| **i == old) {
                             *item = new.clone();
                         }

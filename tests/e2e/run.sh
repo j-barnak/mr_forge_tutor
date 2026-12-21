@@ -8,7 +8,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=${E2E_DIR:-$(mktemp -d)}
-rm -rf "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
+rm -rf "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/deep-* "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 [ -d "$ROOT/Sample/BookDojo" ] || { echo "skipped: the end-to-end suite imports Sample/BookDojo, which is not part of the repository"; exit 0; }
 cd "$ROOT" && cargo build -q 2>/dev/null || { echo "build failed"; exit 1; }
@@ -16,13 +16,26 @@ BIN=$ROOT/target/debug/mr_forge_fire
 PORT=$((20000 + RANDOM % 20000))
 python3 "$ROOT/tests/e2e/mock.py" $PORT "$W/mock.jsonl" & MOCK=$!
 printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' > "$W/sway.conf"
-before=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$')
-WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WAYLAND_DISPLAY= DISPLAY= sway -c "$W/sway.conf" >"$W/sway.log" 2>&1 &
-SWAY=$!
-sleep 1.5
-after=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$')
-WD=$(comm -13 <(echo "$before") <(echo "$after") | head -1)
+# A private headless display. Sets WD to its name and adds its process to SWAYS.
+SWAYS=
+display() {
+  local before after
+  before=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$')
+  WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WAYLAND_DISPLAY= DISPLAY= sway -c "$W/sway.conf" >>"$W/sway.log" 2>&1 &
+  SWAYS="$SWAYS $!"
+  WD=
+  for _ in $(seq 1 30); do
+    sleep 0.1
+    after=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$')
+    WD=$(comm -13 <(echo "$before") <(echo "$after") | head -1)
+    [ -n "$WD" ] && break
+  done
+  sleep 0.6
+}
+display
+SWAY=$SWAYS
 [ -z "$WD" ] && { kill $SWAY $MOCK; echo "no headless display (is sway installed?)"; exit 1; }
+MAIN_WD=$WD
 
 # session <name> <flow file> <anki url> <api key> [remote to join instead of importing] [whose data to use]
 # The name is where the report and log go. With a sixth argument the session
@@ -40,12 +53,12 @@ p = sys.argv[1]; c = json.load(open(p)); c["anki_url"] = sys.argv[2]; json.dump(
 PY
     git init -q --bare -b main "$DATA/remote.git"
   fi
-  { echo "window.FORGE_E2E_REMOTE = \"$REMOTE\";"; cat "$ROOT/tests/e2e/lib.js" "$ROOT/tests/e2e/$2"; } > "$D/flow.js"
+  { echo "window.FORGE_E2E_REMOTE = \"$REMOTE\";"; echo "${FLOW_HEAD:-}"; cat "$ROOT/tests/e2e/lib.js" "$ROOT/tests/e2e/$2"; } > "$D/flow.js"
   WAYLAND_DISPLAY=$WD DISPLAY= GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 \
     ANTHROPIC_API_KEY=$4 FORGE_API_BASE=http://127.0.0.1:$PORT \
     FORGE_DEBUG_JS=$D/flow.js FORGE_DEBUG_OUT=$D/report.jsonl "$BIN" >"$D/app.log" 2>&1 &
   local APP=$! hooked=
-  for i in $(seq 1 400); do
+  for i in $(seq 1 ${LIMIT:-400}); do
     grep -q '"step":"done"' "$D/report.jsonl" 2>/dev/null && break
     kill -0 $APP 2>/dev/null || break
     # A flow can ask to be killed outright, the way a crash or a power cut would end it.
@@ -73,6 +86,36 @@ if [ -n "${PROBE:-}" ]; then
   kill $SWAY $MOCK 2>/dev/null
   echo "work folder: $W"
   exit 0
+fi
+# The deep lanes: every editor state against every operation, every pair of pane
+# actions, and seeded random walks. Each lane is its own window on its own display
+# with its own data, so they run side by side with the sessions below.
+#   QUICK=1      leave them out          DEEP_ONLY=1   run only them
+#   FUZZ_SEEDS="5 6 7" FUZZ_STEPS=2000   other walks, longer walks
+LANES=
+lane() {
+  local name=$1 flow=$2 head=$3
+  display
+  [ -z "$WD" ] && return
+  ( FLOW_HEAD="$head ${DEEP_HEAD:-}"; LIMIT=${DEEP_LIMIT:-4000}; session "$name" "$flow" http://127.0.0.1:9 "" ) &
+  LANES="$LANES $!"
+}
+# Every item of every right-click menu, each change by command, every refusal.
+[ -z "${DEEP_ONLY:-}" ] && { lane m flow_menu.js ""; WD=$MAIN_WD; }
+if [ -z "${QUICK:-}" ]; then
+  ED=${ED_SHARDS:-20}; PN=${PANE_SHARDS:-6}
+  for i in $(seq 0 $((ED - 1))); do lane "deep-e$i" flow_editor.js "window.FORGE_SHARD=[$i,$ED];"; done
+  for i in $(seq 0 $((PN - 1))); do lane "deep-p$i" flow_panes.js "window.FORGE_SHARD=[$i,$PN];"; done
+  for seed in ${FUZZ_SEEDS:-11 22 33}; do lane "deep-f$seed" flow_fuzz.js "window.FORGE_SEED=$seed; window.FORGE_STEPS=${FUZZ_STEPS:-300};"; done
+  WD=$MAIN_WD
+fi
+if [ -n "${DEEP_ONLY:-}" ]; then
+  wait $LANES
+  kill $SWAYS $MOCK 2>/dev/null
+  python3 "$ROOT/tests/e2e/check_deep.py" "$W"
+  STATUS=$?
+  echo "work folder: $W"
+  exit $STATUS
 fi
 session a flow.js http://127.0.0.1:9 ""
 session b flow_tutor.js http://127.0.0.1:$PORT test-key
@@ -147,7 +190,8 @@ open(p, "w").write(re.sub(r"^Tags:.*$", "Tags: Somewhere::Else", t, count=1, fla
 PY
 mv "$W/d/data/chapters/tree-chapter-one/MASTERY.md.before" "$W/d/tags-before"
 session d2 flow_tree2.js http://127.0.0.1:9 "" "" d
-kill $SWAY $MOCK 2>/dev/null
+[ -n "$LANES" ] && wait $LANES
+kill $SWAYS $MOCK 2>/dev/null
 unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE
 python3 "$ROOT/tests/e2e/check.py" "$W" "$BIN"
 STATUS=$?

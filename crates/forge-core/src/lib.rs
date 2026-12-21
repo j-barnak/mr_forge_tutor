@@ -17,3 +17,5 @@ pub mod sync;
 pub mod today;
 pub mod tree;
 pub mod tutor;
+#[cfg(test)]
+mod tree_props;

@@ -185,6 +185,9 @@ pub struct App {
     pub leader: Signal<bool>,
     /// A message typed while the tutor was busy; sent when it finishes.
     pub queued: Signal<Option<String>>,
+    /// A typed command is being carried out; the ones typed meanwhile wait here, in order.
+    pub commanding: Signal<bool>,
+    pub waiting: Signal<std::collections::VecDeque<String>>,
     /// Pane sizes in percent: left column, side column, tutor dock height.
     pub sizes: Signal<[f32; 3]>,
     /// Row to open in the Goals pane.
@@ -265,6 +268,8 @@ impl App {
             prev_chapter: Signal::new(None),
             leader: Signal::new(false),
             queued: Signal::new(None),
+            commanding: Signal::new(false),
+            waiting: Signal::new(std::collections::VecDeque::new()),
             sizes: Signal::new(
                 Local::get("sizes")
                     .and_then(|t| {
@@ -376,7 +381,27 @@ impl App {
             Pane::Cards if *self.cards_list.peek() => "cards-list",
             _ => pane.dom_id(),
         };
-        document::eval(&format!("window.forgeFocus && window.forgeFocus({id:?})"));
+        // Numbered, so that of two requests made in a row the later one wins however they arrive.
+        static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        document::eval(&format!("window.forgeFocus && window.forgeFocus({id:?}, {n})"));
+    }
+
+    /// The keyboard is never left in a pane that is no longer shown: a side pane that
+    /// closed, the answer sheet while editing, the topics while studying.
+    pub fn lost_focus(&self) -> bool {
+        let (focus, side, layout) = (*self.focus.peek(), *self.side.peek(), *self.layout.peek());
+        (focus.is_side() && side != Some(focus))
+            || (focus == Pane::Answer && layout == Layout::Mastery)
+            || (focus == Pane::Mastery && (layout == Layout::Study || self.text_half()))
+    }
+
+    pub fn mend_focus(&self) {
+        if self.lost_focus() {
+            // The pane you write in stands in for the one that went: the topics while editing, the answer while
+            // studying (`focus` picks whichever of the two the mode shows).
+            self.focus(Pane::Mastery);
+        }
     }
 
     /// Editing, with the chapter text on top instead of the topics.
@@ -395,7 +420,12 @@ impl App {
 
     /// Every editor that is running right now.
     pub fn editors(&self) -> Vec<NvimClient> {
-        [self.ed_left, self.ed_answer, self.ed_cards, self.ed_excerpt, self.ed_vimrc].iter().filter_map(|e| e.peek().clone()).collect()
+        [self.ed_left, self.ed_answer, self.ed_cards, self.ed_excerpt, self.ed_vimrc].iter().filter_map(|e| self.live(*e)).collect()
+    }
+
+    /// The editor of a pane, if it is running. A pane that was closed leaves none: its file is then worked on directly.
+    pub fn live(&self, editor: Signal<Option<NvimClient>>) -> Option<NvimClient> {
+        editor.peek().clone().filter(|c| c.alive())
     }
 
     /// Every version of every text ever saved. It lives in the data folder, so it syncs.

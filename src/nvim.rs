@@ -14,15 +14,20 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 type Writer = Compat<ChildStdin>;
 
+/// How long the app waits for an editor before it carries on without it.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// What an editor process reports back to the app.
 #[derive(Debug)]
 pub enum NvimEvent {
     /// A batch of UI `redraw` events, already converted to JSON for the renderer.
     Redraw(serde_json::Value),
     /// The buffer text changed (full text, sent on every change).
-    Text(String),
+    /// The pane's text as it is now, and the file it belongs to.
+    Text(String, PathBuf),
     /// The buffer was written to disk; `true` if the editor did it by itself (autosave).
-    Saved(bool),
+    /// A file was written (true: by the quiet save).
+    Saved(bool, PathBuf),
     /// The cursor moved to this 1-based line.
     Cursor(usize),
     /// The user ran `:Forge <command>` (for mappings in their vimrc).
@@ -31,6 +36,10 @@ pub enum NvimEvent {
     SaveFailed(String),
     /// The user's vimrc has a mistake; the editor runs on the defaults plus whatever loaded.
     VimrcError(String),
+    /// A quiet line for the status bar: the editor put something back the way the app keeps it.
+    Say(String),
+    /// Text typed in a buffer that is not the pane's own, handed over before that buffer was closed.
+    Stray(String),
     /// The process exited (`:q`, crash); the pane restarts it.
     Exited,
 }
@@ -51,11 +60,13 @@ impl Handler for Bridge {
             },
             "forge_text" => {
                 let text = args.first().and_then(Value::as_str).unwrap_or_default();
-                NvimEvent::Text(text.to_string())
+                NvimEvent::Text(text.to_string(), PathBuf::from(args.get(1).and_then(Value::as_str).unwrap_or_default()))
             }
-            "forge_saved" => NvimEvent::Saved(args.first().and_then(Value::as_bool).unwrap_or(false)),
+            "forge_saved" => NvimEvent::Saved(args.first().and_then(Value::as_bool).unwrap_or(false), PathBuf::from(args.get(1).and_then(Value::as_str).unwrap_or_default())),
             "forge_cursor" => NvimEvent::Cursor(args.first().and_then(Value::as_u64).unwrap_or(1) as usize),
             "forge_save_failed" => NvimEvent::SaveFailed(args.first().and_then(Value::as_str).unwrap_or_default().to_string()),
+            "forge_say" => NvimEvent::Say(args.first().and_then(Value::as_str).unwrap_or_default().to_string()),
+            "forge_stray" => NvimEvent::Stray(args.first().and_then(Value::as_str).unwrap_or_default().to_string()),
             "forge_cmd" => NvimEvent::Command(args.first().and_then(Value::as_str).unwrap_or_default().to_string()),
             _ => return,
         };
@@ -67,6 +78,10 @@ impl Handler for Bridge {
 #[derive(Clone)]
 pub struct NvimClient {
     nvim: Neovim<Writer>,
+    /// The file this pane is showing now (it changes when another chapter is opened in it).
+    file: std::sync::Arc<std::sync::Mutex<PathBuf>>,
+    /// False once the process has gone, or its pane is going: nothing more is asked of it.
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl PartialEq for NvimClient {
@@ -110,21 +125,68 @@ function ForgeDefaults()
 end
 ForgeDefaults()
 local group = vim.api.nvim_create_augroup('forge', { clear = true })
+-- One pane, one text. The app reads, replaces and saves that text's buffer by
+-- handle, so nothing else that Vim can show (the command-line window, help, a
+-- split, a terminal, another file) is ever read or written in its place.
+vim.g.forge_file = vim.api.nvim_buf_get_name(0)
+vim.g.forge_buf = vim.api.nvim_get_current_buf()
+vim.g.forge_busy = false
+local function own()
+  local b = vim.g.forge_buf
+  if b and vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_is_loaded(b) then return b end
+end
 local function send_text()
-  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-  vim.rpcnotify(0, 'forge_text', table.concat(lines, '\n'))
+  local b = own()
+  if not b or vim.api.nvim_get_current_buf() ~= b then return end
+  local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+  -- With the name of the file it belongs to: a safety copy is never filed under another chapter.
+  vim.rpcnotify(0, 'forge_text', table.concat(lines, '\n'), vim.api.nvim_buf_get_name(b))
 end
 vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'TextChangedP', 'BufEnter' }, {
   group = group, callback = send_text,
 })
 -- Autosave: a pause in typing, leaving insert mode, or leaving the pane.
 vim.g.forge_auto = false
+-- The pane's text is always an ordinary file that can be changed and saved, whatever was set by hand.
+function ForgeOwnOptions(b)
+  pcall(function()
+    if vim.bo[b].buftype ~= '' then vim.bo[b].buftype = '' end
+    if vim.bo[b].readonly then vim.bo[b].readonly = false end
+    if not vim.bo[b].modifiable then vim.bo[b].modifiable = true end
+  end)
+end
+local function own_options_ok(b)
+  return vim.bo[b].buftype == '' and not vim.bo[b].readonly and vim.bo[b].modifiable
+end
+-- Write the pane's text. Returns '' or what went wrong.
+function ForgeWrite()
+  local b = own()
+  if not b then return 'the text is not loaded' end
+  local function w(cmd) return pcall(vim.api.nvim_buf_call, b, function() vim.cmd(cmd) end) end
+  ForgeOwnOptions(b)
+  -- Nothing typed since the last save: the file is the newer one (a sync may just have changed it), so it is read, not written.
+  if not vim.bo[b].modified and vim.fn.filereadable(vim.api.nvim_buf_get_name(b)) == 1 then
+    w('silent! checktime ' .. b)
+    -- Asked for by hand, it still counts as a save: the app keeps a version and says so.
+    if not vim.g.forge_auto then vim.rpcnotify(0, 'forge_saved', false, vim.api.nvim_buf_get_name(b)) end
+    return ''
+  end
+  -- What was typed is written whatever happened to the file meanwhile: Vim never stops to ask.
+  -- Every earlier state of the file is in the chapter's history.
+  local ok, err = w('silent write!')
+  if ok then return '' end
+  return tostring(err)
+end
 function ForgeAutosave()
-  if vim.bo.modified and vim.bo.buftype == '' and vim.fn.expand('%') ~= '' then
+  local b = own()
+  -- Busy with something that cannot be interrupted: the next pause saves.
+  if not b or vim.g.forge_busy or vim.fn.getcmdwintype() ~= '' then return end
+  if vim.api.nvim_buf_get_name(b) ~= vim.g.forge_file then return end
+  if vim.bo[b].modified then
     vim.g.forge_auto = true
-    local ok, err = pcall(vim.cmd, 'silent update')
+    local ok, err = pcall(ForgeWrite)
     vim.g.forge_auto = false
-    if not ok then vim.rpcnotify(0, 'forge_save_failed', tostring(err)) end
+    if not ok or err ~= '' then vim.rpcnotify(0, 'forge_save_failed', tostring(err)) end
   end
 end
 vim.api.nvim_create_autocmd({ 'InsertLeave', 'FocusLost', 'CursorHold', 'CursorHoldI' }, {
@@ -132,8 +194,9 @@ vim.api.nvim_create_autocmd({ 'InsertLeave', 'FocusLost', 'CursorHold', 'CursorH
   group = group, nested = true, callback = function() ForgeAutosave() end,
 })
 vim.api.nvim_create_autocmd('BufWritePost', {
-  group = group, callback = function()
-    vim.rpcnotify(0, 'forge_saved', vim.g.forge_auto)
+  group = group, callback = function(a)
+    if a.buf ~= vim.g.forge_buf then return end
+    vim.rpcnotify(0, 'forge_saved', vim.g.forge_auto, vim.api.nvim_buf_get_name(a.buf))
     -- The app says what was saved; Vim's own line would show where the file lives.
     vim.schedule(function() vim.cmd("echo ''") end)
   end,
@@ -141,6 +204,7 @@ vim.api.nvim_create_autocmd('BufWritePost', {
 local last_line = 0
 vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'BufEnter' }, {
   group = group, callback = function()
+    if vim.api.nvim_get_current_buf() ~= vim.g.forge_buf then return end
     local line = vim.api.nvim_win_get_cursor(0)[1]
     if line ~= last_line then
       last_line = line
@@ -172,9 +236,151 @@ function ForgeClipIn()
 end
 -- :wq and :x save, then close the pane the way :q does.
 vim.api.nvim_create_user_command('ForgeWq', function()
-  pcall(vim.cmd, 'silent update')
+  local b = own()
+  if b and vim.bo[b].modified then ForgeWrite() end
   vim.rpcnotify(0, 'forge_cmd', 'close')
 end, {})
+local function plain(w) return vim.api.nvim_win_get_config(w).relative == '' end
+-- Put the pane back to what it is: one window on its own text. Returns '' when
+-- it is, 'again' when Vim needs another turn first, or what went wrong.
+function ForgeSettle()
+  if vim.fn.getcmdwintype() ~= '' then
+    pcall(vim.cmd, 'quit')
+    return 'again'
+  end
+  vim.g.forge_busy = true
+  local ok, err = pcall(function()
+    if #vim.api.nvim_list_tabpages() > 1 then vim.cmd('silent! tabonly!') end
+    local b = own()
+    local win = vim.api.nvim_get_current_win()
+    if not plain(win) then
+      for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if plain(w) then win = w break end
+      end
+      vim.api.nvim_set_current_win(win)
+    end
+    if b and vim.api.nvim_buf_get_name(b) ~= vim.g.forge_file then
+      -- :saveas or :file gave the text another name. It keeps its own; the buffer Vim left under that name goes first.
+      for _, o in ipairs(vim.api.nvim_list_bufs()) do
+        if o ~= b and vim.api.nvim_buf_get_name(o) == vim.g.forge_file then pcall(vim.api.nvim_buf_delete, o, { force = true }) end
+      end
+      vim.api.nvim_buf_call(b, function() vim.cmd('silent! keepalt file ' .. vim.fn.fnameescape(vim.g.forge_file)) end)
+      -- What was typed under the other name is this text's: it is written where it belongs.
+      vim.bo[b].modified = true
+    end
+    if b then ForgeOwnOptions(b) end
+    if not b then
+      -- The buffer was deleted by hand: the text is read again from where it is kept.
+      vim.cmd('silent keepalt edit ' .. vim.fn.fnameescape(vim.g.forge_file))
+      b = vim.api.nvim_get_current_buf()
+      vim.g.forge_buf = b
+    end
+    if vim.api.nvim_win_get_buf(win) ~= b then vim.api.nvim_win_set_buf(win, b) end
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if w ~= win and plain(w) then pcall(vim.api.nvim_win_close, w, true) end
+    end
+    for _, o in ipairs(vim.api.nvim_list_bufs()) do
+      if o ~= b then
+        if vim.api.nvim_buf_is_loaded(o) and vim.bo[o].buftype == '' and vim.bo[o].modified then
+          -- Something was typed in a buffer that is not this pane's text. It is handed to the app, not dropped.
+          local text = table.concat(vim.api.nvim_buf_get_lines(o, 0, -1, false), '\n')
+          if text:match('%S') then vim.rpcnotify(0, 'forge_stray', text) end
+        end
+        pcall(vim.api.nvim_buf_delete, o, { force = true })
+      end
+    end
+  end)
+  vim.g.forge_busy = false
+  if not ok then return tostring(err) end
+  send_text()
+  return ''
+end
+-- Anything that opens a window, a tab, another file or the command-line window is undone at once.
+function ForgeGuard()
+  if vim.g.forge_busy then return end
+  if vim.fn.getcmdwintype() ~= '' then
+    pcall(vim.cmd, 'quit')
+    vim.rpcnotify(0, 'forge_say', 'The command-line window is off here · : and / work as usual')
+    return
+  end
+  local b = own()
+  local wins = 0
+  for _, t in ipairs(vim.api.nvim_list_tabpages()) do
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(t)) do
+      if plain(w) then wins = wins + 1 end
+    end
+  end
+  local here = plain(vim.api.nvim_get_current_win()) and vim.api.nvim_get_current_buf() or b
+  if b and here == b and wins == 1 and vim.api.nvim_buf_get_name(b) == vim.g.forge_file and own_options_ok(b) then return end
+  if vim.api.nvim_get_mode().mode == 't' then pcall(vim.cmd, 'stopinsert') end
+  local quiet = b and here == b and wins == 1
+  if ForgeSettle() == '' and not quiet then
+    vim.rpcnotify(0, 'forge_say', 'One text per pane · windows, tabs and other files are off here')
+  end
+end
+vim.api.nvim_create_autocmd({ 'BufEnter', 'WinNew', 'TabNew', 'CmdwinEnter', 'TermOpen', 'BufFilePost', 'BufDelete', 'BufWipeout', 'BufUnload' }, {
+  group = group, callback = function() vim.schedule(ForgeGuard) end,
+})
+vim.api.nvim_create_autocmd('OptionSet', {
+  group = group, pattern = { 'buftype', 'readonly', 'modifiable' }, callback = function() vim.schedule(ForgeGuard) end,
+})
+-- Show another text in this pane, having saved the one that was here.
+function ForgeOpen(path)
+  vim.g.forge_busy = true
+  local ok, err = pcall(function()
+    local b = own()
+    if b and vim.bo[b].modified then
+      local e = ForgeWrite()
+      if e ~= '' then error(e, 0) end
+    end
+    vim.cmd('silent keepalt edit ' .. vim.fn.fnameescape(path))
+    vim.g.forge_buf = vim.api.nvim_get_current_buf()
+    vim.g.forge_file = vim.api.nvim_buf_get_name(0)
+    for _, o in ipairs(vim.api.nvim_list_bufs()) do
+      if o ~= vim.g.forge_buf then pcall(vim.api.nvim_buf_delete, o, { force = true }) end
+    end
+  end)
+  vim.g.forge_busy = false
+  if not ok then return tostring(err) end
+  if vim.fn.resolve(vim.g.forge_file) ~= vim.fn.resolve(vim.fn.fnamemodify(path, ':p')) then return 'another text is showing' end
+  last_line = vim.api.nvim_win_get_cursor(0)[1]
+  vim.rpcnotify(0, 'forge_cursor', last_line)
+  send_text()
+  return ''
+end
+function ForgeText()
+  local b = own()
+  if not b then error('the text is not loaded', 0) end
+  return table.concat(vim.api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+end
+function ForgeSet(lines)
+  local b = own()
+  if not b then error('the text is not loaded', 0) end
+  if not vim.bo[b].modifiable then vim.bo[b].modifiable = true end
+  vim.api.nvim_buf_set_lines(b, 0, -1, false, lines)
+end
+-- The file on disk is the truth again (after the app wrote it itself).
+function ForgeReread()
+  local b = own()
+  if b then pcall(vim.api.nvim_buf_call, b, function() vim.cmd('silent! edit!') end) end
+end
+-- What this pane is showing, for the app's own checks.
+function ForgeProbe()
+  local b = own()
+  local wins, tabs = 0, vim.api.nvim_list_tabpages()
+  for _, t in ipairs(tabs) do
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(t)) do
+      if plain(w) then wins = wins + 1 end
+    end
+  end
+  local cur = vim.api.nvim_get_current_buf()
+  return {
+    file = vim.g.forge_file, own = b ~= nil, current = cur == b, name = vim.api.nvim_buf_get_name(cur),
+    buftype = vim.bo[cur].buftype, wins = wins, tabs = #tabs, bufs = #vim.api.nvim_list_bufs(),
+    mode = vim.api.nvim_get_mode().mode, cmdwin = vim.fn.getcmdwintype(), modified = b ~= nil and vim.bo[b].modified,
+    text = b and table.concat(vim.api.nvim_buf_get_lines(b, 0, -1, false), '\n') or '',
+  }
+end
 -- :Forge next, :Forge drill all, ... so a vimrc can map keys to app commands.
 vim.api.nvim_create_user_command('Forge', function(o) vim.rpcnotify(0, 'forge_cmd', o.args) end, { nargs = '+' })
 -- Ctrl+h/j/k/l move between panes from normal mode.
@@ -188,10 +394,11 @@ function ForgeKeys()
   end
   -- Closing: the pane goes, the app stays.
   ex('q', 'Forge close'); ex('quit', 'Forge close'); ex('wq', 'ForgeWq'); ex('x', 'ForgeWq')
+  ex('h', 'Forge help')
   vim.keymap.set('n', 'ZZ', '<Cmd>ForgeWq<CR>', { silent = true })
   vim.keymap.set('n', 'ZQ', '<Cmd>Forge close<CR>', { silent = true })
   for _, name in ipairs({ 'next', 'drill', 'review', 'submit', 'hint', 'skip', 'done', 'wip', 'study', 'text', 'mastery',
-                          'paste', 'card', 'vet', 'send', 'today', 'goals', 'home', 'focus', 'export', 'sync' }) do
+                          'paste', 'card', 'vet', 'send', 'today', 'goals', 'home', 'focus', 'export', 'sync', 'new', 'help' }) do
     ex(name, 'Forge ' .. name)
   end
 end
@@ -273,8 +480,11 @@ pub async fn spawn(
 
     // Report the exit and keep the child owned until then, so it is killed
     // when the app goes away.
+    let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let gone = alive.clone();
     tokio::spawn(async move {
         let _ = io.await;
+        gone.store(false, std::sync::atomic::Ordering::SeqCst);
         drop(child);
         let _ = tx.send(NvimEvent::Exited);
     });
@@ -283,7 +493,7 @@ pub async fn spawn(
     opts.set_rgb(true).set_linegrid_external(true);
     nvim.ui_attach(cols, rows, &opts).await.map_err(|e| anyhow!("ui_attach: {e}"))?;
     nvim.exec_lua(SETUP_LUA, vec![]).await.map_err(|e| anyhow!("setup: {e}"))?;
-    let client = NvimClient { nvim };
+    let client = NvimClient { nvim, file: std::sync::Arc::new(std::sync::Mutex::new(file.to_path_buf())), alive };
     if let Some(problem) = client.apply_vimrc().await {
         let _ = client_tx.send(NvimEvent::VimrcError(problem));
     }
@@ -318,45 +528,148 @@ impl NvimClient {
         }
     }
 
+    /// Still running, and its pane still there.
+    pub fn alive(&self) -> bool {
+        self.alive.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Its pane is going away: from now on the app works on the file itself.
+    pub fn retire(&self) {
+        self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The file this pane is showing now.
+    pub fn file(&self) -> PathBuf {
+        self.file.lock().map(|f| f.clone()).unwrap_or_default()
+    }
+
+    /// The editor's mode, asked in a way that is answered even while it waits at a prompt.
+    async fn mode(&self) -> Result<(String, bool)> {
+        let mode = tokio::time::timeout(WAIT, self.nvim.get_mode()).await.map_err(|_| anyhow!("the editor does not answer"))?.map_err(|e| anyhow!("{e}"))?;
+        let get = |k: &str| mode.iter().find(|(name, _)| name.as_str() == Some(k)).map(|(_, v)| v.clone());
+        Ok((get("mode").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), get("blocking").and_then(|v| v.as_bool()).unwrap_or(false)))
+    }
+
+    /// Leave the states in which Vim would not carry out what the app asks: a
+    /// "press ENTER" prompt, a half-typed `:` or `/` line, a terminal. Typing
+    /// modes (insert, visual, replace) are left as they are.
+    async fn ready(&self) -> Result<()> {
+        for _ in 0..8 {
+            let (name, blocking) = self.mode().await?;
+            if !(blocking || name.starts_with('c') || name.starts_with('r') || name.starts_with('t') || name.starts_with('!')) {
+                return Ok(());
+            }
+            let _ = self.nvim.input("<C-\\><C-n>").await;
+            if blocking {
+                let _ = self.nvim.input("<Esc>").await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        Err(anyhow!("the editor is busy"))
+    }
+
+    /// Put the pane back to one window on its own text, whatever was opened in
+    /// it: the command-line window, help, a split, a tab, a terminal, another file.
+    async fn settle(&self) -> Result<()> {
+        let mut last = String::from("the editor is busy");
+        for _ in 0..8 {
+            self.ready().await?;
+            match self.raw_lua("return ForgeSettle()", vec![]).await {
+                Ok(v) if v.as_str() == Some("") => return Ok(()),
+                Ok(v) if v.as_str() == Some("again") => {}
+                Ok(v) => last = v.as_str().unwrap_or("the editor is busy").to_string(),
+                Err(e) => last = e.to_string(),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        Err(anyhow!("{last}"))
+    }
+
     /// Put text in the buffer without saving it (unsaved work brought back after a crash).
     pub async fn restore_unsaved(&self, text: &str) -> Result<()> {
-        let buf = self.nvim.get_current_buf().await.map_err(|e| anyhow!("{e}"))?;
-        let lines: Vec<String> = text.trim_end_matches('\n').split('\n').map(str::to_string).collect();
-        buf.set_lines(0, -1, false, lines).await.map_err(|e| anyhow!("{e}"))
+        let lines: Vec<Value> = text.trim_end_matches('\n').split('\n').map(Value::from).collect();
+        self.lua("ForgeSet(...)", vec![Value::from(lines)]).await.map(|_| ())
     }
 
     /// Save the way autosave does: quietly, and marked as not asked for.
+    /// A key Vim is still waiting to complete (`g`, `"`, a "press ENTER" prompt) is given up first:
+    /// whoever asks for this is acting somewhere else, and must not wait for it.
     pub async fn autosave(&self) {
-        let _ = self.lua("ForgeAutosave()", vec![]).await;
+        for _ in 0..4 {
+            match self.mode().await {
+                Ok((_, true)) => {
+                    let _ = self.nvim.input("<C-\\><C-n><Esc>").await;
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                }
+                Ok(_) => break,
+                Err(_) => return,
+            }
+        }
+        let _ = self.raw_lua("ForgeAutosave()", vec![]).await;
     }
 
-    /// Full text of the current buffer (what is on screen, saved or not).
+    /// The same on a timer: an editor in the middle of a key is left alone until the next time.
+    pub async fn autosave_idle(&self) {
+        if let Ok((_, false)) = self.mode().await {
+            let _ = self.raw_lua("ForgeAutosave()", vec![]).await;
+        }
+    }
+
+    /// Full text of the pane (what is on screen, saved or not).
     pub async fn text(&self) -> Result<String> {
-        let buf = self.nvim.get_current_buf().await.map_err(|e| anyhow!("{e}"))?;
-        let lines = buf.get_lines(0, -1, false).await.map_err(|e| anyhow!("{e}"))?;
-        Ok(lines.join("\n"))
+        let v = self.lua("return ForgeText()", vec![]).await?;
+        v.as_str().map(str::to_string).ok_or_else(|| anyhow!("the editor gave no text"))
     }
 
-    /// Replace the whole buffer and write it to disk. Undo history is kept.
+    /// Replace the whole text and write it to disk. Undo history is kept.
     pub async fn set_text(&self, text: &str) -> Result<()> {
-        let buf = self.nvim.get_current_buf().await.map_err(|e| anyhow!("{e}"))?;
-        let lines: Vec<String> = text.trim_end_matches('\n').split('\n').map(str::to_string).collect();
-        buf.set_lines(0, -1, false, lines).await.map_err(|e| anyhow!("{e}"))?;
-        self.save().await
+        let _ = self.settle().await;
+        let lines: Vec<Value> = text.trim_end_matches('\n').split('\n').map(Value::from).collect();
+        self.lua("ForgeSet(...)", vec![Value::from(lines)]).await?;
+        self.write().await
     }
 
     pub async fn save(&self) -> Result<()> {
-        self.command("silent! write").await
+        self.save_checked().await
     }
 
     /// Save, and say so if it did not work.
     pub async fn save_checked(&self) -> Result<()> {
-        self.command("write").await
+        let _ = self.settle().await;
+        self.write().await
+    }
+
+    /// Write the pane's text. If the editor cannot, the app writes it itself:
+    /// no state of the editor stands between what was typed and the disk.
+    async fn write(&self) -> Result<()> {
+        let problem = match self.lua("return ForgeWrite()", vec![]).await {
+            Ok(v) if v.as_str() == Some("") => return Ok(()),
+            Ok(v) => v.as_str().unwrap_or("the editor could not save").to_string(),
+            Err(e) => e.to_string(),
+        };
+        let file = self.file();
+        if let Ok(text) = self.text().await {
+            if !file.as_os_str().is_empty() && forge_core::safe::write_atomic(&file, format!("{text}\n")).is_ok() {
+                let _ = self.lua("ForgeReread()", vec![]).await;
+                return Ok(());
+            }
+        }
+        Err(anyhow!("{problem}"))
     }
 
     /// Show another file in this pane, having saved the current one.
     pub async fn open_checked(&self, file: &Path) -> Result<()> {
-        self.lua("vim.cmd.edit(vim.fn.fnameescape(...))", vec![rmpv::Value::from(file.to_string_lossy().to_string())]).await.map(|_| ())
+        self.settle().await?;
+        let said = self.lua("return ForgeOpen(...)", vec![Value::from(file.to_string_lossy().to_string())]).await?;
+        match said.as_str() {
+            Some("") => {
+                if let Ok(mut now) = self.file.lock() {
+                    *now = file.to_path_buf();
+                }
+                Ok(())
+            }
+            other => Err(anyhow!("{}", other.unwrap_or("the editor could not open it"))),
+        }
     }
 
     /// Pick up a file that was changed on disk by the app.
@@ -364,12 +677,29 @@ impl NvimClient {
         self.command("silent! checktime").await
     }
 
+    /// What the pane is showing: its file, windows, mode and text.
+    #[cfg(debug_assertions)]
+    pub async fn probe(&self) -> Option<serde_json::Value> {
+        let (_, blocking) = self.mode().await.ok()?;
+        if blocking {
+            return Some(serde_json::json!({ "blocking": true }));
+        }
+        serde_json::to_value(self.raw_lua("return ForgeProbe()", vec![]).await.ok()?).ok()
+    }
+
     pub async fn command(&self, cmd: &str) -> Result<()> {
-        self.nvim.command(cmd).await.map_err(|e| anyhow!("{e}"))
+        let _ = self.ready().await;
+        tokio::time::timeout(WAIT, self.nvim.command(cmd)).await.map_err(|_| anyhow!("the editor does not answer"))?.map_err(|e| anyhow!("{e}"))
     }
 
     /// Run Lua in the editor, e.g. to set diagnostics.
     pub async fn lua(&self, code: &str, args: Vec<Value>) -> Result<Value> {
-        self.nvim.exec_lua(code, args).await.map_err(|e| anyhow!("{e}"))
+        let _ = self.ready().await;
+        self.raw_lua(code, args).await
+    }
+
+    /// Run Lua without touching the editor's mode first.
+    async fn raw_lua(&self, code: &str, args: Vec<Value>) -> Result<Value> {
+        tokio::time::timeout(WAIT, self.nvim.exec_lua(code, args)).await.map_err(|_| anyhow!("the editor does not answer"))?.map_err(|e| anyhow!("{e}"))
     }
 }

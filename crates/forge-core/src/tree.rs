@@ -288,6 +288,12 @@ pub fn move_item(state: &State, chapters: &[(String, String)], item: &str, to_pa
                 return Err(format!("“{}” is already there", name(&from)));
             }
             change.apply.push(Event::ShelfMoved { from: from.clone(), to: to.clone() });
+            // Moving away takes it out of the order it stood in; taking the move back puts that order back too.
+            if key(parent(&from)) != key(&to_parent) {
+                if let Some(was) = state.order.get(&key(parent(&from))) {
+                    change.undo.push(Event::Ordered { parent: parent(&from).to_string(), items: was.clone() });
+                }
+            }
             change.undo.push(Event::ShelfMoved { from: to, to: from.clone() });
         }
         entry = order_entry(&format!("s:{from}"));

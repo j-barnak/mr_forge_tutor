@@ -259,7 +259,7 @@ fn context(app: App, card: &Card) -> Context {
 
 async fn write_sheet(app: App, text: &str) {
     let path = app.ws.peek().answer();
-    let client = app.ed_answer.peek().clone();
+    let client = app.live(app.ed_answer);
     match client {
         Some(c) => {
             let _ = c.command("stopinsert").await;
@@ -280,7 +280,7 @@ async fn write_sheet(app: App, text: &str) {
 }
 
 async fn read_sheet(app: App) -> String {
-    let client = app.ed_answer.peek().clone();
+    let client = app.live(app.ed_answer);
     if let Some(c) = client {
         if let Ok(text) = c.text().await {
             let _ = c.save().await;
@@ -301,7 +301,7 @@ async fn ask_card(app: App, key: String, mode: &str, form: &str) {
     };
     // A question is answered from memory: editing, with its topics and text on screen, gives way to studying.
     if *app.layout.peek() == Layout::Mastery {
-        if let Some(c) = app.ed_left.peek().clone() {
+        if let Some(c) = app.live(app.ed_left) {
             let _ = c.command("stopinsert").await;
         }
         app.set_layout(Layout::Study);
@@ -929,7 +929,7 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
         if what == "excerpt" && !excerpt_open {
             continue;
         }
-        if let Some(c) = ed.peek().clone() {
+        if let Some(c) = app.live(ed) {
             if let Err(e) = c.save_checked().await {
                 app.error(&format!("Could not save the {what} of this chapter, so it stays open and nothing was switched. ({e})"));
                 return false;
@@ -943,8 +943,10 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
     // The excerpt editor belongs to the outgoing chapter.
     let mut editing = app.excerpt_edit;
     editing.set(false);
-    if let Some(c) = app.ed_left.peek().clone() {
-        if let Err(e) = c.open_checked(&app.ws.peek().mastery(slug)).await {
+    if let Some(c) = app.live(app.ed_left) {
+        // Nothing read from the app's state is held while waiting: another command may change it meanwhile.
+        let file = app.ws.peek().mastery(slug);
+        if let Err(e) = c.open_checked(&file).await {
             app.error(&format!("Could not open that chapter; you are still in the one you were in. ({e})"));
             return false;
         }
@@ -963,6 +965,8 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
     });
     let mut v = app.version;
     *v.write() += 1;
+    // The pane that had the keyboard may have gone with the old chapter (its text half).
+    app.mend_focus();
     true
 }
 
@@ -1015,7 +1019,7 @@ async fn cmd_mastery(app: App, arg: &str) {
     app.set_layout(Layout::Mastery);
     show_half(app, false).await;
     // Land on a fresh bullet, ready to type.
-    if let Some(c) = app.ed_left.peek().clone() {
+    if let Some(c) = app.live(app.ed_left) {
         let _ = c.lua("local last = vim.fn.getline('$'); if not last:match('^%s*-%s*$') then vim.fn.append('$', '- ') end vim.cmd('normal! G') vim.cmd('startinsert!')", vec![]).await;
     }
 }
@@ -1025,7 +1029,7 @@ async fn cmd_mastery(app: App, arg: &str) {
 pub async fn show_half(app: App, text: bool) {
     let (mut side, mut editing, mut version) = (app.side, app.excerpt_edit, app.version);
     if text {
-        if let Some(c) = app.ed_left.peek().clone() {
+        if let Some(c) = app.live(app.ed_left) {
             let _ = c.command("stopinsert").await;
             c.autosave().await;
         }
@@ -1035,7 +1039,7 @@ pub async fn show_half(app: App, text: bool) {
         return app.focus(Pane::Excerpt);
     }
     if app.text_half() {
-        if let Some(c) = app.ed_excerpt.peek().clone() {
+        if let Some(c) = app.live(app.ed_excerpt) {
             let _ = c.command("stopinsert").await;
             c.autosave().await;
         }
@@ -1049,12 +1053,13 @@ pub async fn show_half(app: App, text: bool) {
 /// Save the chapter as work in progress, or as finished.
 async fn cmd_status(app: App, wip: bool) {
     let Some(chapter) = chapter_or_note(app) else { return };
-    if let Some(c) = app.ed_left.peek().clone() {
+    if let Some(c) = app.live(app.ed_left) {
         if let Err(e) = c.save_checked().await {
             return app.error(&format!("Could not save the topics, so nothing was changed. ({e})"));
         }
     }
-    if let (true, Some(c)) = (*app.excerpt_edit.peek(), app.ed_excerpt.peek().clone()) {
+    let texting = *app.excerpt_edit.peek();
+    if let (true, Some(c)) = (texting, app.live(app.ed_excerpt)) {
         let _ = c.save().await;
     }
     app.refresh_text();
@@ -1240,7 +1245,7 @@ async fn cmd_paste(app: App, arg: &str) {
         return app.note("The clipboard is empty or could not be read. Copy the chapter first; `Ctrl+Shift+V` in the text pane also pastes at the cursor.");
     }
     let open = *app.excerpt_edit.peek();
-    if let (true, Some(c)) = (open, app.ed_excerpt.peek().clone()) {
+    if let (true, Some(c)) = (open, app.live(app.ed_excerpt)) {
         let _ = c.save().await;
     }
     let path = app.ws.peek().excerpt(&chapter);
@@ -1255,7 +1260,7 @@ async fn cmd_paste(app: App, arg: &str) {
     let head: Vec<&str> = now.lines().take_while(|l| excerpt_is_blank(l)).collect();
     let head = if head.iter().any(|l| l.starts_with("# ")) { head.join("\n").trim_end().to_string() } else { format!("# {}", app.title(&chapter)) };
     let text = if has && arg == "add" { format!("{}\n\n{}\n", now.trim_end(), clip.trim()) } else { format!("{head}\n\n{}\n", clip.trim()) };
-    let done = match (open, app.ed_excerpt.peek().clone()) {
+    let done = match (open, app.live(app.ed_excerpt)) {
         (true, Some(c)) => c.set_text(&text).await.map_err(|e| e.to_string()),
         _ => write_atomic(&path, &text).map_err(|e| format!("{e:#}")),
     };
@@ -1285,7 +1290,7 @@ async fn cmd_tag(app: App, arg: &str) {
             format!("Tags: `{}`. `/tag <tags>` changes them; levels nest with `::`.", doc.tags.join(", "))
         });
     }
-    let editor = app.ed_left.peek().clone();
+    let editor = app.live(app.ed_left);
     let current = match &editor {
         Some(c) => c.text().await.unwrap_or_default(),
         None => std::fs::read_to_string(&path).unwrap_or_default(),
@@ -1323,7 +1328,7 @@ pub async fn settle(app: App) -> usize {
     let mut changed = 0;
     for (chapter, place) in places {
         let path = ws.mastery(&chapter);
-        let editor = if open.as_deref() == Some(chapter.as_str()) { app.ed_left.peek().clone() } else { None };
+        let editor = if open.as_deref() == Some(chapter.as_str()) { app.live(app.ed_left) } else { None };
         let current = match &editor {
             Some(c) => match c.text().await {
                 Ok(t) => t,
@@ -1525,7 +1530,7 @@ pub async fn new_chapter(app: App, title: &str, parent: Option<&str>) {
     app.close_side();
     app.set_layout(Layout::Mastery);
     app.focus(Pane::Mastery);
-    if let Some(c) = app.ed_left.peek().clone() {
+    if let Some(c) = app.live(app.ed_left) {
         let _ = c.lua("local last = vim.fn.getline('$'); if not last:match('^%s*-%s*$') then vim.fn.append('$', '- ') end vim.cmd('normal! G') vim.cmd('startinsert!')", vec![]).await;
     }
     app.say(&if place.is_empty() {
@@ -1641,7 +1646,7 @@ pub async fn rename_chapter(app: App, chapter: &str, title: &str) {
         return app.say(&format!("“{title}” is already there"));
     }
     let is_open = app.chapter.peek().as_deref() == Some(chapter);
-    let editor = if is_open && *app.excerpt_edit.peek() { app.ed_excerpt.peek().clone() } else { None };
+    let editor = if is_open && *app.excerpt_edit.peek() { app.live(app.ed_excerpt) } else { None };
     if let Some(c) = &editor {
         let _ = c.save().await;
     }
@@ -1706,7 +1711,7 @@ pub async fn remove_chapter(app: App, chapter: &str) {
             if what == "text" && !excerpt_open {
                 continue;
             }
-            if let Some(c) = ed.peek().clone() {
+            if let Some(c) = app.live(ed) {
                 if let Err(e) = c.save_checked().await {
                     return app.error(&format!("Could not save the {what} of this chapter, so it was not deleted. ({e})"));
                 }
@@ -1857,12 +1862,13 @@ async fn cmd_history(app: App, arg: &str) {
         return app.error("That version is damaged on disk and cannot be brought back. The others are untouched.");
     };
     // What is there now is kept before anything is replaced.
-    if let Some(c) = app.ed_left.peek().clone() {
+    if let Some(c) = app.live(app.ed_left) {
         if let Err(e) = c.save_checked().await {
             return app.error(&format!("Could not save the current topics first, so nothing was changed. ({e})"));
         }
     }
-    if let (true, Some(c)) = (*app.excerpt_edit.peek(), app.ed_excerpt.peek().clone()) {
+    let texting = *app.excerpt_edit.peek();
+    if let (true, Some(c)) = (texting, app.live(app.ed_excerpt)) {
         let _ = c.save().await;
     }
     // The chapter text as it stood with those topics, which lasted until the
@@ -1876,15 +1882,16 @@ async fn cmd_history(app: App, arg: &str) {
         .and_then(|t| app.history().read(&t))
         .filter(|t| !excerpt_is_blank(t));
     app.keep_history(&chapter, "before restore");
-    let done = match app.ed_left.peek().clone() {
+    let done = match app.live(app.ed_left) {
         Some(c) => c.set_text(&text).await.map_err(|e| e.to_string()),
         None => write_atomic(&app.ws.peek().mastery(&chapter), &text).map_err(|e| format!("{e:#}")),
     };
     let done = match (done, old_text) {
         (Ok(()), Some(old)) if std::fs::read_to_string(app.ws.peek().excerpt(&chapter)).ok().as_deref() != Some(old.as_str()) => {
-            match (*app.excerpt_edit.peek(), app.ed_excerpt.peek().clone()) {
+            let (texting, file) = (*app.excerpt_edit.peek(), app.ws.peek().excerpt(&chapter));
+            match (texting, app.live(app.ed_excerpt)) {
                 (true, Some(c)) => c.set_text(&old).await.map_err(|e| e.to_string()),
-                _ => write_atomic(&app.ws.peek().excerpt(&chapter), &old).map_err(|e| format!("{e:#}")),
+                _ => write_atomic(&file, &old).map_err(|e| format!("{e:#}")),
             }
         }
         (done, _) => done,
@@ -1901,7 +1908,7 @@ async fn cmd_history(app: App, arg: &str) {
 
 /// The card file as it stands now: the open editor's text, else what is on disk.
 async fn cards_now(app: App) -> String {
-    if let Some(c) = app.ed_cards.peek().clone() {
+    if let Some(c) = app.live(app.ed_cards) {
         if let Ok(text) = c.text().await {
             return text;
         }
@@ -1912,7 +1919,7 @@ async fn cards_now(app: App) -> String {
 /// Save the card file through the editor if it is open, else straight to disk.
 async fn put_cards(app: App, text: &str) -> bool {
     let mut shown = app.cards_text;
-    if let Some(c) = app.ed_cards.peek().clone() {
+    if let Some(c) = app.live(app.ed_cards) {
         if c.set_text(text).await.is_ok() {
             shown.set(text.to_string());
             return true;
@@ -1996,7 +2003,7 @@ fn not_sendable(text: &str, card: &cards::Card) -> Option<String> {
 /// Put the editor's cursor back on a card after its text was replaced.
 async fn back_to_card(app: App, line: usize) {
     if !*app.cards_list.peek() {
-        if let Some(c) = app.ed_cards.peek().clone() {
+        if let Some(c) = app.live(app.ed_cards) {
             let _ = c.command(&format!("normal! {line}G")).await;
         }
     }
@@ -2204,7 +2211,7 @@ async fn card_topic(app: App, words: &str) -> Result<(Option<Card>, String, Vec<
     // The bullet the cursor is on in the Topics pane.
     let mut bullet = None;
     if let Some(slug) = chapter {
-        let text = match app.ed_left.peek().clone() {
+        let text = match app.live(app.ed_left) {
             Some(c) => c.text().await.ok(),
             None => None,
         }
@@ -2274,7 +2281,7 @@ async fn cmd_card(app: App, arg: &str) {
     // The pane may only now be opening; go to the new card once its editor is there.
     for _ in 0..40 {
         // Read the signals before waiting: nothing may be held across an await.
-        let (editor, side) = (app.ed_cards.peek().clone(), *app.side.peek());
+        let (editor, side) = (app.live(app.ed_cards), *app.side.peek());
         if let (Some(c), Some(Pane::Cards)) = (editor, side) {
             if !had_editor {
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -2422,7 +2429,7 @@ async fn do_sync_now(app: App, announce: bool) {
     let seen = *app.dirty.peek();
     // What is on screen goes to disk first, so the sync carries it.
     for c in app.editors() {
-        c.autosave().await;
+        c.autosave_idle().await;
     }
     match sync::sync(&root, &host_name()).await {
         Ok(report) => {
@@ -2566,11 +2573,40 @@ pub fn run(app: App, input: String) {
         queued.set(Some(input));
         return;
     }
+    // Typed while an earlier command is still being carried out (an editor saving, a chapter opening):
+    // it waits its turn, so commands always take effect in the order they were given.
+    let mut waiting = app.waiting;
+    if *app.commanding.peek() && input.trim() != "/stop" {
+        waiting.write().push_back(input);
+        return;
+    }
+    let mut commanding = app.commanding;
+    commanding.set(true);
     go(app, async move {
+        // Stopped or finished, the next command is free to start.
+        struct Free(Signal<bool>, Signal<std::collections::VecDeque<String>>);
+        impl Drop for Free {
+            fn drop(&mut self) {
+                self.0.set(false);
+                self.1.write().clear();
+            }
+        }
+        let _free = Free(app.commanding, app.waiting);
         run_command(app, input, true).await;
         loop {
             let mut queued = app.queued;
-            let next = if *app.phase.peek() == Phase::Busy { None } else { queued.write().take() };
+            let busy = *app.phase.peek() == Phase::Busy;
+            let next = waiting.write().pop_front();
+            let next = match next {
+                // The tutor started working: what was typed after it is held the usual way.
+                Some(n) if busy && !n.trim().is_empty() && n.trim() != "/stop" => {
+                    queued.set(Some(n));
+                    continue;
+                }
+                Some(n) => Some(n),
+                None if busy => None,
+                None => queued.write().take(),
+            };
             match next {
                 Some(next) => run_command(app, next, true).await,
                 None => break,
@@ -2675,7 +2711,8 @@ pub async fn run_command(app: App, input: String, echo: bool) {
     // Commands that start a question replace an unanswered one only on purpose.
     let starts_question = matches!(cmd.as_str(), "/next" | "/drill" | "/drill-code" | "/review" | "/dump" | "/retrieval-practice" | "/drill-goals");
     if starts_question {
-        if let Some(c) = app.chapter.peek().clone() {
+        let current = app.chapter.peek().clone();
+        if let Some(c) = current {
             for ed in app.editors() {
                 ed.autosave().await;
             }
@@ -2764,7 +2801,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 app.close_side();
             } else if *app.layout.peek() == Layout::Mastery {
                 for ed in [app.ed_left, app.ed_excerpt] {
-                    if let Some(c) = ed.peek().clone() {
+                    if let Some(c) = app.live(ed) {
                         c.autosave().await;
                     }
                 }
@@ -2843,7 +2880,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/excerpt" => {
             let mut editing = app.excerpt_edit;
             if *editing.peek() {
-                if let Some(c) = app.ed_excerpt.peek().clone() {
+                if let Some(c) = app.live(app.ed_excerpt) {
                     let _ = c.save().await;
                 }
                 editing.set(false);
@@ -3060,7 +3097,7 @@ pub fn handle_key(app: App, key: &str) {
         "t" => run_quiet(app, "/today".into()),
         "." => stop(app),
         "e" => {
-            if let Some(c) = app.ed_cards.peek().clone() {
+            if let Some(c) = app.live(app.ed_cards) {
                 go(app, async move {
                     let _ = c.lua("pcall(vim.diagnostic.goto_next, { float = false })", vec![]).await;
                 });

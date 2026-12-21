@@ -368,12 +368,41 @@ fn Root() -> Element {
             spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
                 let Ok(js) = std::fs::read_to_string(path) else { return };
-                let mut eval = document::eval(&format!("window.forgeReport = (o) => dioxus.send(o);\n{js}\nawait new Promise(() => {{}});"));
+                let mut eval = document::eval(&format!("window.forgeReport = (o) => dioxus.send(o);\nwindow.forgeAcks = new Set();\n(async () => {{ while (true) window.forgeAcks.add(await dioxus.recv()); }})();\n{js}\nawait new Promise(() => {{}});"));
                 let out = std::env::var("FORGE_DEBUG_OUT").unwrap_or_default();
-                while let Ok(value) = eval.recv::<serde_json::Value>().await {
+                while let Ok(mut value) = eval.recv::<serde_json::Value>().await {
                     use std::io::Write;
+                    // What the app and each editor hold at this moment, beside what the page shows.
+                    if value.get("step").is_some() {
+                        let mut editors = serde_json::Map::new();
+                        for (name, ed) in [("topics", app.ed_left), ("answer", app.ed_answer), ("cards", app.ed_cards), ("text", app.ed_excerpt), ("vimrc", app.ed_vimrc)] {
+                            let client = ed.peek().clone();
+                            if let Some(c) = client {
+                                if let Some(p) = c.probe().await {
+                                    editors.insert(name.to_string(), p);
+                                }
+                            }
+                        }
+                        value["editors"] = editors.into();
+                        value["app"] = serde_json::json!({
+                            "chapter": app.chapter.peek().clone(),
+                            "layout": format!("{:?}", *app.layout.peek()),
+                            "side": format!("{:?}", *app.side.peek()),
+                            "focus": format!("{:?}", *app.focus.peek()),
+                            "editing_text": *app.excerpt_edit.peek(),
+                            "zoom": *app.zoom.peek(),
+                            "palette": *app.palette.peek(),
+                            "chapters": app.chapters(),
+                            "removed": app.state.peek().removed.keys().cloned().collect::<Vec<_>>(),
+                            "shelves": app.state.peek().shelf_paths().values().cloned().collect::<Vec<_>>(),
+                        });
+                    }
                     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
                         let _ = writeln!(f, "{value}");
+                    }
+                    // The flow can wait for a step to be on record before it moves on.
+                    if let Some(step) = value.get("step") {
+                        let _ = eval.send(step.clone());
                     }
                 }
             });

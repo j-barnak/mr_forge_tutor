@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0c3137deaacd585dcc990026fc8139fe195f42a5e894a8228f37b4a471355d6c # shrinks to ops = [NewChapter(0, 0), Book(7), NewChapter(0, 2), MoveShelf(0, None, None), NewChapter(0, 2), NewChapter(0, 0), Section(0, 0), Book(2), NewChapter(2, 0), Nudge(10, false), MoveShelf(3, Some(2), None), Book(2), MoveShelf(29, None, None)]
+cc 9142aa634db44b2ee0d74e3f91f8d68a6bdcc8bda26f008541182e5650fa0d18 # shrinks to ops = [Section(0, 0), Book(0), Book(2), NewChapter(0, 0), Section(5, 0), NewChapter(15, 0), RenameShelf(8, 17), MoveChapter(0, 1, Some(0)), RemoveShelf(0), Section(0, 0), RemoveShelf(31), Section(2, 4), RenameShelf(27, 3)]
+cc 417d618548ac3c74997de23f3cd1a071b0c2336b91b611a48909812eae0e2688 # shrinks to ops = [Book(38), NewChapter(0, 0), MoveChapter(0, 0, Some(0)), Book(0), MoveChapter(0, 0, None), RemoveShelf(13), Section(0, 0), RenameShelf(8, 17)]

@@ -45,7 +45,7 @@ def check(name, ok, detail=""):
     global count
     count += 1
     if not ok:
-        failed.append(f"{name}: {str(detail)[:300]}")
+        failed.append(f"{name}: {str(detail)[:900 if name.startswith('deep-') else 300]}")
 
 
 def step(name):
@@ -114,7 +114,9 @@ if (r := step("motion-off")):
     check("motion can be turned off", "motion = off" in r["status"], r["status"])
 if (r := step("graded")):
     check("grade recorded in the log", any(e.startswith("grade pass:") and "next tomorrow" in e and "pass-day 1 of 2" in e for e in r["log"]), r["log"][-1])
-    check("done count went up", "done 2" in r["status"], r["status"])
+    # The sample carries real dates, so what was already done today depends on the day the suite runs.
+    done = lambda r: int(re.search(r"done (\d+)", r["status"]).group(1))
+    check("done count went up", done(r) == done(step("start")) + 1, r["status"])
 if (r := step("asked2")) and (a := step("asked")):
     check("empty Enter asks the next one", r["question"] and r["question"] != a["question"], r["question"])
 if (r := step("blocked")):
@@ -760,6 +762,19 @@ revs = [e for e in tree_log if e.get("type") == "review" and e.get("key", "").st
 check("a restored chapter still has its reviews", len(revs) >= 1, len(revs))
 pushed = subprocess.run(["git", "--git-dir", os.path.join(ROOT, "d", "remote.git"), "show", "main:chapters/tree-chapter-one/MASTERY.md"], capture_output=True, text=True).stdout
 check("the pushed topics carry the chapter's place", "Tags: Test Book\n" in pushed, pushed[:60])
+if (r := sd("t-test-made")):
+    check("a chapter just made is the first row of the list, selected", r["tree"][0].startswith("> Continue: test"), r["tree"][:2])
+if (r := sd("t-continue-renamed")):
+    check("rename works on the row of the chapter you were in", r["tree"][0].startswith("> Continue: test two"), (r["tree"][:2], r["status"]))
+if (r := sd("t-continue-moved")):
+    check("move works on the row of the chapter you were in", any(t.startswith("test two") for t in (under(r["tree"], "Test Book") or [])), (under(r["tree"], "Test Book"), r["status"]))
+if (r := sd("t-continue-delete-ask")):
+    check("delete on that row asks first", "test two" in r["homeConfirm"], (r["homeConfirm"], r["status"]))
+if (r := sd("t-continue-deleted")):
+    check("and deletes it: gone from the list, kept in /removed", not any("test two" in t for t in r["tree"]) and "deleted" in r["status"], (r["tree"][:3], r["status"]))
+    check("a deleted chapter's files are still on disk", os.path.exists(os.path.join(ROOT, "d", "data", "chapters", "test", "MASTERY.md")), "")
+if (r := sd("t-nothing-to-delete")):
+    check("a key with nothing to act on says what it needs", "Pick a chapter" in r["status"], r["status"])
 sd2 = session_steps("d2")
 if (r := sd2("t2-start")):
     check("the tree is the same after a restart", "Tree Chapter Final" in (under(r["tree"], "Test Book") or []) and "Wing" in (under(r["tree"], "Test Book") or []), under(r["tree"], "Test Book"))
@@ -774,6 +789,75 @@ for name, most in (("a", 5), ("b", 3), ("c", 3)):
     except (FileNotFoundError, ValueError):
         n = -1
     check(f"editors: no stray Neovim processes in session {name}", 2 <= n <= most, n)
+
+# Every item of every right-click menu, each change by command, every refusal.
+sm = session_steps("m")
+if sm("m-end"):
+    bare = lambda r: [re.sub(r" \[.*\]$", "", t.replace("> ", "", 1)).strip() for t in r["tree"] if not t.lstrip("> ").startswith("Continue: ")]
+    kids = lambda r, parent: [re.sub(r" \[.*\]$", "", t) for t in (under(r["tree"], parent) or [])]
+    said = lambda r: r["status"].replace("\n", " / ")
+    menu_checks = [
+        ("m-new-section", "menu, book: New section", lambda r: "Part A" in kids(r, "Menu Book")),
+        ("m-new-book", "menu, book: New book", lambda r: "Menu Shelf" in bare(r)),
+        ("m-new-chapter", "menu, section: New chapter here opens it for editing", lambda r: r["focus"] == "ed-mastery" and "in Menu Book › Part A" in said(r)),
+        ("m-chapter-rename", "menu, chapter: Rename", lambda r: "Menu Chapter Two" in kids(r, "Part A") and "Menu Chapter" not in bare(r)),
+        ("m-chapter-move", "menu, chapter: Move to", lambda r: "Menu Chapter Two" in kids(r, "Menu Shelf") and "Menu Chapter Two" not in kids(r, "Part A")),
+        ("m-chapter-quiz-asked", "menu, chapter: Quiz asks one of its topics", lambda r: r["focus"] == "ed-answer" and "question open" in said(r)),
+        ("m-chapter-editing", "menu, chapter: Edit shows its topics", lambda r: r["focus"] == "ed-mastery" and r["app"]["layout"] == "Mastery" and r["app"]["chapter"] == "menu-chapter"),
+        ("m-chapter-opened", "menu, chapter: Open goes to studying it", lambda r: r["focus"] == "ed-answer" and r["app"]["layout"] == "Study" and r["app"]["chapter"] == "menu-chapter"),
+        ("m-chapter-sibling", "menu, chapter: New chapter here lands beside it", lambda r: "in Menu Shelf" in said(r) and r["app"]["chapter"] == "menu-sibling"),
+        ("m-section-rename", "menu, section: Rename keeps what is in it", lambda r: kids(r, "Part B") == ["Menu Inner"] and "Part A" not in bare(r)),
+        ("m-section-move", "menu, section: Move takes what is in it along", lambda r: "Part B" in kids(r, "Menu Shelf") and kids(r, "Part B") == ["Menu Inner"] and kids(r, "Menu Book") == []),
+        ("m-section-quiz-asked", "menu, section: Quiz with nothing finished says so", lambda r: "can be asked yet" in said(r)),
+        ("m-section-delete-full", "menu, section: Delete refuses while it holds a chapter", lambda r: "is not empty" in said(r) and "Part B" in bare(r)),
+        ("m-section-new-section", "menu, section: New section goes inside it", lambda r: "Deep" in kids(r, "Part B")),
+        ("m-section-delete-empty", "menu, section: Delete removes an empty one", lambda r: "Deep" not in bare(r) and "removed" in said(r)),
+        ("m-book-delete-full", "menu, book: Delete refuses while it holds anything", lambda r: "is not empty" in said(r) and "Menu Shelf" in bare(r)),
+        ("m-book-delete-empty", "menu, book: Delete removes an empty one", lambda r: "Menu Book" not in bare(r)),
+        ("m-book-back", "u brings the book back", lambda r: "Menu Book" in bare(r)),
+        ("m-continue-rename", "menu, the chapter you were in: Rename", lambda r: r["tree"][0].lstrip("> ").startswith("Continue: Menu Sibling Two") and "Menu Sibling Two" in kids(r, "Menu Shelf")),
+        ("m-continue-move", "menu, the chapter you were in: Move to", lambda r: "Menu Sibling Two" in kids(r, "Menu Book")),
+        ("m-continue-delete-ask", "menu, the chapter you were in: Delete asks first", lambda r: "Menu Sibling Two" in r["homeConfirm"]),
+        ("m-continue-delete", "and deletes it, keeping it in /removed", lambda r: "Menu Sibling Two" not in bare(r) and r["app"]["removed"] == ["menu-sibling"] and r["app"]["chapter"] in (None, "None")),
+        ("m-restored", "/removed brings it back where it was", lambda r: "Menu Sibling Two" in kids(r, "Menu Book") and r["app"]["removed"] == []),
+        ("c-made", "by command: /book, /section, /move, /rename", lambda r: kids(r, "Command Book") == ["First"] and kids(r, "First") == ["Command Sibling"]),
+        ("c-section-beside", "by command: /section with a bare name goes where the chapter is", lambda r: "Second" in kids(r, "First")),
+        ("c-deleted", "by command: /delete asks, /delete yes does it", lambda r: "Command Sibling" not in bare(r) and r["app"]["removed"] == ["menu-sibling"]),
+        ("c-restored", "by command: /removed 1 brings it back", lambda r: "Command Sibling" in kids(r, "First") and r["app"]["removed"] == []),
+        ("r-book-twice", "refused: a book name already there, whatever its case", lambda r: r["same"] and "already there" in said(r)),
+        ("r-bad-name", "refused: a name with ::", lambda r: r["same"] and "cannot contain" in said(r)),
+        ("r-empty-name", "refused: an empty name", lambda r: r["same"]),
+        ("r-book-twice-cmd", "refused by command: a book already there", lambda r: r["same"] and "already there" in said(r)),
+        ("r-section-nowhere", "refused by command: a section in a book that does not exist", lambda r: r["same"] and "no “Nowhere”" in said(r)),
+        ("r-move-nowhere", "refused by command: a move with no chapter open", lambda r: r["same"]),
+        ("r-into-itself", "refused: a book moved into its own section", lambda r: r["same"] and "inside itself" in said(r)),
+        ("r-book-not-empty", "refused: deleting a book that holds something", lambda r: r["same"] and "is not empty" in said(r)),
+        ("r-rename-clash", "refused: renaming a book to a name already there", lambda r: r["same"] and "already there" in said(r)),
+        ("r-move-cancel", "Esc cancels a move", lambda r: r["same"] and "cancelled" in said(r)),
+        ("r-delete-kept", "any key but y keeps the chapter", lambda r: r["same"] and "Kept" in said(r)),
+        ("r-deleted-name", "refused: a new chapter under a deleted chapter's name", lambda r: "deleted chapter has that name" in said(r) and r["app"]["removed"] == ["menu-inner"]),
+        ("m-end", "after all of it, everything is intact", lambda r: any("Everything is intact" in e for e in r["feed"][-3:]) and r["app"]["removed"] == [] and "Menu Inner" in kids(r, "Part B")),
+    ]
+    for label, name, ok in menu_checks:
+        r = sm(label)
+        try:
+            good = bool(r) and r.get("did", True) is not False and ok(r)
+        except Exception as e:
+            good = False
+        check("chapters view · " + name, good, (said(r), [t for t in r["tree"] if any(w in t for w in ("Menu", "Part", "Command", "Deep", "First", "Second"))]) if r else "step missing")
+    errors = sorted({e for line in open(os.path.join(ROOT, "m", "report.jsonl")) for e in json.loads(line).get("feed", []) if e.startswith("error")})
+    check("chapters view · no error line anywhere in it", not errors, errors[:2])
+else:
+    check("chapters view · the menu lane ran to its end", False, "no m-end step")
+
+# No session, lane or walk may ever crash the app.
+crashed = [os.path.basename(os.path.dirname(f)) for f in sorted(glob.glob(os.path.join(ROOT, "*", "app.log"))) if "panicked at" in open(f, errors="replace").read()]
+check("the app never crashed, in any session or lane", not crashed, crashed)
+
+# The deep lanes, when they ran: editor states against operations, pane pairs, random walks.
+if glob.glob(os.path.join(ROOT, "deep-*")):
+    import check_deep
+    check_deep.run(ROOT, check)
 
 print(f"{count - len(failed)} of {count} end-to-end checks passed")
 for f in failed:

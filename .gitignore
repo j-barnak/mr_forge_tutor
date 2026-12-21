@@ -11,3 +11,4 @@
 # test data on this machine. Not for a public repository.
 /Sample/
 tests/e2e/.probe.js
+__pycache__/

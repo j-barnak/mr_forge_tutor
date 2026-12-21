@@ -46,15 +46,29 @@
   }, true);
 
   // Focus an element that may only be mounted a frame or two from now.
-  window.forgeFocus = (id) => {
+  let focusAsk = 0, focusSeen = 0;
+  window.forgeFocus = (id, n) => {
     let tries = 0;
+    // The app numbers its requests. One that arrives after a later one is dropped, and a newer request
+    // replaces one still waiting for its pane to appear: an older one can never take the keyboard back.
+    if (n !== undefined) {
+      if (n < focusSeen) return;
+      focusSeen = n;
+    }
+    const mine = ++focusAsk;
     const attempt = () => {
+      if (mine !== focusAsk) return;
       const el = document.getElementById(id);
       // A pane that is about to be shown (focus mode, a side pane opening) cannot take focus until it is.
       if (el && el.offsetParent !== null && getComputedStyle(el).visibility !== "hidden") {
         el.focus();
+        // An editor pane can be on screen a moment before it can take the keyboard: keep trying until it has it.
+        if (document.activeElement !== el) {
+          if (tries++ < 120) requestAnimationFrame(attempt);
+          return;
+        }
         if (el.tagName === "TEXTAREA") el.setSelectionRange(el.value.length, el.value.length);
-      } else if (tries++ < 40) requestAnimationFrame(attempt);
+      } else if (tries++ < 120) requestAnimationFrame(attempt);
     };
     attempt();
   };

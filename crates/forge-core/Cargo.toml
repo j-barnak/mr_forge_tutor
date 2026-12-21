@@ -26,3 +26,4 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+proptest = "1"

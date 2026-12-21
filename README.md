@@ -86,7 +86,7 @@ sync, `git`.
 - `m`: move (then pick where, `Enter`) · drag a row onto a book, or between rows to order
 - `r`: rename · `u`: take the last move back
 - `d`: delete a chapter (asks first); `/removed` brings it back whole
-- The first row continues the chapter you were in
+- The first row continues the chapter you were in; `r`, `m`, `d` work on it too
 
 **Never lose anything**
 - Every save of topics or text is kept for good, on every computer that syncs
@@ -115,6 +115,7 @@ sync, `git`.
 - `:next`, `:drill`, `:done`, `:text` … app commands at Vim's `:` line
 - `y` copies to the system clipboard, `p` pastes what you copied; `d` and `c` leave the clipboard alone
 - `/vimrc`: your own settings
+- One text per pane: a split, a tab, help, a terminal or `q:` closes itself, and saving never depends on what Vim is showing
 - Prompt: `Up`/`Down` history, `Ctrl+w` word, `Ctrl+u` line, `Tab` completes
 
 ## Keys
@@ -172,7 +173,16 @@ from Anki and its schedule is never touched.
 
 ```sh
 cargo run                    # the app
-cargo test -p forge-core     # scheduling, parsing, sync, import
+cargo test -p forge-core     # scheduling, parsing, sync, import; random sequences of book and chapter changes
 tests/e2e/run.sh             # drives the real app headless (needs sway and grim)
+QUICK=1 tests/e2e/run.sh     # without the deep lanes
+```
+
+The deep lanes run beside the rest, each in its own window: every state an
+editor can be left in against every operation, every pair of pane actions, and
+seeded random walks over all of it. A failed walk replays exactly:
+
+```sh
+FUZZ_SEEDS="7" FUZZ_STEPS=2000 DEEP_ONLY=1 tests/e2e/run.sh
 mr_forge_fire check-tutor    # one live round against the API with your stored key
 ```

@@ -517,7 +517,7 @@ fn ExcerptView() -> Element {
                         // A finished chapter is never left without its text: what was there comes back.
                         if had && !has && !app.is_wip(&slug) {
                             let last = app.history().latest(&crate::app::text_name(&slug)).map(|(_, text)| text);
-                            if let (Some(text), Some(c)) = (last, app.ed_excerpt.peek().clone()) {
+                            if let (Some(text), Some(c)) = (last, app.live(app.ed_excerpt)) {
                                 spawn(async move {
                                     if c.set_text(&text).await.is_ok() {
                                         app.note("A chapter needs its text: its topics are checked against it. The text was put back. `/wip` first if you mean to replace it.");
@@ -643,7 +643,7 @@ fn CardsView() -> Element {
         list.set(false);
         vetting.set(false);
         app.focus(Pane::Cards);
-        if let (Some(c), Some(card)) = (app.ed_cards.peek().clone(), card.and_then(|i| all.get(i).cloned())) {
+        if let (Some(c), Some(card)) = (app.live(app.ed_cards), card.and_then(|i| all.get(i).cloned())) {
             spawn(async move {
                 let _ = c.command(&format!("normal! {}Gzz", card.front_line + 2)).await;
             });
@@ -1356,7 +1356,15 @@ struct HomeUi {
 /// What the menu offers for a row: (label, key, action).
 fn home_menu(row: Option<&HomeRow>) -> Vec<(&'static str, &'static str, &'static str)> {
     match row.map(|r| r.kind) {
-        Some(0) => vec![("Continue", "Enter", "open"), ("Edit", "e", "edit"), ("New book", "B", "book")],
+        Some(0) => vec![
+            ("Continue", "Enter", "open"),
+            ("Edit", "e", "edit"),
+            ("Quiz", "q", "quiz"),
+            ("Move to…", "m", "move"),
+            ("Rename", "r", "rename"),
+            ("Delete", "d", "delete"),
+            ("New book", "B", "book"),
+        ],
         Some(1) | Some(2) => vec![
             ("New chapter here", "a", "chapter"),
             ("New section", "s", "section"),
@@ -1408,12 +1416,13 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
         ("section", _) => app.say("A section goes in a book: pick a book first, or B makes one"),
         ("chapter", r) => name_it(Ask::Chapter(r.filter(|r| matches!(r.kind, 1..=3)).map(|r| r.path.clone()).unwrap_or_default()), ""),
         ("rename", Some(r)) if kind == 1 || kind == 2 => name_it(Ask::RenameShelf(r.path.clone()), &r.name),
-        ("rename", Some(r)) if kind == 3 => name_it(Ask::RenameChapter(r.slug.clone()), &r.name),
-        ("move", Some(r)) if matches!(kind, 1..=3) => {
-            carry.set(Some(r.item.clone()));
+        // The chapter you were in, shown first, is that chapter: everything works on it there too.
+        ("rename", Some(r)) if kind == 3 || kind == 0 => name_it(Ask::RenameChapter(r.slug.clone()), &r.name),
+        ("move", Some(r)) if matches!(kind, 0..=3) => {
+            carry.set(Some(if kind == 0 { format!("c:{}", r.slug) } else { r.item.clone() }));
             app.say(&format!("Moving {} · j k choose a book or section · Enter puts it there · Esc cancels", r.name));
         }
-        ("delete", Some(r)) if kind == 3 => confirm.set(Some(r.slug.clone())),
+        ("delete", Some(r)) if kind == 3 || kind == 0 => confirm.set(Some(r.slug.clone())),
         ("delete", Some(r)) if kind == 1 || kind == 2 => {
             let path = r.path.clone();
             session::go(app, async move { session::remove_shelf(app, &path).await });
@@ -1422,7 +1431,7 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
             let path = r.path.clone();
             session::go(app, async move { session::quiz(app, &path).await });
         }
-        ("quiz", Some(r)) if kind == 3 => {
+        ("quiz", Some(r)) if kind == 3 || kind == 0 => {
             let slug = r.slug.clone();
             session::go(app, async move {
                 if session::open_chapter(app, &slug).await {
@@ -1432,8 +1441,8 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
             });
         }
         ("undo", _) => session::go(app, session::undo_tree(app)),
-        ("up" | "down", Some(r)) if matches!(kind, 1..=3) => {
-            let (item, by) = (r.item.clone(), if what == "up" { -1 } else { 1 });
+        ("up" | "down", Some(r)) if matches!(kind, 0..=3) => {
+            let (item, by) = (if kind == 0 { format!("c:{}", r.slug) } else { r.item.clone() }, if what == "up" { -1 } else { 1 });
             session::go(app, async move { session::nudge(app, &item, by).await });
         }
         ("cards", Some(r)) if kind == 3 || kind == 0 => {
@@ -1443,6 +1452,8 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
             pick.set(None);
             app.focus(Pane::Cards);
         }
+        // Never silent: a key that has nothing to act on says what it needs.
+        ("delete" | "rename" | "move" | "quiz" | "open" | "edit" | "up" | "down" | "cards", _) => app.say("Pick a chapter, a book or a section first · j k move"),
         _ => {}
     }
 }
@@ -1940,6 +1951,11 @@ fn Palette() -> Element {
 pub fn Shell() -> Element {
     let app = use_context::<App>();
     let side = (app.side)();
+    // Whatever closed a side pane, the keyboard does not stay behind in it.
+    use_effect(move || {
+        let _ = ((app.focus)(), (app.side)(), (app.layout)(), (app.excerpt_edit)());
+        app.mend_focus();
+    });
     let cfg = app.cfg.read().clone();
     let mastery = (app.layout)() == Layout::Mastery;
     // Editing shows one half of the chapter above the tutor: the topics, or (`texting`) its text.

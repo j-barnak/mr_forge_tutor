@@ -37,21 +37,26 @@ pub fn NvimPane(
     on_cursor: Option<EventHandler<usize>>,
     on_command: Option<EventHandler<String>>,
 ) -> Element {
+    let app = use_context::<crate::app::App>();
     let mut error = use_signal(|| None::<String>);
     // The running editor, so it can be told to quit when the pane goes away.
     let mut running = use_signal(|| None::<NvimClient>);
-    let draft_on_drop = draft_path(&file);
     use_drop(move || {
         if let Some(client) = running.peek().clone() {
             tokio::spawn(async move {
-                let _ = client.command("silent! wall | qall!").await;
+                let saved = client.save_checked().await.is_ok();
+                client.retire();
+                let _ = client.command("qall!").await;
                 // Everything is on disk, so the safety copy has done its job.
-                let _ = std::fs::remove_file(&draft_on_drop);
+                if saved {
+                    let _ = std::fs::remove_file(draft_path(&client.file()));
+                }
             });
         }
     });
     let dom_id = id.clone();
-    let draft = draft_path(&file);
+    // The pane may be shown another file later; a restart continues with that one.
+    let mut file = file;
 
     use_hook(move || {
         spawn(async move {
@@ -77,33 +82,37 @@ pub fn NvimPane(
                 running.set(Some(client.clone()));
                 // Unsaved text from a session that ended badly (crash, power cut) comes back.
                 let on_disk = std::fs::read_to_string(&file).unwrap_or_default();
-                if let Ok(lost) = std::fs::read_to_string(&draft) {
+                if let Ok(lost) = std::fs::read_to_string(draft_path(&file)) {
                     if lost.trim_end() != on_disk.trim_end() && !lost.trim().is_empty() && client.restore_unsaved(&lost).await.is_ok() {
                         if let Some(h) = on_recovered { h.call(()) }
                     }
                 }
                 on_ready.call(client.clone());
                 // The newest unsaved text, written to a safety copy at most every second.
-                let mut unsaved: Option<String> = None;
+                let mut unsaved: Option<(String, PathBuf)> = None;
                 let mut tick = tokio::time::interval(std::time::Duration::from_millis(1000));
                 loop {
                     tokio::select! {
                         _ = tick.tick() => {
-                            if let Some(text) = unsaved.take() {
-                                let _ = forge_core::safe::write_atomic(&draft, text);
+                            if let Some((text, of)) = unsaved.take() {
+                                if !of.as_os_str().is_empty() {
+                                    let _ = forge_core::safe::write_atomic(&draft_path(&of), text);
+                                }
                             }
                         }
                         event = rx.recv() => match event {
                             Some(NvimEvent::Redraw(ev)) => {
                                 let _ = eval.send(json!({ "t": "redraw", "ev": ev }));
                             }
-                            Some(NvimEvent::Text(text)) => {
-                                unsaved = Some(text.clone());
+                            Some(NvimEvent::Text(text, of)) => {
+                                unsaved = Some((text.clone(), of));
                                 if let Some(h) = on_text { h.call(text) }
                             }
-                            Some(NvimEvent::Saved(auto)) => {
-                                unsaved = None;
-                                let _ = std::fs::remove_file(&draft);
+                            Some(NvimEvent::Saved(auto, of)) => {
+                                if unsaved.as_ref().is_some_and(|(_, f)| *f == of) {
+                                    unsaved = None;
+                                }
+                                let _ = std::fs::remove_file(draft_path(&of));
                                 if let Some(h) = on_saved { h.call(auto) }
                             }
                             Some(NvimEvent::VimrcError(problem)) => {
@@ -113,9 +122,12 @@ pub fn NvimPane(
                                 }
                             }
                             Some(NvimEvent::SaveFailed(why)) => {
-                                let line = why.lines().last().unwrap_or(&why).trim().to_string();
-                                if let Some(h) = on_problem {
-                                    h.call(format!("Could not save what you are typing. It is still in the editor, and nothing saved earlier was lost. Free some disk space, then `:w`.\n\n`{line}`"))
+                                // The quiet save could not; the thorough one (which can write the file itself) tries before anything is said.
+                                if client.save_checked().await.is_err() {
+                                    let line = why.lines().last().unwrap_or(&why).trim().to_string();
+                                    if let Some(h) = on_problem {
+                                        h.call(format!("Could not save what you are typing. It is still in the editor, and nothing saved earlier was lost. Free some disk space, then `:w`.\n\n`{line}`"))
+                                    }
                                 }
                             }
                             Some(NvimEvent::Cursor(line)) => {
@@ -124,7 +136,16 @@ pub fn NvimPane(
                             Some(NvimEvent::Command(cmd)) => {
                                 if let Some(h) = on_command { h.call(cmd) }
                             }
-                            Some(NvimEvent::Exited) | None => break,
+                            Some(NvimEvent::Say(text)) => app.say(&text),
+                            Some(NvimEvent::Stray(text)) => {
+                                if let Some(h) = on_problem {
+                                    h.call(format!("Something was typed outside this pane's text, so it was not saved anywhere. Here it is:\n\n```\n{text}\n```"))
+                                }
+                            }
+                            Some(NvimEvent::Exited) | None => {
+                                file = client.file();
+                                break;
+                            }
                         },
                         msg = eval.recv::<Value>() => {
                             let Ok(msg) = msg else { return };

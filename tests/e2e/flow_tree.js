@@ -170,6 +170,38 @@ window.forgeFlow(async ({ wait, $, snap, key, alt, keys, prompt, mouse, pick, na
   key("d");
   await wait(900);
   snap("t-empty-book-gone");
+  // A chapter just made is shown first in the list, as the one to continue. Rename, move and delete work on that row too.
+  const top = async () => { await home(); for (let i = 0; i < 90; i++) { key("k"); await wait(15); } await wait(200); };
+  await home();
+  key("n");
+  await name("test", 2500);
+  await keys("A topic of the test chapter?");
+  key("Escape");
+  await wait(400);
+  await top();
+  snap("t-test-made");
+  key("r");
+  await name("test two", 1500);
+  await top();
+  snap("t-continue-renamed");
+  key("m");
+  await wait(400);
+  await pick("Test Book", "book");
+  key("Enter");
+  await wait(1200);
+  await top();
+  snap("t-continue-moved");
+  key("d");
+  await wait(600);
+  snap("t-continue-delete-ask");
+  key("y");
+  await wait(1200);
+  snap("t-continue-deleted");
+  // A key with nothing to act on says so.
+  await pick("Unfiled");
+  key("d");
+  await wait(400);
+  snap("t-nothing-to-delete");
   await prompt("/remote " + window.FORGE_E2E_REMOTE, 5000);
   snap("t-synced");
 });
