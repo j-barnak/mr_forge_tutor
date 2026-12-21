@@ -170,6 +170,32 @@ pub enum Event {
         chapter: String,
         wip: bool,
     },
+    /// A book (one level) or a section inside one exists, or was taken away while empty.
+    Shelf {
+        path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
+    },
+    /// A book or section renamed or moved, with everything in it.
+    ShelfMoved {
+        from: String,
+        to: String,
+    },
+    /// Where a chapter sits: its book and sections, joined with `::`. Empty is unfiled.
+    ChapterPlaced {
+        chapter: String,
+        path: String,
+    },
+    /// A chapter put on the Removed list, or brought back from it. Nothing is erased.
+    ChapterRemoved {
+        chapter: String,
+        removed: bool,
+    },
+    /// The learner's own order of what sits directly under a book or section.
+    Ordered {
+        parent: String,
+        items: Vec<String>,
+    },
     AnkiSent {
         note_id: i64,
         deck: String,

@@ -25,6 +25,19 @@ def jl(path):
     return out
 
 
+def versions(data, name, note=None):
+    """Texts kept in the history of versions under `data` for `name` (optionally with a note)."""
+    out = []
+    for f in glob.glob(os.path.join(data, "history", "*.jsonl")):
+        for e in jl(f):
+            if e.get("name") == name and (note is None or e.get("note") == note):
+                try:
+                    out.append(open(os.path.join(data, "history", "texts", e["hash"])).read())
+                except FileNotFoundError:
+                    pass
+    return out
+
+
 FIRST, FIRST_TEXT = "comparch-14-2-transistors/D1", "semi conductor"
 
 
@@ -72,7 +85,7 @@ if (r := step("start")):
 if (r := step("home-opened")) and (h := step("home-moved")):
     check("Enter on Home switches chapter and lands on the answer sheet", r["focus"] == "ed-answer" and r["panes"] == 2 and "MSP430" in r["status"], (r["focus"], r["panes"], r["status"]))
 if (r := step("home-filtered")):
-    check("Home filter narrows the list", "1 chapters" in r["side"] and "Transistors" in r["side"], r["side"][:200])
+    check("Home filter narrows the list", "1 chapter" in r["side"] and "Transistors" in r["side"], r["side"][:200])
 if (r := step("home-back")):
     check("back to the first chapter with its text intact", "Lecture 14.2" in r["heads"][0] and "semi conductor" in r["mastery"], r["heads"][0])
 if (r := step("switch-away")) and (b := step("home-back")):
@@ -198,8 +211,8 @@ if (r := step("card-opened")):
 if (r := step("card-bullet")):
     check("Alt+c makes a card from the bullet under the cursor", r["focus"] == "ed-cards" and "Is a second bullet started for me?" in r["cards"] and "Source: e2e-chapter/D2" in r["cards"], (r["focus"], r["cards"][-300:]))
 if (r := step("new-chapter")):
-    check("/mastery <title> opens a new chapter in mastery mode, as work in progress", r["heads"][0].startswith("1 Topics · E2E Chapter") and "work in progress" in r["heads"][0] and r["focus"] == "ed-mastery" and "mastery" in r["layout"] and r["panes"] == 3 and any(h.startswith("4 Excerpt") for h in r["heads"]), (r["heads"], r["layout"], r["panes"]))
-    check("editing shows the chapter text beside the topics, ready to edit", "what your topics are checked against" in " ".join(r["heads"]) and r["excerptEditor"].strip() != "", (r["heads"], r["excerptEditor"][:80]))
+    check("/mastery <title> opens a new chapter in mastery mode, as work in progress", r["heads"][0].startswith("1 Topics · E2E Chapter") and "work in progress" in r["heads"][0] and r["focus"] == "ed-mastery" and "mastery" in r["layout"] and r["panes"] == 2 and not any(h.startswith("4 Excerpt") for h in r["heads"]), (r["heads"], r["layout"], r["panes"]))
+    check("editing is two panes: the topics on top, the tutor below", r["panes"] == 2 and "texting" not in r["layout"] and r["excerptEditor"] == "", (r["panes"], r["layout"]))
     check("template shown and the editor is ready to type", "## Topics" in r["mastery"] and "INSERT" in r["status"], (r["mastery"][:200], r["status"]))
     check("status message is cleared by the next command", "Anki" not in r["status"], r["status"])
 if (r := step("mastery-typed")):
@@ -214,13 +227,25 @@ if (r := step("no-text-drill")):
 if (r := step("done-no-text")):
     check("a chapter cannot be finished without its text", "Not finished yet: this chapter has no text" in r["log"][-1] and "work in progress" in r["heads"][0], (r["log"][-1], r["heads"][0]))
 if (r := step("pasted")):
-    check("/paste puts the clipboard in as the chapter text", "Chapter text set" in r["status"] and "Clipboard chapter text for the e2e check." in r["excerptEditor"] and "E2E Chapter" in r["excerptEditor"] and "needs text" not in r["heads"][0], (r["status"], r["excerptEditor"][:160], r["heads"][0]))
+    check("/paste puts the clipboard in as the chapter text", "Chapter text set" in r["status"] and "Clipboard chapter text for the e2e check." in open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read() and open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read().startswith("# E2E Chapter") and "needs text" not in r["heads"][0], (r["status"], r["heads"][0]))
 if (r := step("paste-asks")):
-    check("/paste asks before replacing text that is there", "already has text" in r["log"][-1] and "Clipboard chapter text" in r["excerptEditor"], r["log"][-1])
+    check("/paste asks before replacing text that is there", "already has text" in r["log"][-1] and open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read().count("Clipboard chapter text") == 1, r["log"][-1])
 if (r := step("text-added")):
+    check("/text is two panes: the chapter text on top, the tutor below", r["panes"] == 2 and "texting" in r["layout"] and "Clipboard chapter text" in r["excerptEditor"], (r["panes"], r["layout"], r["excerptEditor"][:80]))
     check("/text puts the cursor in the chapter text and :w saves it", r["focus"] == "ed-excerpt" and "Text saved" in r["status"] and "proves the app works end to end" in open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read(), (r["focus"], r["status"]))
 if (r := step("text-emptied")):
     check("emptying a finished chapter's text is refused and the text put back", "A chapter needs its text" in " ".join(r["log"][-2:]) and "proves the app works end to end" in r["excerptEditor"] and "proves the app works end to end" in open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read(), (r["log"][-1], r["excerptEditor"][:120]))
+if (r := step("vim-q")):
+    check("Vim: :q leaves editing and the app stays open", "mastery" not in r["layout"] and r["panes"] == 2 and r["focus"] == "ed-answer", (r["layout"], r["panes"], r["focus"]))
+if (r := step("vim-ex")):
+    check("Vim: an app command typed at Vim's : line runs", "mastery" in r["layout"] and r["focus"] == "ed-mastery", (r["layout"], r["focus"]))
+if (r := step("prompt-up")) and (c := step("prompt-clear")):
+    check("prompt: Up brings back the last command and Ctrl+u clears the line", r["input"].startswith("/") and c["input"] == "", (r["input"], c["input"]))
+if (r := step("export")):
+    out = glob.glob(os.path.join(W, "exports", "mr-forge-fire-*.tar.gz"))
+    import tarfile
+    names = tarfile.open(out[0]).getnames() if out else []
+    check("/export writes one archive with chapters, history and cards, and nothing else", "Exported" in r["log"][-1] and "chapters/e2e-chapter/EXCERPT.md" in names and "chapters/e2e-chapter/MASTERY.md" in names and any(n.startswith("log/") for n in names) and "CARDS.md" in names and not any(n.startswith((".git", "storage", "ANSWER")) for n in names), (r["log"][-1][:120], len(names)))
 if (r := step("wip-not-asked")):
     check("a chapter in progress is not asked", "work in progress" in r["log"][-1] and r["question"] == "", r["log"][-1])
 if (r := step("wip-saved")):
@@ -252,16 +277,16 @@ if (r := step("focus-on")):
 if (r := step("focus-prompt")):
     check("in focus mode the command line takes the window when called", r["focus"] == "prompt" and r["panes"] == 1 and "/" in (r.get("input") or "/"), (r["focus"], r["panes"]))
 if (r := step("focus-off")):
-    check("/focus again returns", "zoom" not in r["layout"] and r["panes"] == 3, (r["layout"], r["panes"]))
+    check("/focus again returns", "zoom" not in r["layout"] and r["panes"] == 2, (r["layout"], r["panes"]))
 if (r := step("history-two")):
     check("each save adds a version", "3 topics" in r["log"][-1] and "2 topics" in r["log"][-1], r["log"][-1])
 if (r := step("history-restored")):
     check("an earlier version comes back, and the replaced text is kept", "Brought back the version" in r["status"] and "A topic I will regret" not in r["mastery"] and "Is a second bullet started for me?" in r["mastery"], (r["status"], r["mastery"][-200:]))
-    kept = glob.glob(os.path.join(W, "config", "mr_forge_fire", "history", "chapters_e2e-chapter_MASTERY.md", "*"))
-    check("the replaced text is still in history", any("A topic I will regret" in open(k).read() for k in kept), kept)
+    kept = versions(os.path.join(W, "data"), "chapters/e2e-chapter/MASTERY.md")
+    check("the replaced text is still in history", any("A topic I will regret" in k for k in kept), len(kept))
     text = open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read()
-    kept = glob.glob(os.path.join(W, "config", "mr_forge_fire", "history", "chapters_e2e-chapter_EXCERPT.md", "*"))
-    check("the chapter text goes back with its topics, and what it replaced is kept", "Regretted text line." not in text and "proves the app works end to end" in text and any("Regretted text line." in open(k).read() for k in kept), (text[-120:], len(kept)))
+    kept = versions(os.path.join(W, "data"), "chapters/e2e-chapter/EXCERPT.md")
+    check("the chapter text goes back with its topics, and what it replaced is kept", "Regretted text line." not in text and "proves the app works end to end" in text and any("Regretted text line." in k for k in kept), (text[-120:], len(kept)))
 if (r := step("refined")):
     check("part of a name reopens the chapter instead of making a new one", "Topics · E2E Chapter" in r["heads"][0] and not os.path.exists(os.path.join(W, "data-first", "chapters", "e2e-chap")), r["heads"][0])
     check("a question added to a finished chapter joins the rotation on save", "Topics: 1 new" in r["status"] and "A question added weeks later?" in r["mastery"] and "- - " not in r["mastery"], (r["status"].replace("\n", " / "), r["mastery"][-160:]))
@@ -269,8 +294,12 @@ if (r := step("tagged")):
     check("/tag files the chapter and retags its topics", "Filed under OS › OSTEP › IO" in r["status"] and "Tags: OS::OSTEP::IO" in r["mastery"], (r["status"].replace("\n", " / "), r["mastery"][:60]))
 if (r := step("tree")):
     side = r["side"].lower()
-    check("chapters are a tree: subject, then book, then chapters", "ostep › io" in side and side.index("os\n") < side.index("ostep › io") < side.index("e2e chapter") and "firmware" in side and "intel › portio" in side, r["side"][:400])
-    check("a subject shows what is proven under it", any(l.strip().lower() == "firmware" and "/" in nxt for l, nxt in zip(r["side"].split("\n"), r["side"].split("\n")[1:])), r["side"][:300])
+    t = [l.replace("> ", "") for l in r["tree"]]
+    at = lambda name: next((i for i, l in enumerate(t) if l.strip().startswith(name)), -1)
+    check("chapters are a tree: book, then sections, then chapters", at("OS") >= 0 and t[at("OS") + 1] == "  OSTEP" and t[at("OS") + 2] == "    IO" and t[at("OS") + 3].startswith("      E2E Chapter") and "Firmware" in t and "  Intel" in t and "    PortIO" in t, t[:40])
+    lines = r["side"].split("\n")
+    check("a book shows what is proven under it", any(l.strip().lower() == "firmware" and any("/" in n for n in lines[i + 1:i + 3]) for i, l in enumerate(lines)), r["side"][:300])
+    check("the chapter you were in is first, one Enter away", r["tree"][0].startswith("> Continue: E2E Chapter"), r["tree"][:3])
 if (r := step("study-again")):
     check("Alt+m returns to studying: answer and tutor only", "mastery" not in r["layout"] and r["panes"] == 2, (r["layout"], r["panes"]))
 if (r := step("drill-tag")):
@@ -283,9 +312,12 @@ if (r := step("goal-drilled")):
 if (r := step("goal-deleted")):
     check("goal removed", "Goal g5 removed" in log(r) and "g5" not in r["log"][-1].split("g4")[-1], r["log"][-1][-200:])
 if (r := step("excerpt-edit")):
-    check("excerpt edits in its own pane", r["focus"] == "ed-excerpt" and r["panes"] == 3 and any(h.startswith("4 Excerpt") and "editing" in h for h in r["heads"]), (r["focus"], r["heads"]))
+    check("/excerpt is two panes: the chapter text to write in, the tutor below", r["focus"] == "ed-excerpt" and r["panes"] == 2 and "texting" in r["layout"] and r["excerptEditor"].strip() != "", (r["focus"], r["panes"], r["layout"]))
 if (r := step("excerpt-read")):
-    check("saved excerpt is rendered for reading", "The e2e excerpt body." in r["side"] and r["focus"] == "side-excerpt", r["side"][:200])
+    check("/mastery from the text is two panes again: the topics on top, the tutor below", r["focus"] == "ed-mastery" and r["panes"] == 2 and "texting" not in r["layout"] and "mastery" in r["layout"] and r["mastery"].strip() != "", (r["focus"], r["panes"], r["layout"]))
+    check("the text written in /excerpt was saved", "The e2e excerpt body." in open(os.path.join(W, "data-first", "chapters", "e2e-chapter", "EXCERPT.md")).read(), "")
+if (r := step("halves-keys")):
+    check("in editing, Ctrl+l shows the text and Ctrl+h the topics, one at a time", r["there"] == ["ed-excerpt", 2] and r["back"] == ["ed-mastery", 2], (r["there"], r["back"]))
 if (r := step("switched")):
     check("switching chapter swaps the Topics pane", "Lecture 14.2" in r["heads"][0] and "semi conductor" in r["mastery"], r["heads"][0])
 if (r := step("switched-back")):
@@ -553,6 +585,7 @@ if (r := step("c-synced")):
     check("sync: a change made on the second computer is sent", "synced" in r["status"] and "Edited on the second computer?" in r["mastery"], (r["status"].replace("\n", " / "), r["mastery"][-120:]))
 s2 = session_steps("a2")
 if (r := s2("a2-start")):
+    check("sync: starting the app syncs, and says so", "Synced at start" in r["status"] or "edited on this computer and on another" in "\n".join(r["log"]), r["status"])
     whole = "\n".join(r["log"])
     check("sync: a line changed on both computers is reported at start", "edited on this computer and on another" in whole, r["log"][-2:])
     check("sync: the report is not an error and sync still works", "sync failed" not in r["status"], r["status"].replace("\n", " / "))
@@ -561,8 +594,8 @@ if (r := s2("a2-open")):
     check("sync: no merge markers reach the text", "<<<<<<<" not in r["mastery"] and ">>>>>>>" not in r["mastery"], r["mastery"][-160:])
 if (r := s2("a2-history")):
     check("sync: the other computer's version is in history", "other computer" in r["log"][-1], r["log"][-1])
-    other = [f for f in glob.glob(os.path.join(ROOT, "a", "config", "mr_forge_fire", "history", "*", "*other-computer*"))]
-    check("sync: that version holds the other computer's line", any("Edited on the second computer?" in open(f).read() for f in other), other)
+    other = versions(os.path.join(ROOT, "a", "data"), "chapters/e2e-chapter/MASTERY.md", "other computer")
+    check("sync: that version holds the other computer's line", any("Edited on the second computer?" in t for t in other), len(other))
 if (r := s2("a2-synced")):
     check("sync: a second sync is clean", r["log"][-1].strip() in ("note: up to date", "note: synced", "note: pushed", "note: pulled; nothing to push"), r["log"][-1])
     check("sync: the shared copy now has this computer's line", "Edited on the first computer?" in git_show(os.path.join(ROOT, "a", "remote.git"), "chapters/e2e-chapter/MASTERY.md"), "")
@@ -577,13 +610,25 @@ if (r := s3("a3-start")):
     check("crash: unsaved text from the safety copy is brought back and said so", "Recovered from the safety copy?" in r["mastery"] and "were brought back" in whole, r["log"][-3:])
     check("crash: unsaved chapter text is brought back too", "Recovered chapter text." in r["excerptEditor"] and "Unsaved excerpt text" in whole, (r["excerptEditor"][-120:], r["log"][-3:]))
     lost, title = read("a", "broken-pair").split("\n")
-    check("a chapter that lost its text is named at start and its topics wait", lost.split("-")[0] in whole.lower() and "needs text" in whole and "Not asked until repaired" in whole, [l for l in r["log"] if "needs text" in l][:1] or r["log"][-3:])
+    put_back = [l for l in r["log"] if "put back from the last version kept" in l]
+    check("a finished chapter that lost its text gets it back at start, and is told", bool(put_back) and "(text)" in put_back[0] and put_back[0].count("(text)") == 1, put_back or r["log"][-3:])
+    try:
+        lt = json.load(open(os.path.join(ROOT, "a", "lost-topics.json")))
+    except FileNotFoundError:
+        lt = {"gone": "", "cut": "", "texts": {}, "lost_text": ""}
+    now = lambda c, f="MASTERY.md": read("a", "data", "chapters", c, f)
+    check("topics deleted from disk are put back exactly", lt["gone"] != "" and now(lt["gone"]) == lt["texts"].get(lt["gone"]), now(lt["gone"])[:80])
+    check("topics cut to nothing on disk are put back exactly", lt["cut"] != "" and now(lt["cut"]) == lt["texts"].get(lt["cut"]), now(lt["cut"])[:80])
+    check("the lost chapter text is back, word for word", lt["lost_text"] != "" and now(lost, "EXCERPT.md") == lt["lost_text"], now(lost, "EXCERPT.md")[:80])
+    check("each repair is said in plain words", bool(put_back) and put_back[0].count("(topics)") == 2, put_back)
+if (r := s3("a3-verify")):
+    v = r["log"][-1]
+    check("/verify says in plain words that everything is intact", "Everything is intact" in v and "chapters: topics and text are on disk" in v and "matched their checksum" in v and "Backups:" in v, v)
     check("damage: unreadable settings fall back to defaults and say so", "settings could not be read" in whole, r["log"][-3:])
     check("damage: a torn history record is skipped and said so", "of study history could not be read" in whole, r["log"][-3:])
     check("damage: the app still opens the chapter", "Topics · E2E Chapter" in r["heads"][0], r["heads"][0])
 check("damage: the unreadable settings are set aside, not thrown away", os.path.exists(os.path.join(ROOT, "a", "data", "config.damaged.json")), "")
 if (r := s3("a3-drill")):
-    check("a chapter without its text is never drilled", not r["question"].startswith(read("a", "broken-pair").split("\n")[0] + "/"), r["question"][:80])
     check("damage: studying works afterwards", r["question"] != "", r["log"][-1])
 if (r := s3("a3-synced")):
     check("damage: sync works afterwards", "sync failed" not in r["status"] and not r["log"][-1].startswith("error"), r["log"][-1])
@@ -592,6 +637,136 @@ check("two copies: a second window says the app is already open", "already open"
 check("two copies: a command-line import is refused while the app is open", read("a3", "second-import.status").strip() not in ("", "0") and "open" in read("a3", "second-import.log"), read("a3", "second-import.log")[-200:])
 bad = [f for f in glob.glob(os.path.join(ROOT, "*", "data", "**", "*"), recursive=True) if os.path.isfile(f) and ("<<<<<<< " in open(f, errors="replace").read() or ".tmp-" in f)]
 check("no file is left with merge markers or half written", not bad, bad)
+
+# Books, sections and chapters (session d, then a later start of it).
+# Nothing is lost: the versions travel with sync, and a backup is made apart from both.
+hist = subprocess.run(["git", "--git-dir", os.path.join(ROOT, "a", "remote.git"), "ls-tree", "-r", "--name-only", "main", "history"], capture_output=True, text=True).stdout.split()
+check("the history of versions is pushed with everything else", sum(1 for f in hist if f.startswith("history/texts/")) >= 46 and any(f.endswith(".jsonl") for f in hist), len(hist))
+texts = glob.glob(os.path.join(ROOT, "a", "data", "history", "texts", "*"))
+import hashlib
+check("every kept version is stored under its own checksum", len(texts) >= 46 and all(hashlib.sha256(open(t, "rb").read()).hexdigest() == os.path.basename(t) for t in texts), len(texts))
+check("a backup archive is made apart from the data folder", len(glob.glob(os.path.join(ROOT, "a", "backups", "mr-forge-fire-*.tar.gz"))) == 1, glob.glob(os.path.join(ROOT, "a", "backups", "*")))
+check("the old per-computer history folder is no longer written", not os.path.isdir(os.path.join(ROOT, "a", "config", "mr_forge_fire", "history")), "")
+sd = session_steps("d")
+clean = lambda rows: [l.replace("> ", "", 1) if l.lstrip().startswith("> ") else l for l in rows]
+def under(rows, parent):
+    """Names directly under `parent` in a tree as shown."""
+    rows = clean(rows)
+    at = next((i for i, l in enumerate(rows) if l.strip() == parent), -1)
+    if at < 0:
+        return None
+    depth = len(rows[at]) - len(rows[at].lstrip())
+    out = []
+    for l in rows[at + 1:]:
+        d = len(l) - len(l.lstrip())
+        if d <= depth:
+            break
+        if d == depth + 2:
+            out.append(l.strip())
+    return out
+TREE_TOPICS = ("d", "data", "chapters", "tree-chapter-one", "MASTERY.md")
+if (r := sd("t-start")):
+    t = clean(r["tree"])
+    check("tree: imported chapters arrive under their books", any(l == "OS" for l in t) or sum(1 for l in t if not l.startswith(" ")) >= 3, t[:12])
+    check("tree: the chapter you were in is the first row", r["tree"][0].startswith("> Continue: "), r["tree"][:2])
+if (r := sd("t-book")):
+    check("B makes a book that exists before any chapter", "Test Book" in clean(r["tree"]) and under(r["tree"], "Test Book") == [] and "Book “Test Book” made" in r["status"], (r["status"].replace("\n", " / "), [l for l in r["tree"] if "Test" in l]))
+if (r := sd("t-book-twice")):
+    check("the same name twice is refused", "already there" in r["status"] and sum(1 for l in clean(r["tree"]) if l.lower() == "test book") == 1, r["status"].replace("\n", " / "))
+if (r := sd("t-section")):
+    check("s makes a section in the book", under(r["tree"], "Test Book") == ["Part One"], under(r["tree"], "Test Book"))
+if (r := sd("t-chapter")):
+    check("a starts a chapter there, in editing, filed under it", "mastery" in r["layout"] and r["focus"] == "ed-mastery" and "Tags: Test Book::Part One" in r["mastery"] and "in Test Book › Part One" in r["status"], (r["layout"], r["focus"], r["mastery"][:60], r["status"].replace("\n", " / ")))
+if (r := sd("t-done")):
+    check("the new chapter is finished as a pair", "Finished · 1 topics in rotation" in r["status"], r["status"].replace("\n", " / "))
+if (r := sd("t-home")):
+    check("Home shows it in its section", under(r["tree"], "Part One") == ["Tree Chapter One"] and r["tree"][0] == "> Continue: Tree Chapter One", (r["tree"][0], under(r["tree"], "Part One")))
+if (r := sd("t-quiz")):
+    check("q on a book quizzes what is in it", r["question"].startswith("tree-chapter-one/") and r["focus"] == "ed-answer", (r["question"][:60], r["focus"], r["status"].replace("\n", " / ")))
+if (r := sd("t-book-not-empty")):
+    check("a book that holds something is not deleted", "is not empty" in r["status"] and "Test Book" in clean(r["tree"]), r["status"].replace("\n", " / "))
+if (r := sd("t-section-renamed")):
+    check("renaming a section takes its chapter along", under(r["tree"], "Part 1") == ["Tree Chapter One"] and "Part One" not in clean([l.strip() for l in r["tree"]]), r["tree"][:8])
+    check("the open chapter's topics follow the rename", "Tags: Test Book::Part 1" in r["mastery"], r["mastery"][:60])
+if (r := sd("t-carrying")):
+    check("m picks a row up and says how to put it down", "Moving Tree Chapter One" in r["status"] and "Enter" in r["side"].split("Moving")[-1], r["status"].replace("\n", " / "))
+if (r := sd("t-moved")):
+    check("Enter on a book puts the carried chapter there", "Tree Chapter One" in (under(r["tree"], "Test Book") or []) and under(r["tree"], "Part 1") == [], (under(r["tree"], "Test Book"), r["status"].replace("\n", " / ")))
+if (r := sd("t-undone")):
+    check("u takes the move back", under(r["tree"], "Part 1") == ["Tree Chapter One"] and "Taken back" in r["status"], (under(r["tree"], "Part 1"), r["status"].replace("\n", " / ")))
+if (r := sd("t-drag-marks")):
+    check("a drag highlights where it would drop", any("drop-into" in m for m in r["marks"] or []), r["marks"])
+if (r := sd("t-dragged-in")):
+    check("dragging a section onto another moves it there with what is in it", under(r["tree"], "Part 1") == ["MSP430", "Tree Chapter One"] and len(under(r["tree"], "MSP430") or []) >= 1, (under(r["tree"], "Part 1"), under(r["tree"], "MSP430"), r["status"].replace("\n", " / ")))
+if (r := sd("t-dragged-chapter")):
+    names = under(r["tree"], "Part 1") or []
+    check("dragging a chapter onto a section moves it there", len(names) == 3 and names[1].startswith("03 Input Output") and names[2] == "Tree Chapter One", (names, r["status"].replace("\n", " / ")))
+if (r := sd("t-reordered")):
+    names = under(r["tree"], "Part 1") or []
+    check("dragging between rows orders them", len(names) == 3 and names[1] == "Tree Chapter One" and names[2].startswith("03 Input Output"), names)
+if (r := sd("t-nudged")):
+    names = under(r["tree"], "Part 1") or []
+    check("Alt+j moves a row down one", len(names) == 3 and names[2] == "Tree Chapter One" and names[1].startswith("03 Input Output"), (names, r["status"].replace("\n", " / ")))
+if (r := sd("t-drop-refused")):
+    check("a book cannot be dropped into itself", "cannot go inside itself" in r["status"] and "Test Book" in clean(r["tree"]), r["status"].replace("\n", " / "))
+if (r := sd("t-drop-outside")) and (b := sd("t-drop-refused")):
+    check("a drop outside the list changes nothing", clean(r["tree"]) == clean(b["tree"]), "")
+if (r := sd("t-menu-book")):
+    check("right-click on a book offers what a book can do, with keys", "New chapter here a" in r["menu"] and "New section s" in r["menu"] and "Quiz q" in r["menu"] and "Delete d" in r["menu"], r["menu"])
+if (r := sd("t-menu-chapter")):
+    check("right-click on a chapter offers open, edit, move, rename, delete", all(any(m.startswith(w) for m in r["menu"]) for w in ("Open", "Edit", "Move", "Rename", "Delete")), r["menu"])
+if (r := sd("t-chapter-renamed")):
+    check("a chapter renamed from the menu keeps its place", "Tree Chapter Renamed" in (under(r["tree"], "Part 1") or []) and r["menu"] == [], (under(r["tree"], "Part 1"), r["status"].replace("\n", " / ")))
+check("a renamed chapter is still the same chapter on disk", read("d", "data", "chapters", "tree-chapter-one", "EXCERPT.md").startswith("# Tree Chapter"), read("d", "data", "chapters", "tree-chapter-one", "EXCERPT.md")[:60])
+if (r := sd("t-delete-ask")):
+    check("delete asks first, naming the chapter and what it holds", "Delete “Tree Chapter Renamed”?" in r["homeConfirm"] and "1 topics, 1 reviews" in r["homeConfirm"] and "/removed" in r["homeConfirm"], r["homeConfirm"])
+if (r := sd("t-delete-kept")):
+    check("any key but y keeps the chapter", "Tree Chapter Renamed" in (under(r["tree"], "Part 1") or []) and r["homeConfirm"] == "", r["status"].replace("\n", " / "))
+if (r := sd("t-deleted")):
+    check("y deletes: gone from the tree, said so", "Tree Chapter Renamed" not in " ".join(r["tree"]) and "deleted" in r["status"] and "/removed" in r["status"], (r["status"].replace("\n", " / "), r["tree"][:4]))
+    check("deleting the open chapter leaves Home with no chapter open", r["focus"] == "side-home" and "Tree Chapter" not in r["heads"][0], (r["focus"], r["heads"][0]))
+check("a deleted chapter's files are all still there", "What is a tree made of?" in read(*TREE_TOPICS) and "books, sections and chapters" in read("d", "data", "chapters", "tree-chapter-one", "EXCERPT.md"), "")
+if (r := sd("t-name-taken")):
+    check("a deleted chapter's name is not silently reused", "deleted chapter has that name" in r["status"], r["status"].replace("\n", " / "))
+if (r := sd("t-drill-after-delete")):
+    check("a deleted chapter is not asked", not r["question"].startswith("tree-chapter-one/"), r["question"][:60])
+if (r := sd("t-removed-list")):
+    check("/removed lists it with what it holds", "Tree Chapter Renamed" in r["log"][-1] and "1 topics, 1 reviews" in r["log"][-1], r["log"][-1])
+if (r := sd("t-restored")):
+    check("/removed <n> brings it back where it was", "Tree Chapter Renamed" in (under(r["tree"], "Part 1") or []), under(r["tree"], "Part 1"))
+if (r := sd("t-continue-row")):
+    check("Home leads with the chapter to continue", r["tree"][0] == "> Continue: Tree Chapter Renamed", r["tree"][:2])
+if (r := sd("t-continued")):
+    check("Enter continues it: its next topic, or that all were passed today", r["focus"] == "ed-answer" and "mastery" not in r["layout"] and (r["question"].startswith("tree-chapter-one/") or "was passed today" in r["log"][-1]), (r["question"][:60], r["focus"], r["log"][-1][:120]))
+if (r := sd("t-delete-cmd")):
+    check("/delete asks before doing anything", "/delete yes" in r["log"][-1] and "Tree Chapter Renamed" in r["log"][-1], r["log"][-1])
+if (r := sd("t-commands")):
+    t = clean(r["tree"])
+    check("/move, /rename, /section and /book do the same from the prompt", "Tree Chapter Final" in (under(r["tree"], "Test Book") or []) and "Wing" in (under(r["tree"], "Test Book") or []) and "Shelf Two" in t, (under(r["tree"], "Test Book"), [l for l in t if not l.startswith(" ")]))
+if (r := sd("t-empty-book-gone")):
+    check("an empty book is deleted", "Shelf Two" not in clean(r["tree"]) and "removed" in r["status"], r["status"].replace("\n", " / "))
+if (r := sd("t-synced")):
+    check("the tree syncs", "sync failed" not in r["status"] and not r["log"][-1].startswith("error"), r["log"][-1])
+try:
+    dev = read("d", "config", "mr_forge_fire", "device").strip()
+    tree_log = jl(os.path.join(ROOT, "d", "data", "log", dev + ".jsonl"))
+except FileNotFoundError:
+    tree_log = []
+kinds = [e.get("type") for e in tree_log]
+check("every change to the tree is one line in the log", all(k in kinds for k in ("shelf", "shelf_moved", "chapter_placed", "chapter_removed", "ordered")), sorted(set(kinds)))
+gone = [e["removed"] for e in tree_log if e.get("type") == "chapter_removed" and e.get("chapter") == "tree-chapter-one"]
+check("delete and restore are both in the log", gone == [True, False], gone)
+revs = [e for e in tree_log if e.get("type") == "review" and e.get("key", "").startswith("tree-chapter-one/")]
+check("a restored chapter still has its reviews", len(revs) >= 1, len(revs))
+pushed = subprocess.run(["git", "--git-dir", os.path.join(ROOT, "d", "remote.git"), "show", "main:chapters/tree-chapter-one/MASTERY.md"], capture_output=True, text=True).stdout
+check("the pushed topics carry the chapter's place", "Tags: Test Book\n" in pushed, pushed[:60])
+sd2 = session_steps("d2")
+if (r := sd2("t2-start")):
+    check("the tree is the same after a restart", "Tree Chapter Final" in (under(r["tree"], "Test Book") or []) and "Wing" in (under(r["tree"], "Test Book") or []), under(r["tree"], "Test Book"))
+    check("a move cut short is finished at start: the file follows the log", "Tags: Test Book\n" in read(*TREE_TOPICS) and "Somewhere" not in read(*TREE_TOPICS), read(*TREE_TOPICS)[:60])
+    check("finishing it loses nothing else in the file", read(*TREE_TOPICS).split("\n", 1)[1] == read("d", "tags-before").split("\n", 1)[1], "")
+if (r := sd2("t2-quiz")):
+    check("the book is still quizzable after a restart", r["question"] != "" and "Somewhere" not in r["question"], (r["question"][:60], r["log"][-1][:120]))
 
 for name, most in (("a", 5), ("b", 3), ("c", 3)):
     try:

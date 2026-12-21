@@ -310,6 +310,16 @@ pub struct State {
     /// none of theirs is asked. Not part of the log: whoever holds the state
     /// fills this in from the files (`Workspace::without_text`).
     pub no_text: std::collections::BTreeSet<String>,
+    /// Books and sections made by hand: lowercase path -> path as written.
+    pub shelves: BTreeMap<String, String>,
+    /// Chapter -> the book and sections it sits under (`OS::OSTEP`). Empty is unfiled.
+    pub place: BTreeMap<String, String>,
+    /// Chapters on the Removed list, and when they went there.
+    pub removed: BTreeMap<String, DateTime<Utc>>,
+    /// Lowercase parent path -> the learner's order of what is directly under it.
+    pub order: BTreeMap<String, Vec<String>>,
+    /// Lowercase old path -> what a book or section was renamed to.
+    pub renamed: BTreeMap<String, String>,
 }
 
 impl State {
@@ -322,6 +332,16 @@ impl State {
     }
 
     pub fn apply(&mut self, env: &Envelope, sched: &Scheduler) {
+        // Work on a chapter after it was removed means it is wanted: the later edit wins.
+        let touched = match &env.event {
+            Event::CardAdded { key, .. } | Event::CardEdited { key, .. } | Event::CardRetired { key } => Some(split_key(key).0),
+            Event::Review(r) if !r.imported => Some(split_key(&r.key).0),
+            Event::ChapterStatus { chapter, .. } => Some(chapter.as_str()),
+            _ => None,
+        };
+        if let Some(chapter) = touched {
+            self.removed.remove(chapter);
+        }
         match &env.event {
             Event::CardAdded { key, kind, item, tags, source } => {
                 let (chapter, id) = split_key(key);
@@ -399,12 +419,87 @@ impl State {
                     self.wip.remove(chapter);
                 }
             }
+            Event::Shelf { path, gone } => {
+                let path = crate::tree::clean(path);
+                if *gone {
+                    self.shelves.remove(&crate::tree::key(&path));
+                } else if !path.is_empty() {
+                    self.renamed.remove(&crate::tree::key(&path));
+                    self.shelves.entry(crate::tree::key(&path)).or_insert(path);
+                }
+            }
+            Event::ShelfMoved { from, to } => {
+                use crate::tree::{clean, key, name, parent, rebase, under};
+                let (mut from, to) = (clean(from), clean(to));
+                if from.is_empty() || to.is_empty() {
+                    return;
+                }
+                // Renamed on another computer in the meantime: this later rename is of the same
+                // thing under its newer name, so the later one wins and nothing is left behind.
+                let asked = key(&from);
+                let mut hops = 0;
+                while !self.shelves.contains_key(&key(&from)) && !self.place.values().any(|p| under(p, &from)) {
+                    match self.renamed.get(&key(&from)) {
+                        Some(next) if hops < 16 => from = next.clone(),
+                        _ => return,
+                    }
+                    hops += 1;
+                }
+                self.renamed.insert(asked, to.clone());
+                self.renamed.insert(key(&from), to.clone());
+                self.renamed.remove(&key(&to));
+                let shelves = std::mem::take(&mut self.shelves);
+                for (_, path) in shelves {
+                    let path = if under(&path, &from) { rebase(&path, &from, &to) } else { path };
+                    self.shelves.insert(key(&path), path);
+                }
+                for path in self.place.values_mut() {
+                    if under(path, &from) {
+                        *path = rebase(path, &from, &to);
+                    }
+                }
+                let order = std::mem::take(&mut self.order);
+                for (parent_key, items) in order {
+                    let parent_key = if under(&parent_key, &from) { key(&rebase(&parent_key, &from, &to)) } else { parent_key };
+                    self.order.insert(parent_key, items);
+                }
+                // Its entry in the order of where it was: renamed in place, or gone if it moved away.
+                let (old, new) = (format!("s:{}", key(name(&from))), format!("s:{}", key(name(&to))));
+                let same_parent = key(parent(&from)) == key(parent(&to));
+                if let Some(items) = self.order.get_mut(&key(parent(&from))) {
+                    if same_parent {
+                        for item in items.iter_mut().filter(|i| **i == old) {
+                            *item = new.clone();
+                        }
+                    } else {
+                        items.retain(|i| *i != old);
+                    }
+                }
+            }
+            Event::ChapterPlaced { chapter, path } => {
+                self.place.insert(chapter.clone(), crate::tree::clean(path));
+            }
+            Event::ChapterRemoved { chapter, removed } => {
+                if *removed {
+                    self.removed.insert(chapter.clone(), env.at);
+                } else {
+                    self.removed.remove(chapter);
+                }
+            }
+            Event::Ordered { parent, items } => {
+                let parent = crate::tree::key(parent);
+                if items.is_empty() {
+                    self.order.remove(&parent);
+                } else {
+                    self.order.insert(parent, items.clone());
+                }
+            }
             Event::Dump { .. } | Event::Time { .. } | Event::AnkiSent { .. } => {}
         }
     }
 
     pub fn live_cards(&self) -> impl Iterator<Item = &Card> {
-        self.cards.values().filter(|c| !c.retired && !self.wip.contains(&c.chapter) && !self.no_text.contains(&c.chapter))
+        self.cards.values().filter(|c| !c.retired && !self.wip.contains(&c.chapter) && !self.no_text.contains(&c.chapter) && !self.removed.contains_key(&c.chapter))
     }
 
     /// Next free id with this prefix in a chapter (`D7` after `D6`).

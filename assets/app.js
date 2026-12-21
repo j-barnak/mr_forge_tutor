@@ -9,10 +9,13 @@
   let chord = false; // Alt+g was pressed; the next key is a grade
   let leader = false; // Alt+; was pressed; the next key picks from the which-key strip
 
+  // On Home, Alt+j and Alt+k move the selected row among its neighbours.
+  const homeOrder = (e) => e.altKey && (e.key === "j" || e.key === "k") && e.target.closest && e.target.closest("#side-home");
+
   window.forgeIsAppKey = (e) =>
-    chord || leader ||
+    !homeOrder(e) && (chord || leader ||
     (e.altKey && !e.ctrlKey && !e.metaKey && ALT.has(e.key)) ||
-    (e.ctrlKey && e.shiftKey && (e.key === "P" || e.key === "p"));
+    (e.ctrlKey && e.shiftKey && (e.key === "P" || e.key === "p")));
 
   window.addEventListener("keydown", (e) => {
     if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
@@ -111,6 +114,45 @@
     if (drag.value !== null && window.forgeKey) window.forgeKey("size:" + drag.which + ":" + drag.value.toFixed(2));
     drag = null;
   }, true);
+
+  // Drag a row on Home: onto a book or section to move it there, between two rows to order it.
+  let rowDrag = null;
+  const rowAt = (el) => { const r = el && el.closest && el.closest(".home-list [data-item]"); return r && r.dataset.item ? r : null; };
+  const clearDrop = () => document.querySelectorAll(".drop-into, .drop-before, .drop-after, .drag-from").forEach((el) => el.classList.remove("drop-into", "drop-before", "drop-after", "drag-from"));
+  const endRowDrag = () => { clearDrop(); document.body.classList.remove("row-dragging"); rowDrag = null; };
+  window.addEventListener("mousedown", (e) => {
+    const r = e.button === 0 && rowAt(e.target);
+    if (r) rowDrag = { from: r.dataset.item, x: e.clientX, y: e.clientY, on: false, to: null, side: null };
+  }, true);
+  window.addEventListener("mousemove", (e) => {
+    if (!rowDrag) return;
+    if (!rowDrag.on && Math.hypot(e.clientX - rowDrag.x, e.clientY - rowDrag.y) < 6) return;
+    rowDrag.on = true;
+    document.body.classList.add("row-dragging");
+    clearDrop();
+    const from = [...document.querySelectorAll(".home-list [data-item]")].find((el) => el.dataset.item === rowDrag.from);
+    if (from) from.classList.add("drag-from");
+    const t = rowAt(document.elementFromPoint(e.clientX, e.clientY));
+    rowDrag.to = null;
+    if (!t || t.dataset.item === rowDrag.from) return;
+    const box = t.getBoundingClientRect(), f = (e.clientY - box.top) / box.height;
+    const side = t.dataset.kind === "shelf" ? (f < 0.25 ? "before" : f > 0.75 ? "after" : "into") : (f < 0.5 ? "before" : "after");
+    t.classList.add("drop-" + side);
+    rowDrag.to = t.dataset.item;
+    rowDrag.side = side;
+  }, true);
+  window.addEventListener("mouseup", () => {
+    if (!rowDrag) return;
+    const d = rowDrag;
+    endRowDrag();
+    if (!d.on) return;
+    // The click that ends a drag is not a click on the row.
+    const swallow = (c) => { c.stopPropagation(); c.preventDefault(); };
+    window.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 80);
+    if (d.to && window.forgeKey) window.forgeKey("drop:" + JSON.stringify([d.from, d.to, d.side]));
+  }, true);
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape" && rowDrag) endRowDrag(); }, true);
 
   // Keep a selected list row in view.
   window.forgeReveal = () => {

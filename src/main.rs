@@ -100,6 +100,15 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
             println!("{}", import::import_bookdojo(std::path::Path::new(dir), &ws, &mut log, &sched)?.summary());
         }
         ("path", _) => println!("{}", root.display()),
+        ("export", dir) => {
+            let dir = dir.map(std::path::PathBuf::from).or_else(dirs::download_dir).unwrap_or_else(|| std::path::PathBuf::from("."));
+            let (path, files) = forge_core::export::export(&root, &dir, &chrono::Local::now().format("%Y-%m-%d-%H%M").to_string())?;
+            println!("exported {files} files to {}", path.display());
+        }
+        ("restore", Some(file)) => {
+            let _lock = forge_core::safe::lock(&root)?.ok_or_else(|| anyhow::anyhow!("Mr. Forge Fire is open. Close it first."))?;
+            println!("restored {} files", forge_core::export::restore(std::path::Path::new(file), &root)?);
+        }
         ("install-launcher", _) => match launcher::ensure()? {
             Some(entry) => println!("Added to your launcher: {}", entry.display()),
             None => println!("Already in your launcher."),
@@ -305,7 +314,17 @@ fn Root() -> Element {
                     app.apply_layout(app::Layout::Mastery);
                 }
             }
+            // Nothing lost since last time? The older per-computer history moves into the one that syncs, once.
+            if forge_core::config::Local::get("history-moved").is_none() {
+                let old = forge_core::config::Local::dir().join("history");
+                let history = app.history();
+                let _ = tokio::task::spawn_blocking(move || history.adopt(&old)).await;
+                forge_core::config::Local::set("history-moved", "yes");
+            }
+            session::verify(app, false).await;
             session::pair_check(app);
+            // Books and sections: places are written down once, and files follow them (also finishes a move cut short).
+            session::places_check(app).await;
             let root = app.ws.peek().root.clone();
             let synced = sync::remote(&root).await.is_some();
             let _ = (has_key, synced);
@@ -315,13 +334,21 @@ fn Root() -> Element {
             // Home first when there is more than one chapter to choose from.
             if *app.layout.peek() == app::Layout::Mastery {
                 app.focus(app::Pane::Mastery);
-            } else if app.ws.peek().chapters().len() > 1 {
+            } else if app.chapters().len() > 1 {
                 app.focus(app::Pane::Home);
             } else {
                 app.focus(app::Pane::Tutor);
             }
             if app.cfg.peek().auto_sync {
                 session::do_sync(app, false).await;
+                // Said once, so it is plain that the day starts from what the other computers sent.
+                match app.sync_state.peek().as_str() {
+                    "synced" => app.say("Synced at start"),
+                    "unsynced changes" => app.say("Synced at start · changes since then go out shortly"),
+                    _ => {}
+                }
+                // One backup a day, apart from the data folder and from sync.
+                session::backup(app).await;
                 // Keep looking for what other computers sent, without being asked.
                 dioxus::core::spawn_forever(async move {
                     loop {

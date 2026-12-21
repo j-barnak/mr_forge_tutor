@@ -1,9 +1,9 @@
 // The app with no API key: your own bullets as questions, self-graded.
-window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel }) => {
+window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel, mouse, pick, name, drag, tree, homeRows }) => {
   await wait(600);
   snap("start");
   // Home: move to another chapter, open it, come back by key.
-  key("j");
+  await pick("MSP430", "leaf");
   await wait(300);
   snap("home-moved");
   key("Enter");
@@ -227,6 +227,9 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   await keys(":let @+ = 'Clipboard chapter text for the e2e check.'");
   key("Enter");
   await wait(400);
+  // A Vim delete does not replace what was copied.
+  await keys("Gddu");
+  await wait(300);
   await prompt("/paste", 1500);
   snap("pasted");
   await prompt("/paste", 800);
@@ -257,6 +260,27 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   key("Enter");
   await wait(1800);
   snap("text-emptied");
+  // Vim's own :q closes editing, not the app; an app command works at Vim's : line.
+  await keys(":q");
+  key("Enter");
+  await wait(1200);
+  snap("vim-q");
+  await keys(":mastery");
+  key("Enter");
+  await wait(1500);
+  key("Escape");
+  snap("vim-ex");
+  // The prompt remembers: Up brings back the last command, Ctrl+u clears the line.
+  alt("3");
+  await wait(300);
+  key("ArrowUp");
+  await wait(200);
+  snap("prompt-up");
+  key("u", { ctrlKey: true });
+  await wait(200);
+  snap("prompt-clear");
+  await prompt("/export", 1500);
+  snap("export");
   // Ctrl+j / Ctrl+k move between the editor and the command line, from Vim normal mode.
   alt("1");
   await wait(300);
@@ -397,8 +421,16 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   await keys(":w");
   key("Enter");
   await wait(500);
-  await prompt("/excerpt", 900);
+  await prompt("/mastery", 1200);
   snap("excerpt-read");
+  // Ctrl+l and Ctrl+h switch between the two halves; each time it is one pane above the tutor.
+  const seen = () => [document.activeElement && document.activeElement.id, [...document.querySelectorAll(".pane")].filter((p) => p.offsetParent !== null).length];
+  alt("l");
+  await wait(1200);
+  const there = seen();
+  alt("h");
+  await wait(1200);
+  window.forgeReport({ step: "halves-keys", there, back: seen() });
   alt("q");
 
   // Switching chapter and back keeps what was written.

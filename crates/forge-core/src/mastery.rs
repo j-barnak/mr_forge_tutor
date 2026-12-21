@@ -211,6 +211,25 @@ pub fn with_tags(text: &str, tags: &str) -> String {
     format!("{line}\n\n{}\n", text.trim_start().trim_end())
 }
 
+/// The topics text filed under `path`: its most specific tag is replaced, the
+/// others stay. An empty path leaves the chapter untagged.
+pub fn with_place(text: &str, path: &str) -> String {
+    let mut tags = parse(text).tags;
+    if path.trim().is_empty() {
+        return with_tags(text, "");
+    }
+    // The same pick as `chapter_path`: the last of the deepest.
+    let deepest = tags.iter().enumerate().max_by_key(|(_, t)| t.split("::").filter(|p| !p.trim().is_empty()).count()).map(|(i, _)| i);
+    match deepest {
+        Some(i) => tags[i] = path.trim().to_string(),
+        None => tags.push(path.trim().to_string()),
+    }
+    // Filing under a book makes a bare tag for that same book redundant.
+    let mut seen = std::collections::BTreeSet::new();
+    tags.retain(|t| seen.insert(norm_tag(t)));
+    with_tags(text, &tags.join(", "))
+}
+
 /// Events that bring a chapter's cards in line with its MASTERY.md.
 ///
 /// A reworded bullet keeps its card and history; a deleted bullet retires its
@@ -329,6 +348,18 @@ mod tests {
         let retagged = with_tags("Tags: OS\n\n## Topics\n- a?\n", "OS::OSTEP::IO");
         assert_eq!(retagged, "Tags: OS::OSTEP::IO\n\n## Topics\n- a?\n");
         assert_eq!(with_tags("## Topics\n- a?\n", "Crypto::CryptoHack"), "Tags: Crypto::CryptoHack\n\n## Topics\n- a?\n");
+        // A place replaces the tag that placed the chapter; other tags stay.
+        let moved = with_place("Tags: Hardware, OS::OSTEP::IO\n\n## Topics\n- a?\n", "Systems::OSTEP");
+        assert_eq!(moved, "Tags: Hardware, Systems::OSTEP\n\n## Topics\n- a?\n");
+        assert_eq!(chapter_path(&parse(&moved)).join("::"), "Systems::OSTEP");
+        assert_eq!(chapter_path(&parse(&with_place("## Topics\n- a?\n", "A::B"))).join("::"), "A::B");
+        assert!(chapter_path(&parse(&with_place(&moved, ""))).is_empty());
+        for (text, to) in [("Tags: OS, OS::OSTEP::IO\n", "OS"), ("Tags: A::B, C::D\n", "E::F"), ("Tags: A::B, C::D\n", "Z")] {
+            // Whatever the tags were, the chapter ends up where it was put (a second pass settles ties).
+            let once = with_place(text, to);
+            let twice = if chapter_path(&parse(&once)).join("::") == to { once } else { with_place(&once, to) };
+            assert_eq!(chapter_path(&parse(&twice)).join("::"), to, "{text} -> {to}");
+        }
         // Retagging the chapter retags its topics and keeps their history.
         let dir = tempfile::tempdir().unwrap();
         let mut log = Log::open(dir.path(), "t").unwrap();

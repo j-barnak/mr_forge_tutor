@@ -8,7 +8,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=${E2E_DIR:-$(mktemp -d)}
-rm -rf "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
+rm -rf "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 [ -d "$ROOT/Sample/BookDojo" ] || { echo "skipped: the end-to-end suite imports Sample/BookDojo, which is not part of the repository"; exit 0; }
 cd "$ROOT" && cargo build -q 2>/dev/null || { echo "build failed"; exit 1; }
@@ -45,7 +45,7 @@ PY
     ANTHROPIC_API_KEY=$4 FORGE_API_BASE=http://127.0.0.1:$PORT \
     FORGE_DEBUG_JS=$D/flow.js FORGE_DEBUG_OUT=$D/report.jsonl "$BIN" >"$D/app.log" 2>&1 &
   local APP=$! hooked=
-  for i in $(seq 1 300); do
+  for i in $(seq 1 400); do
     grep -q '"step":"done"' "$D/report.jsonl" 2>/dev/null && break
     kill -0 $APP 2>/dev/null || break
     # A flow can ask to be killed outright, the way a crash or a power cut would end it.
@@ -64,11 +64,11 @@ PY
   pgrep -P $APP -x nvim | wc -l > "$D/editors.count"
   kill $APP 2>/dev/null; sleep 0.4
 }
-# PROBE=<flow file> runs just that flow in session a and skips the checks.
+# PROBE=<flow file> runs just that flow in session a (or PROBE_AS) and skips the checks.
 if [ -n "${PROBE:-}" ]; then
   cp "$PROBE" "$ROOT/tests/e2e/.probe.js"
   # PROBE_TUTOR=1 gives the probe the stand-in tutor and Anki.
-  if [ -n "${PROBE_TUTOR:-}" ]; then session a .probe.js http://127.0.0.1:$PORT test-key; else session a .probe.js http://127.0.0.1:9 ""; fi
+  if [ -n "${PROBE_TUTOR:-}" ]; then session a .probe.js http://127.0.0.1:$PORT test-key; else session "${PROBE_AS:-a}" .probe.js http://127.0.0.1:9 ""; fi
   rm -f "$ROOT/tests/e2e/.probe.js"
   kill $SWAY $MOCK 2>/dev/null
   echo "work folder: $W"
@@ -118,6 +118,16 @@ path = os.path.join(root, "data", "chapters", lost, "EXCERPT.md")
 head = open(path).read().split("\n")[0]
 open(path, "w").write(head + "\n")
 open(os.path.join(root, "broken-pair"), "w").write(lost + "\n" + head.lstrip("# ").strip())
+# Another chapter's topics are gone altogether, and a third's are cut to nothing.
+others = sorted(d for d in os.listdir(os.path.join(root, "data", "chapters")) if d not in ("e2e-chapter", "comparch-14-2-transistors", lost))
+gone, cut = others[0], others[1]
+keep = {}
+for c in (gone, cut):
+    keep[c] = open(os.path.join(root, "data", "chapters", c, "MASTERY.md")).read()
+os.remove(os.path.join(root, "data", "chapters", gone, "MASTERY.md"))
+open(os.path.join(root, "data", "chapters", cut, "MASTERY.md"), "w").close()
+import json
+json.dump({"gone": gone, "cut": cut, "texts": keep, "lost_text": open(os.path.join(root, "data-first", "chapters", lost, "EXCERPT.md")).read() if os.path.exists(os.path.join(root, "data-first", "chapters", lost, "EXCERPT.md")) else ""}, open(os.path.join(root, "lost-topics.json"), "w"))
 PY
 # While it runs, a second copy and a command-line import are tried on the same data.
 during_a3() {
@@ -126,6 +136,17 @@ during_a3() {
   local second=$!; sleep 3; kill $second 2>/dev/null
 }
 session a3 flow_recover.js http://127.0.0.1:9 "" "" a
+# Books, sections, chapters. Then, before the next start, a move is left half done:
+# the log says where the chapter is, its file still carries the old place.
+session d flow_tree.js http://127.0.0.1:9 ""
+python3 - "$W/d/data/chapters/tree-chapter-one/MASTERY.md" <<'PY'
+import re, sys
+p = sys.argv[1]; t = open(p).read()
+open(p + ".before", "w").write(t)
+open(p, "w").write(re.sub(r"^Tags:.*$", "Tags: Somewhere::Else", t, count=1, flags=re.M))
+PY
+mv "$W/d/data/chapters/tree-chapter-one/MASTERY.md.before" "$W/d/tags-before"
+session d2 flow_tree2.js http://127.0.0.1:9 "" "" d
 kill $SWAY $MOCK 2>/dev/null
 unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE
 python3 "$ROOT/tests/e2e/check.py" "$W" "$BIN"

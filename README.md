@@ -7,20 +7,39 @@ able to answer, the app asks them back on a spaced schedule, you answer in a
 Vim editor, and a tutor checks the answer against the chapter text. It never
 supplies the answer.
 
-## Install
+## Install and sync
+
+1. Install `cargo binstall`, once per computer:
+
+   ```sh
+   cargo install cargo-binstall
+   ```
+
+2. Install the app (the same command updates it):
+
+   ```sh
+   cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire
+   ```
+
+3. Start `mr_forge_fire` and link your progress, once per computer:
+
+   ```
+   /remote https://github.com/j-barnak/mr-forge-fire-progress.git
+   ```
+
+   That repository is private: git asks for your GitHub sign-in the first time.
+
+From then on it syncs by itself at start, after each change and every two minutes. `/sync` does it on demand, and
+`mr_forge_fire sync` does it without opening the app.
+
+To build the bundle yourself instead:
 
 ```sh
 scripts/package.sh                      # builds dist/mr-forge-fire-linux-x86_64.tar.gz
 tar -xzf dist/mr-forge-fire-linux-x86_64.tar.gz && mr-forge-fire/install.sh
 ```
 
-Or, once a release is published, without building:
-
-```sh
-cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire
-```
-
-That installs the app alone and uses the `nvim` on your PATH (0.10 or newer).
+`cargo binstall` installs the app alone and uses the `nvim` on your PATH (0.10 or newer).
 
 The first start adds Mr. Forge Fire, with its icon, to your app launcher (rofi,
 GNOME, wofi and the like); `mr_forge_fire install-launcher` does it without
@@ -35,7 +54,7 @@ sync, `git`.
 - `/mastery <title>` starts a chapter beside your book: the topics editor above, a command line below. `Enter` starts the next bullet. `Alt+w` keeps it as work in progress, `Alt+f` finishes it and puts its topics into rotation. The same command with part of an existing name reopens that chapter to refine or add to it.
 - `/drill` asks a topic; `/drill-code` adds a small program you write and run yourself, reviewed in words only.
 - `/vimrc` edits your Vim settings in the app; saving applies them to every editor.
-- `/history` lists earlier versions of a chapter's topics and brings one back.
+- `/history` lists every saved version of a chapter, topics and text, and brings one back. `/verify` checks that nothing is lost.
 - `/import` brings a BookDojo folder over: chapters, topics, review history.
 - `/key` stores your Anthropic API key in the OS keyring. Without it the app works self-graded.
 - `/remote <git url>` syncs progress to a private repository. On another computer, install the app and give it the same command.
@@ -57,9 +76,24 @@ sync, `git`.
 - Answer, `Alt+Enter`, grade
 
 **Refine a chapter**
-- `Alt+m`: edit topics and text, `:w` saves
+- `Alt+m` or `/mastery`: edit the topics; `/excerpt`: edit the chapter text; `:w` saves
 - `/history`: bring back an earlier version
 - `/tag OS::OSTEP::IO`: file it in the tree
+
+**Books and sections** (on Home, `Alt+0`; right-click a row for the same as a menu)
+- `B`: new book · `s`: new section in it · `a`: new chapter there
+- `Enter`: open · `e`: edit · `q`: quiz everything in the book or section
+- `m`: move (then pick where, `Enter`) · drag a row onto a book, or between rows to order
+- `r`: rename · `u`: take the last move back
+- `d`: delete a chapter (asks first); `/removed` brings it back whole
+- The first row continues the chapter you were in
+
+**Never lose anything**
+- Every save of topics or text is kept for good, on every computer that syncs
+- `/history`: the versions of this chapter; `/history <number>` brings one back
+- `/verify`: checks every chapter and every kept version, and says so in plain words
+- A file that goes missing or empty is put back from the last version, at start and after each sync
+- One backup archive a day, apart from the data folder and from sync
 
 **Anki**
 1. `Alt+c`: card from the current question
@@ -69,8 +103,19 @@ sync, `git`.
 
 **Another computer**
 1. `cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire`
-2. `/remote <your private repo URL>`
+2. `/remote https://github.com/j-barnak/mr-forge-fire-progress.git`
 3. Sync is automatic from then on: at start, after each change, and every two minutes
+
+**Back up**
+- `/export`: one archive in Downloads
+- New computer without sync: `mr_forge_fire restore <file>`
+
+**Vim**
+- `:w` saves, `:q` closes the pane, `:wq` both
+- `:next`, `:drill`, `:done`, `:text` … app commands at Vim's `:` line
+- `y` copies to the system clipboard, `p` pastes what you copied; `d` and `c` leave the clipboard alone
+- `/vimrc`: your own settings
+- Prompt: `Up`/`Down` history, `Ctrl+w` word, `Ctrl+u` line, `Tab` completes
 
 ## Keys
 
@@ -78,7 +123,7 @@ The app takes only `Alt+<key>` and `Ctrl+Shift+P`; everything else goes to Vim.
 
 | Key | Does |
 |---|---|
-| `Alt+m` | switch between studying (answer sheet and tutor) and editing (topics beside the chapter text) |
+| `Alt+m` | switch between studying (answer sheet and tutor) and editing (topics, or the chapter text, above the tutor) |
 | `Alt+1` `Alt+2` `Alt+3` | Topics (enters editing), Answer (enters studying), Tutor prompt |
 | `Tab` at the prompt | complete a command, a chapter or a tag; again for the next match |
 | `Alt+4` … `Alt+7` | Excerpt, Anki, Goals, Today (`Alt+5` again: card list ↔ editor) |
@@ -98,10 +143,11 @@ app command from a mapping).
 ## Two modes
 
 **Studying** shows only the answer sheet and the tutor, so nothing on screen
-gives an answer away. **Editing** (`Alt+m`, `/mastery`, `/text`) shows your
-topics beside the chapter text they are checked against, with the command line
-underneath. `/mastery <title>` starts a new chapter there. Asking a question
-(`/next`, `/drill`) always returns to studying.
+gives an answer away. **Editing** is two panes too: what you write on top, the
+tutor below. `/mastery` (`Alt+m`) puts your topics on top, `/excerpt` (or
+`/text`) the chapter text they are checked against; `Ctrl+h` and `Ctrl+l` switch
+between the two. `/mastery <title>` starts a new chapter there. Asking a
+question (`/next`, `/drill`) always returns to studying.
 
 A chapter is its text and its topics, together. The tutor can only check a
 topic against the text it came from, so a chapter without text is never asked

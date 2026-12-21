@@ -202,6 +202,8 @@ pub struct App {
     pub suggestion: Signal<Option<Suggestion>>,
     /// Whether Anki answered the last time it was asked. `None` before the first try.
     pub anki_up: Signal<Option<bool>>,
+    /// Log entries that take back the last move, rename or new book in the chapter tree.
+    pub undo: Signal<Vec<Event>>,
 }
 
 /// A tutor's suggestion for one card. Nothing of it is in the card until the learner takes it.
@@ -226,7 +228,7 @@ impl App {
         let sched = Scheduler::new(&cfg).or_else(|_| Scheduler::new(&Config::default())).expect("default FSRS parameters are valid");
         let mut state = State::replay(&log.events, &sched);
         state.no_text = ws.without_text();
-        let chapter = Local::get("chapter").filter(|c| ws.mastery(c).exists()).or_else(|| ws.chapters().into_iter().next());
+        let chapter = Local::get("chapter").filter(|c| ws.mastery(c).exists() && !state.removed.contains_key(c)).or_else(|| ws.chapters().into_iter().find(|c| !state.removed.contains_key(c)));
         App {
             cards_text: Signal::new(std::fs::read_to_string(ws.cards()).unwrap_or_default()),
             ws: Signal::new(ws),
@@ -279,6 +281,7 @@ impl App {
             vetting: Signal::new(false),
             suggestion: Signal::new(None),
             anki_up: Signal::new(None),
+            undo: Signal::new(Vec::new()),
         }
     }
 
@@ -353,6 +356,8 @@ impl App {
         let pane = match (pane, *self.layout.peek()) {
             (Pane::Mastery, Layout::Study) => Pane::Answer,
             (Pane::Answer, Layout::Mastery) => Pane::Tutor,
+            // Editing shows one half at a time: while the chapter text is up, it stands in for the topics.
+            (Pane::Mastery, Layout::Mastery) if self.text_half() => Pane::Excerpt,
             _ => pane,
         };
         let (mut focus, mut prev, mut side) = (self.focus, self.prev_focus, self.side);
@@ -374,6 +379,11 @@ impl App {
         document::eval(&format!("window.forgeFocus && window.forgeFocus({id:?})"));
     }
 
+    /// Editing, with the chapter text on top instead of the topics.
+    pub fn text_half(&self) -> bool {
+        *self.layout.peek() == Layout::Mastery && *self.side.peek() == Some(Pane::Excerpt) && *self.excerpt_edit.peek()
+    }
+
     pub fn close_side(&self) {
         let mut side = self.side;
         let was = side.peek().is_some_and(|p| p == *self.focus.peek());
@@ -388,9 +398,19 @@ impl App {
         [self.ed_left, self.ed_answer, self.ed_cards, self.ed_excerpt, self.ed_vimrc].iter().filter_map(|e| e.peek().clone()).collect()
     }
 
-    /// Earlier versions of texts, kept on this computer.
+    /// Every version of every text ever saved. It lives in the data folder, so it syncs.
     pub fn history(&self) -> forge_core::safe::History {
-        forge_core::safe::History::new(Local::dir().join("history"))
+        forge_core::safe::History::new(self.ws.peek().root.join("history"), &Local::device_id())
+    }
+
+    /// Where the daily backups go: apart from the data folder, so losing one does not lose the other.
+    pub fn backup_dir(&self) -> std::path::PathBuf {
+        let root = self.ws.peek().root.clone();
+        // A data folder named by hand (tests, a second profile) keeps its backups beside it.
+        if std::env::var_os("FORGE_DATA").is_some() {
+            return root.with_file_name("backups");
+        }
+        dirs::data_dir().unwrap_or_else(|| root.clone()).join("mr_forge_fire-backups")
     }
 
     /// Keep the chapter as it is now in the local history: its topics and its
@@ -451,8 +471,8 @@ impl App {
         }
     }
 
-    /// Editing shows the chapter text, open for editing, next to the topics;
-    /// studying puts both away, so nothing on screen gives the answer.
+    /// Editing shows the topics or the chapter text above the tutor; studying
+    /// puts both away, so nothing on screen gives the answer.
     pub fn apply_layout(&self, to: Layout) {
         let (mut layout, mut side, mut editing, mut version) = (self.layout, self.side, self.excerpt_edit, self.version);
         let was = *layout.peek();
@@ -460,12 +480,11 @@ impl App {
             layout.set(to);
         }
         match to {
+            // Editing is two panes: what you write on top, the tutor below. The topics come
+            // first; `/excerpt` puts the chapter text there instead. Text open for reading closes.
             Layout::Mastery => {
-                if *side.peek() != Some(Pane::Excerpt) {
-                    side.set(Some(Pane::Excerpt));
-                }
-                if !*editing.peek() {
-                    editing.set(true);
+                if *side.peek() == Some(Pane::Excerpt) && !*editing.peek() {
+                    side.set(None);
                 }
             }
             // Reading the text while studying is the learner's own choice and is left alone.
@@ -492,6 +511,17 @@ impl App {
     }
 
     /// A chapter's title as the learner wrote it.
+    /// The chapters there are; the Removed list is left out.
+    pub fn chapters(&self) -> Vec<String> {
+        let state = self.state.peek();
+        self.ws.peek().chapters().into_iter().filter(|c| !state.removed.contains_key(c)).collect()
+    }
+
+    /// Every chapter with its title, as the tree wants them.
+    pub fn titled(&self) -> Vec<(String, String)> {
+        self.chapters().into_iter().map(|c| { let title = self.title(&c); (c, title) }).collect()
+    }
+
     pub fn title(&self, chapter: &str) -> String {
         self.ws.peek().chapter_title(chapter)
     }

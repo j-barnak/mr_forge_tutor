@@ -95,7 +95,8 @@ function ForgeDefaults()
   vim.o.ignorecase = true
   vim.o.smartcase = true
   vim.o.scrolloff = 3
-  vim.o.clipboard = 'unnamedplus'
+  -- Yanks reach the system clipboard (below); deletes and changes leave it alone.
+  vim.o.clipboard = ''
   vim.o.laststatus = 0
   vim.o.ruler = false
   vim.o.shortmess = 'filnxtToOFIW'
@@ -147,12 +148,51 @@ vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'BufEnter' }, {
     end
   end,
 })
+-- Yanks go to the system clipboard. A delete or a change never replaces what was copied.
+vim.api.nvim_create_autocmd('TextYankPost', {
+  group = group, callback = function()
+    local e = vim.v.event
+    if e.operator == 'y' and e.regname == '' and not vim.o.clipboard:find('unnamed') then
+      if pcall(vim.fn.setreg, '+', e.regcontents, e.regtype) then
+        vim.g.forge_clip = table.concat(e.regcontents, '\n')
+      end
+    end
+  end,
+})
+-- Entering a pane: what was copied elsewhere since last time is what `p` puts.
+function ForgeClipIn()
+  if vim.o.clipboard:find('unnamed') then return end
+  local ok, c = pcall(vim.fn.getreg, '+', 1, true)
+  if not ok or type(c) ~= 'table' or #c == 0 then return end
+  local s = table.concat(c, '\n')
+  if s ~= '' and s ~= vim.g.forge_clip then
+    vim.g.forge_clip = s
+    pcall(vim.fn.setreg, '"', c, vim.fn.getregtype('+'))
+  end
+end
+-- :wq and :x save, then close the pane the way :q does.
+vim.api.nvim_create_user_command('ForgeWq', function()
+  pcall(vim.cmd, 'silent update')
+  vim.rpcnotify(0, 'forge_cmd', 'close')
+end, {})
 -- :Forge next, :Forge drill all, ... so a vimrc can map keys to app commands.
 vim.api.nvim_create_user_command('Forge', function(o) vim.rpcnotify(0, 'forge_cmd', o.args) end, { nargs = '+' })
 -- Ctrl+h/j/k/l move between panes from normal mode.
 function ForgeKeys()
   for _, k in ipairs({ 'h', 'j', 'k', 'l' }) do
     vim.keymap.set('n', '<C-' .. k .. '>', function() vim.rpcnotify(0, 'forge_cmd', 'go ' .. k) end, { silent = true })
+  end
+  -- Typed at Vim's own `:` line, a word means what it means in the app.
+  local function ex(name, to)
+    vim.cmd(string.format("cnoreabbrev <expr> %s (getcmdtype() ==# ':' && getcmdline() ==# '%s') ? '%s' : '%s'", name, name, to, name))
+  end
+  -- Closing: the pane goes, the app stays.
+  ex('q', 'Forge close'); ex('quit', 'Forge close'); ex('wq', 'ForgeWq'); ex('x', 'ForgeWq')
+  vim.keymap.set('n', 'ZZ', '<Cmd>ForgeWq<CR>', { silent = true })
+  vim.keymap.set('n', 'ZQ', '<Cmd>Forge close<CR>', { silent = true })
+  for _, name in ipairs({ 'next', 'drill', 'review', 'submit', 'hint', 'skip', 'done', 'wip', 'study', 'text', 'mastery',
+                          'paste', 'card', 'vet', 'send', 'today', 'goals', 'home', 'focus', 'export', 'sync' }) do
+    ex(name, 'Forge ' .. name)
   end
 end
 ForgeKeys()

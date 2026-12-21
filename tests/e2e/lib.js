@@ -12,6 +12,10 @@ window.forgeFlow = async (body) => {
     log: [...document.querySelectorAll("#log .entry")].map((e) => e.className.replace("entry ", "") + ": " + e.innerText),
     bar: $(".bar") ? $(".bar").innerText : "",
     side: $(".side-body") ? $(".side-body").innerText : "",
+    tree: [...document.querySelectorAll(".home-list .row")].map((r) => "  ".repeat(Math.max(0, (parseInt(r.style.paddingLeft) - 8) / 14)) + (r.classList.contains("sel") ? "> " : "") + (r.classList.contains("continue") ? "Continue: " : "") + r.querySelector(".t").textContent + (r.querySelector(".w.wip") ? " [" + r.querySelector(".w.wip").textContent + "]" : "")),
+    menu: [...document.querySelectorAll(".menu .item")].map((i) => i.innerText.replace(/\s+/g, " ").trim()),
+    homeAsk: $(".home-ask") ? $(".home-ask").innerText.replace(/\s+/g, " ").trim() : "",
+    homeConfirm: $(".home-confirm") ? $(".home-confirm").innerText.replace(/\s+/g, " ").trim() : "",
     preview: $(".preview") ? $(".preview").innerHTML : "",
     diags: $(".diags") ? $(".diags").innerText : "",
     answer: grid("ed-answer"),
@@ -74,7 +78,49 @@ window.forgeFlow = async (body) => {
     await wait(pause);
   };
 
+  // Home: the rows as shown, and moving the selection to the one whose name contains `name`.
+  const homeRows = () => [...document.querySelectorAll(".home-list .row")].map((r) => ({
+    el: r, name: r.querySelector(".t").textContent, sel: r.classList.contains("sel"), item: r.dataset.item || "",
+    depth: (parseInt(r.style.paddingLeft) - 8) / 14, cls: r.className,
+  }));
+  const pick = async (name, kind) => {
+    const rows = homeRows();
+    const to = rows.findIndex((r) => r.name.includes(name) && !r.cls.includes("continue") && (!kind || r.cls.includes(kind)));
+    const from = rows.findIndex((r) => r.sel);
+    if (to < 0) return false;
+    for (let i = 0; i < Math.abs(to - from); i++) { key(to > from ? "j" : "k"); await wait(60); }
+    await wait(200);
+    return true;
+  };
+  // Type a name into Home's naming line and keep it.
+  const name = async (text, pause = 900) => {
+    await wait(300);
+    const el = $("#home-ask");
+    if (!el) return false;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(120);
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await wait(pause);
+    return true;
+  };
+  // Drag one Home row onto another with the mouse: `where` is the fraction of the target's height to drop at.
+  const drag = async (fromName, toName, where = 0.5) => {
+    const rows = homeRows().filter((r) => r.item);
+    const a = rows.find((r) => r.name.includes(fromName)), b = rows.find((r) => r.name.includes(toName));
+    if (!a || !b) return false;
+    const ra = a.el.getBoundingClientRect(), rb = b.el.getBoundingClientRect();
+    const x = ra.left + 60, y0 = ra.top + ra.height / 2, y1 = rb.top + rb.height * where;
+    mouse(a.el, "mousedown", x, y0);
+    for (let i = 1; i <= 6; i++) { mouse(document.elementFromPoint(x, y0 + (y1 - y0) * i / 6) || document.body, "mousemove", x, y0 + (y1 - y0) * i / 6); await wait(30); }
+    const marks = [...document.querySelectorAll(".drop-into, .drop-before, .drop-after")].map((el) => el.className);
+    mouse(document.elementFromPoint(x, y1) || document.body, "mouseup", x, y1);
+    await wait(1200);
+    return marks;
+  };
+  const tree = () => homeRows().map((r) => "  ".repeat(Math.max(0, r.depth)) + (r.cls.includes("continue") ? "> " : "") + r.name);
+
   await wait(800);
-  await body({ wait, $, snap, key, alt, keys, prompt, type, click, wheel });
+  await body({ wait, $, snap, key, alt, keys, prompt, type, click, wheel, mouse, pick, name, drag, tree, homeRows });
   window.forgeReport({ step: "done" });
 };

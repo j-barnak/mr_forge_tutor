@@ -111,6 +111,8 @@ fn LeftPane() -> Element {
                         }
                         // An explicit :w also registers the topics of a finished chapter.
                         app.keep_history(&chapter, "saved");
+                        session::place_from_file(app, &chapter);
+                        session::touched(app, &chapter);
                         match app.sync_mastery(&chapter) {
                             Some(summary) => app.say(&summary),
                             // A plain confirmation never replaces what a command just reported.
@@ -297,6 +299,7 @@ fn TutorDock() -> Element {
     let app = use_context::<App>();
     let mut input = app.input;
     let mut history = use_signal(Vec::<String>::new);
+    let mut hist_at = use_signal(|| None::<usize>);
     let feed = app.feed.read().clone();
     let masked = *app.phase.read() == Phase::AwaitKey;
     let text = input();
@@ -331,6 +334,7 @@ fn TutorDock() -> Element {
         input.set(String::new());
         if !text.trim().is_empty() && *app.phase.peek() != Phase::AwaitKey {
             history.write().push(text.clone());
+            hist_at.set(None);
         }
         session::run(app, text);
     };
@@ -370,10 +374,34 @@ fn TutorDock() -> Element {
                 cycle.set(Some((base, at)));
                 input.set(offers_tab[at].0.clone());
             }
-            Key::ArrowUp if empty => {
-                if let Some(last) = history.peek().last() {
-                    input.set(last.clone());
+            // Line editing as in Vim's insert mode and the shell.
+            Key::Character(c) if e.modifiers().contains(Modifiers::CONTROL) && c.eq_ignore_ascii_case("u") => {
+                e.prevent_default();
+                input.set(String::new());
+            }
+            Key::Character(c) if e.modifiers().contains(Modifiers::CONTROL) && c.eq_ignore_ascii_case("w") => {
+                e.prevent_default();
+                let now = input.peek().clone();
+                let kept = now.trim_end();
+                input.set(kept[..kept.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0)].to_string());
+            }
+            // Earlier commands: Up and Down, or Ctrl+p and Ctrl+n.
+            key if matches!(key, Key::ArrowUp | Key::ArrowDown) || (e.modifiers().contains(Modifiers::CONTROL) && matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case("p") || c.eq_ignore_ascii_case("n"))) => {
+                let back = matches!(&key, Key::ArrowUp) || matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case("p"));
+                let past = history.peek().clone();
+                let at = *hist_at.peek();
+                if !(empty || at.is_some()) || past.is_empty() {
+                    return;
                 }
+                e.prevent_default();
+                let next = match (at, back) {
+                    (None, true) => Some(past.len() - 1),
+                    (Some(i), true) => Some(i.saturating_sub(1)),
+                    (Some(i), false) if i + 1 < past.len() => Some(i + 1),
+                    _ => None,
+                };
+                hist_at.set(next);
+                input.set(next.map(|i| past[i].clone()).unwrap_or_default());
             }
             _ => {}
         }
@@ -488,7 +516,7 @@ fn ExcerptView() -> Element {
                         let has = app.ws.peek().has_text(&slug);
                         // A finished chapter is never left without its text: what was there comes back.
                         if had && !has && !app.is_wip(&slug) {
-                            let last = app.history().list(&crate::app::text_name(&slug)).first().and_then(|v| std::fs::read_to_string(&v.path).ok());
+                            let last = app.history().latest(&crate::app::text_name(&slug)).map(|(_, text)| text);
                             if let (Some(text), Some(c)) = (last, app.ed_excerpt.peek().clone()) {
                                 spawn(async move {
                                     if c.set_text(&text).await.is_ok() {
@@ -500,6 +528,9 @@ fn ExcerptView() -> Element {
                             }
                         }
                         app.refresh_text();
+                        if !auto {
+                            session::touched(app, &slug);
+                        }
                         if has {
                             if !auto || !had {
                                 app.keep_text_history(&slug, if auto { "autosaved" } else { "saved" });
@@ -1284,121 +1315,313 @@ fn TodayView() -> Element {
     }
 }
 
-/// Home: every chapter with its progress, and the selected chapter's topics.
+/// One line of Home: the row to continue with, a book, a section or a chapter.
+#[derive(Clone, PartialEq)]
+struct HomeRow {
+    /// 0 continue, 1 book, 2 section, 3 chapter, 4 the heading over chapters in no book.
+    kind: u8,
+    /// `c:<chapter>` or `s:<path>`: how a move names it. Empty for rows that cannot move.
+    item: String,
+    /// A book or section: its path. A chapter: what it sits under.
+    path: String,
+    slug: String,
+    name: String,
+    depth: usize,
+    n: usize,
+    proven: usize,
+    due: usize,
+    made: usize,
+    badge: String,
+}
+
+/// A name being typed on Home.
+#[derive(Clone, PartialEq)]
+enum Ask {
+    Book,
+    Section(String),
+    Chapter(String),
+    RenameShelf(String),
+    RenameChapter(String),
+}
+
+#[derive(Clone, Copy)]
+struct HomeUi {
+    ask: Signal<Option<Ask>>,
+    ask_text: Signal<String>,
+    confirm: Signal<Option<String>>,
+    carry: Signal<Option<String>>,
+    menu: Signal<Option<(f64, f64, Option<usize>)>>,
+}
+
+/// What the menu offers for a row: (label, key, action).
+fn home_menu(row: Option<&HomeRow>) -> Vec<(&'static str, &'static str, &'static str)> {
+    match row.map(|r| r.kind) {
+        Some(0) => vec![("Continue", "Enter", "open"), ("Edit", "e", "edit"), ("New book", "B", "book")],
+        Some(1) | Some(2) => vec![
+            ("New chapter here", "a", "chapter"),
+            ("New section", "s", "section"),
+            ("Quiz", "q", "quiz"),
+            ("Rename", "r", "rename"),
+            ("Move", "m", "move"),
+            ("Delete", "d", "delete"),
+            ("New book", "B", "book"),
+        ],
+        Some(3) => vec![
+            ("Open", "Enter", "open"),
+            ("Edit", "e", "edit"),
+            ("Quiz", "q", "quiz"),
+            ("Move to…", "m", "move"),
+            ("Rename", "r", "rename"),
+            ("Delete", "d", "delete"),
+            ("New chapter here", "a", "chapter"),
+        ],
+        Some(_) => vec![("New chapter here", "a", "chapter"), ("New book", "B", "book")],
+        None => vec![("New book", "B", "book"), ("Take back the last move", "u", "undo")],
+    }
+}
+
+/// One action on Home, whether it came from a key, the menu or a click.
+fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
+    let HomeUi { mut ask, mut ask_text, mut confirm, mut carry, mut menu } = ui;
+    menu.set(None);
+    let kind = row.map_or(9, |r| r.kind);
+    let mut name_it = move |a: Ask, text: &str| {
+        ask.set(Some(a));
+        ask_text.set(text.to_string());
+        document::eval("window.forgeFocus('home-ask')");
+    };
+    match (what, row) {
+        ("open", Some(r)) if kind == 0 => {
+            let _ = r;
+            session::go(app, session::resume(app));
+        }
+        ("open", Some(r)) if kind == 3 => {
+            let slug = r.slug.clone();
+            session::go(app, async move { session::open_from_home(app, &slug, false).await });
+        }
+        ("edit", Some(r)) if kind == 3 || kind == 0 => {
+            let slug = r.slug.clone();
+            session::go(app, async move { session::open_from_home(app, &slug, true).await });
+        }
+        ("book", _) => name_it(Ask::Book, ""),
+        ("section", Some(r)) if matches!(kind, 1..=3) && !r.path.is_empty() => name_it(Ask::Section(r.path.clone()), ""),
+        ("section", _) => app.say("A section goes in a book: pick a book first, or B makes one"),
+        ("chapter", r) => name_it(Ask::Chapter(r.filter(|r| matches!(r.kind, 1..=3)).map(|r| r.path.clone()).unwrap_or_default()), ""),
+        ("rename", Some(r)) if kind == 1 || kind == 2 => name_it(Ask::RenameShelf(r.path.clone()), &r.name),
+        ("rename", Some(r)) if kind == 3 => name_it(Ask::RenameChapter(r.slug.clone()), &r.name),
+        ("move", Some(r)) if matches!(kind, 1..=3) => {
+            carry.set(Some(r.item.clone()));
+            app.say(&format!("Moving {} · j k choose a book or section · Enter puts it there · Esc cancels", r.name));
+        }
+        ("delete", Some(r)) if kind == 3 => confirm.set(Some(r.slug.clone())),
+        ("delete", Some(r)) if kind == 1 || kind == 2 => {
+            let path = r.path.clone();
+            session::go(app, async move { session::remove_shelf(app, &path).await });
+        }
+        ("quiz", Some(r)) if kind == 1 || kind == 2 => {
+            let path = r.path.clone();
+            session::go(app, async move { session::quiz(app, &path).await });
+        }
+        ("quiz", Some(r)) if kind == 3 => {
+            let slug = r.slug.clone();
+            session::go(app, async move {
+                if session::open_chapter(app, &slug).await {
+                    app.close_side();
+                    session::run_command(app, "/drill".to_string(), false).await;
+                }
+            });
+        }
+        ("undo", _) => session::go(app, session::undo_tree(app)),
+        ("up" | "down", Some(r)) if matches!(kind, 1..=3) => {
+            let (item, by) = (r.item.clone(), if what == "up" { -1 } else { 1 });
+            session::go(app, async move { session::nudge(app, &item, by).await });
+        }
+        ("cards", Some(r)) if kind == 3 || kind == 0 => {
+            let (mut filter, mut list, mut pick) = (app.cards_filter, app.cards_list, app.cards_pick);
+            filter.set(r.name.clone());
+            list.set(true);
+            pick.set(None);
+            app.focus(Pane::Cards);
+        }
+        _ => {}
+    }
+}
+
+/// Home: books, their sections and chapters as one tree, and the selected chapter's topics.
 #[component]
 fn HomeView() -> Element {
     let app = use_context::<App>();
     let _ = (app.version)();
     let mut sel = use_signal(|| None::<usize>);
     let mut filter = use_signal(String::new);
+    let ui = HomeUi { ask: use_signal(|| None), ask_text: use_signal(String::new), confirm: use_signal(|| None), carry: use_signal(|| None), menu: use_signal(|| None) };
+    let HomeUi { mut ask, mut ask_text, mut confirm, mut carry, mut menu } = ui;
     let now = Utc::now();
     let rule = app.rule();
     let current = (app.chapter)();
+    let titled = app.titled();
     let state = app.state.read();
     let needle = filter().to_lowercase();
-    // (slug, title, topics, proven, due). Work in progress comes first, so picking it up is one
-    // Enter; the rest is a tree by tag (OS, then OSTEP, then the chapters).
-    let doc_of = |slug: &str| forge_core::mastery::parse(&std::fs::read_to_string(app.ws.peek().mastery(slug)).unwrap_or_default());
-    let written = |slug: &str| doc_of(slug).topics;
-    let paths: std::collections::BTreeMap<String, Vec<String>> =
-        app.ws.read().chapters().into_iter().map(|slug| { let path = forge_core::mastery::chapter_path(&doc_of(&slug)); (slug, path) }).collect();
-    let mut rows: Vec<(String, String, usize, usize, usize)> = app.ws.read().chapters().into_iter()
-        .map(|slug| {
-            let topics: Vec<_> = state.live_cards().filter(|c| c.chapter == slug && c.kind == "drill").collect();
-            let proven = topics.iter().filter(|c| c.spaced(rule)).count();
-            let due = topics.iter().filter(|c| c.is_due(now)).count();
-            let n = if state.wip.contains(&slug) { written(&slug).len() } else { topics.len() };
-            (app.title(&slug), slug, n, proven, due)
-        })
-        .filter(|(title, slug, ..)| needle.is_empty() || title.to_lowercase().contains(&needle) || paths[slug].join("::").to_lowercase().contains(&needle))
-        .map(|(title, slug, n, p, d)| (slug, title, n, p, d))
-        .collect();
-    let no_text = state.no_text.clone();
-    // A chapter missing a half is unfinished, and listed with the work in progress at the top.
-    let wip: std::collections::BTreeSet<String> = state.wip.union(&state.no_text).cloned().collect();
-    let place = |slug: &str| paths.get(slug).cloned().unwrap_or_default();
-    rows.sort_by_key(|r| {
-        let path = place(&r.0);
-        // Untagged chapters go last.
-        (!wip.contains(&r.0), path.is_empty(), path.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>(), r.1.to_lowercase())
-    });
-    // Headings shown above a row: (text, level, proven, topics).
-    let mut heads: Vec<Vec<(String, u8, usize, usize)>> = Vec::new();
-    let mut before: Option<(bool, Vec<String>)> = None;
-    for (slug, ..) in &rows {
-        let (is_wip, path) = (wip.contains(slug), place(slug));
-        let mut mine = Vec::new();
-        let total = |keep: &dyn Fn(&str) -> bool| rows.iter().filter(|r| keep(&r.0)).fold((0, 0), |a, r| (a.0 + r.3, a.1 + r.2));
-        if is_wip {
-            if before.as_ref().is_none_or(|b| !b.0) {
-                mine.push(("In progress".to_string(), 0, 0, 0));
-            }
+    let written = |slug: &str| forge_core::mastery::parse(&std::fs::read_to_string(app.ws.peek().mastery(slug)).unwrap_or_default()).topics;
+    let all_cards = cards::parse(&app.cards_text.read());
+    // What is known about one chapter: (topics, proven, due, cards made, what it still needs).
+    let stat = |slug: &str| {
+        let topics: Vec<_> = state.live_cards().filter(|c| c.chapter == slug && c.kind == "drill").collect();
+        let proven = topics.iter().filter(|c| c.spaced(rule)).count();
+        let due = topics.iter().filter(|c| c.is_due(now)).count();
+        let wip = state.wip.contains(slug);
+        let n = if wip { written(slug).len() } else { topics.len() };
+        let badge = if state.no_text.contains(slug) {
+            "needs text".to_string()
+        } else if wip && n == 0 {
+            "needs topics".to_string()
+        } else if wip {
+            format!("in progress · {n} topics")
         } else {
-            let top = path.first().cloned().unwrap_or_else(|| "Untagged".to_string());
-            let prev = before.as_ref().filter(|b| !b.0).map(|b| b.1.clone());
-            if prev.as_ref().is_none_or(|p| p.first().map(|s| s.to_lowercase()) != path.first().map(|s| s.to_lowercase())) {
-                let (p, n) = total(&|s| !wip.contains(s) && place(s).first().map(|x| x.to_lowercase()) == path.first().map(|x| x.to_lowercase()));
-                mine.push((top, 0, p, n));
+            String::new()
+        };
+        let made = all_cards.iter().filter(|c| session::card_chapter(c) == Some(slug)).count();
+        (n, proven, due, made, badge)
+    };
+    let mut rows: Vec<HomeRow> = forge_core::tree::rows(&state, &titled)
+        .into_iter()
+        .map(|r| {
+            use forge_core::tree::Kind;
+            let (n, proven, due, made, badge) = if r.kind == Kind::Chapter { stat(&r.slug) } else { (0, 0, 0, 0, String::new()) };
+            HomeRow {
+                kind: match r.kind { Kind::Book => 1, Kind::Section => 2, Kind::Chapter => 3, Kind::Unfiled => 4 },
+                item: if r.kind == Kind::Unfiled { String::new() } else { r.item() },
+                path: r.path,
+                slug: r.slug,
+                name: r.name,
+                depth: r.depth,
+                n, proven, due, made, badge,
             }
-            if path.len() > 1 && prev.as_ref().is_none_or(|p| p.iter().map(|s| s.to_lowercase()).ne(path.iter().map(|s| s.to_lowercase()))) {
-                let (p, n) = total(&|s| !wip.contains(s) && place(s).iter().map(|x| x.to_lowercase()).eq(path.iter().map(|x| x.to_lowercase())));
-                mine.push((path[1..].join(" › "), 1, p, n));
+        })
+        .collect();
+    // A book or section shows what is proven of everything finished inside it.
+    for i in 0..rows.len() {
+        if rows[i].kind == 1 || rows[i].kind == 2 {
+            let (mut n, mut proven, mut due) = (0, 0, 0);
+            for r in rows.iter().filter(|r| r.kind == 3 && r.badge.is_empty() && forge_core::tree::under(&r.path, &rows[i].path)) {
+                n += r.n;
+                proven += r.proven;
+                due += r.due;
             }
+            (rows[i].n, rows[i].proven, rows[i].due) = (n, proven, due);
         }
-        before = Some((is_wip, path));
-        heads.push(mine);
     }
-    let at = sel().unwrap_or_else(|| rows.iter().position(|r| Some(&r.0) == current.as_ref()).unwrap_or(0)).min(rows.len().saturating_sub(1));
+    if !needle.is_empty() {
+        let hit: Vec<bool> = rows.iter().map(|r| r.kind != 4 && (r.name.to_lowercase().contains(&needle) || (r.kind == 3 && r.path.to_lowercase().contains(&needle)))).collect();
+        let keep: Vec<bool> = (0..rows.len())
+            .map(|i| match rows[i].kind {
+                3 => hit[i] || rows.iter().enumerate().any(|(j, s)| hit[j] && matches!(s.kind, 1 | 2) && forge_core::tree::under(&rows[i].path, &s.path)),
+                1 | 2 => hit[i] || rows.iter().enumerate().any(|(j, c)| hit[j] && c.kind != 4 && forge_core::tree::under(&c.path, &rows[i].path)),
+                _ => rows.iter().enumerate().any(|(j, c)| hit[j] && c.kind == 3 && c.path.is_empty()),
+            })
+            .collect();
+        let mut keep = keep.into_iter();
+        rows.retain(|_| keep.next().unwrap_or(false));
+    } else if let Some(c) = current.as_ref().filter(|c| titled.iter().any(|(s, _)| s == *c)) {
+        // The chapter you were in, first: one Enter picks it up.
+        let (n, proven, due, made, badge) = stat(c);
+        rows.insert(0, HomeRow { kind: 0, item: String::new(), path: state.place_of(c).to_string(), slug: c.clone(), name: app.title(c), depth: 0, n, proven, due, made, badge });
+    }
+    let count = rows.iter().filter(|r| r.kind == 3).count();
+    // A filter lands on its first chapter, so Enter opens what was searched for.
+    let first = if needle.is_empty() { 0 } else { rows.iter().position(|r| r.kind == 3).unwrap_or(0) };
+    let at = sel().unwrap_or(first).min(rows.len().saturating_sub(1));
     let picked = rows.get(at).cloned();
-    let mut topics: Vec<(u32, String, Mastery)> = picked.as_ref().map(|(slug, ..)| {
-        if state.wip.contains(slug) {
-            return written(slug).iter().enumerate().map(|(i, t)| (i as u32, t.text.lines().next().unwrap_or("").to_string(), Mastery::New)).collect();
+    let chapter_picked = picked.clone().filter(|r| r.kind == 0 || r.kind == 3);
+    let mut topics: Vec<(u32, String, Mastery)> = chapter_picked.as_ref().map(|r| {
+        if state.wip.contains(&r.slug) {
+            return written(&r.slug).iter().enumerate().map(|(i, t)| (i as u32, t.text.lines().next().unwrap_or("").to_string(), Mastery::New)).collect();
         }
-        state.live_cards().filter(|c| &c.chapter == slug && c.kind == "drill")
+        state.live_cards().filter(|c| c.chapter == r.slug && c.kind == "drill")
             .map(|c| (c.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0), c.item.lines().next().unwrap_or("").to_string(), c.mastery(rule)))
             .collect()
     }).unwrap_or_default();
     topics.sort_by_key(|t| t.0);
+    let picked_wip = chapter_picked.as_ref().is_some_and(|r| state.wip.contains(&r.slug));
     drop(state);
-    let count = rows.len();
-    let open_slug = picked.as_ref().map(|r| r.0.clone());
-    let made: Vec<usize> = {
-        let all = cards::parse(&app.cards_text.read());
-        rows.iter().map(|r| all.iter().filter(|c| session::card_chapter(c) == Some(r.0.as_str())).count()).collect()
+    let total = rows.len();
+    let carried = carry().and_then(|item| rows.iter().find(|r| r.item == item).map(|r| r.name.clone()));
+    let asking = ask();
+    let ask_label = match &asking {
+        Some(Ask::Book) => "New book".to_string(),
+        Some(Ask::Section(p)) => format!("New section in {}", p.replace("::", " › ")),
+        Some(Ask::Chapter(p)) if p.is_empty() => "New chapter".to_string(),
+        Some(Ask::Chapter(p)) => format!("New chapter in {}", p.replace("::", " › ")),
+        Some(_) => "Rename to".to_string(),
+        None => String::new(),
     };
-    let picked_title = picked.as_ref().map(|r| r.1.clone());
-    let open = move |slug: Option<String>| {
-        if let Some(slug) = slug {
-            session::go(app, async move {
-                if session::open_chapter(app, &slug).await {
-                    app.close_side();
-                    app.focus(Pane::Mastery);
-                }
-            });
-        }
-    };
+    let confirming = confirm().map(|slug| (app.title(&slug), session::delete_summary(app, &slug), slug));
+    let menu_now = menu().map(|(x, y, i)| (x, y, i.and_then(|i| rows.get(i).cloned())));
+    let rows_for_keys = rows.clone();
     rsx! {
         div { id: "side-home", class: "pane-body pad side-body", tabindex: "0",
+            onclick: move |_| menu.set(None),
+            oncontextmenu: move |e: MouseEvent| {
+                e.prevent_default();
+                let c = e.client_coordinates();
+                menu.set(Some((c.x, c.y, None)));
+            },
             onkeydown: move |e: KeyboardEvent| {
-                let mut step = |d: i32| { sel.set(Some((at as i32 + d).clamp(0, count as i32 - 1).max(0) as usize)); document::eval("window.forgeReveal && window.forgeReveal()"); };
+                let row = rows_for_keys.get(at);
+                let mut step = |d: i32| { sel.set(Some((at as i32 + d).clamp(0, total as i32 - 1).max(0) as usize)); document::eval("window.forgeReveal && window.forgeReveal()"); };
+                // A delete waits for one answer; any key but y keeps the chapter.
+                let waiting = confirm.peek().clone();
+                if let Some(slug) = waiting {
+                    e.prevent_default();
+                    confirm.set(None);
+                    if e.key() == Key::Character("y".into()) {
+                        sel.set(Some(at.saturating_sub(1)));
+                        session::go(app, async move { session::remove_chapter(app, &slug).await });
+                    } else {
+                        app.say("Kept");
+                    }
+                    return;
+                }
+                let moving = carry.peek().clone();
                 match e.key() {
-                    Key::Enter => open(open_slug.clone()),
+                    Key::Escape => {
+                        if moving.is_some() { app.say("Move cancelled"); }
+                        carry.set(None);
+                        menu.set(None);
+                    }
+                    Key::Enter => match (moving, row) {
+                        (Some(item), Some(r)) => {
+                            carry.set(None);
+                            if matches!(r.kind, 1..=3) {
+                                let to = r.path.clone();
+                                session::go(app, async move { session::move_to(app, &item, &to, None).await });
+                            } else {
+                                app.say("Put it on a book or a section");
+                            }
+                        }
+                        _ => home_act(app, ui, "open", row),
+                    },
+                    Key::Character(c) if e.modifiers().alt() => match c.as_str() {
+                        "j" => { e.prevent_default(); home_act(app, ui, "down", row); step(1); }
+                        "k" => { e.prevent_default(); home_act(app, ui, "up", row); step(-1); }
+                        _ => {}
+                    },
                     Key::Character(c) => match c.as_str() {
                         "j" => step(1),
                         "k" => step(-1),
-                        "l" => open(open_slug.clone()),
-                        "n" => { e.prevent_default(); let mut input = app.input; input.set("/new ".into()); app.focus(Pane::Tutor); }
-                        // The Anki cards made from this chapter.
-                        "c" => {
-                            if let Some(title) = picked_title.clone() {
-                                let (mut filter, mut list, mut pick) = (app.cards_filter, app.cards_list, app.cards_pick);
-                                filter.set(title);
-                                list.set(true);
-                                pick.set(None);
-                                app.focus(Pane::Cards);
-                            }
-                        }
                         "/" => { e.prevent_default(); document::eval("window.forgeFocus('home-filter')"); }
+                        _ if moving.is_some() => {}
+                        "l" => home_act(app, ui, "open", row),
+                        "e" => home_act(app, ui, "edit", row),
+                        "a" | "n" => { e.prevent_default(); home_act(app, ui, "chapter", row) }
+                        "s" => { e.prevent_default(); home_act(app, ui, "section", row) }
+                        "B" => { e.prevent_default(); home_act(app, ui, "book", row) }
+                        "r" => { e.prevent_default(); home_act(app, ui, "rename", row) }
+                        "m" => home_act(app, ui, "move", row),
+                        "d" => home_act(app, ui, "delete", row),
+                        "q" => home_act(app, ui, "quiz", row),
+                        "u" => home_act(app, ui, "undo", row),
+                        "c" => home_act(app, ui, "cards", row),
                         _ => {}
                     },
                     Key::ArrowDown => step(1),
@@ -1407,52 +1630,127 @@ fn HomeView() -> Element {
                 }
             },
             div { class: "seg",
-                span { class: "dim", "{count} chapters" }
+                span { class: "dim", if count == 1 { "1 chapter" } else { "{count} chapters" } }
                 input { id: "home-filter", placeholder: "/ filter", value: "{filter}",
-                    oninput: move |e| { filter.set(e.value()); sel.set(Some(0)); },
+                    oninput: move |e| { filter.set(e.value()); sel.set(None); },
                     onkeydown: move |e: KeyboardEvent| {
                         e.stop_propagation();
                         if matches!(e.key(), Key::Enter | Key::Escape) { document::eval("window.forgeFocus('side-home')"); }
                     },
                 }
             }
-            if rows.is_empty() {
-                div { class: "empty", p { b { "No chapters yet." } } p { kbd { "n" } " starts one." } }
-            }
-            div { class: "home-list",
-                for (i, (slug, title, n, proven, due)) in rows.iter().enumerate() {
-                  Fragment { key: "{slug}",
-                    for (text, level, p, total) in heads[i].iter() {
-                        div { class: if *level == 0 { "branch" } else { "branch sub" },
-                            span { class: "t", "{text}" }
-                            if *total > 0 { span { class: "w", "{p}/{total}" } }
-                        }
+            if let Some(what) = asking.clone() {
+                div { class: "home-ask",
+                    span { class: "dim", "{ask_label}" }
+                    input { id: "home-ask", value: "{ask_text}", spellcheck: "false",
+                        oninput: move |e| ask_text.set(e.value()),
+                        onclick: move |e| e.stop_propagation(),
+                        onkeydown: move |e: KeyboardEvent| {
+                            e.stop_propagation();
+                            match e.key() {
+                                Key::Enter => {
+                                    let (what, text) = (what.clone(), ask_text.peek().trim().to_string());
+                                    ask.set(None);
+                                    document::eval("window.forgeFocus('side-home')");
+                                    if text.is_empty() {
+                                        return;
+                                    }
+                                    session::go(app, async move {
+                                        match what {
+                                            Ask::Book => session::new_shelf(app, "", &text).await,
+                                            Ask::Section(p) => session::new_shelf(app, &p, &text).await,
+                                            Ask::Chapter(p) => session::new_chapter(app, &text, Some(&p)).await,
+                                            Ask::RenameShelf(p) => session::rename_shelf(app, &p, &text).await,
+                                            Ask::RenameChapter(c) => session::rename_chapter(app, &c, &text).await,
+                                        }
+                                    });
+                                }
+                                Key::Escape => {
+                                    ask.set(None);
+                                    document::eval("window.forgeFocus('side-home')");
+                                }
+                                _ => {}
+                            }
+                        },
                     }
-                    div { class: if i == at { "row sel leaf" } else { "row leaf" },
-                        onclick: { let slug = slug.clone(); move |_| { sel.set(Some(i)); if i == at { open(Some(slug.clone())); } } },
-                        span { class: "t", "{title}" }
-                        if Some(slug) == current.as_ref() { span { class: "w", "open" } }
-                        if no_text.contains(slug) {
-                            span { class: "w wip", "needs text" }
-                        } else if wip.contains(slug) && *n == 0 {
-                            span { class: "w wip", "needs topics" }
-                        } else if wip.contains(slug) {
-                            span { class: "w wip", "in progress · {n} topics" }
-                        } else {
-                            if made[i] > 0 { span { class: "w", if made[i] == 1 { "1 card" } else { "{made[i]} cards" } } }
-                            if *due > 0 { span { class: "w", "{due} due" } }
-                            span { class: "w", "{proven}/{n}" }
-                            span { class: "meter", i { width: "{(*proven * 100).checked_div(*n).unwrap_or(0)}%" } }
-                        }
-                    }
-                  }
+                    span { class: "dim", kbd { "Enter" } " keeps · " kbd { "Esc" } " cancels" }
                 }
             }
-            if let Some((_, title, n, ..)) = &picked {
-                div { class: "group", "{title} · {n} topics" }
+            if let Some((title, summary, _)) = &confirming {
+                div { class: "home-confirm",
+                    b { "Delete “{title}”?" }
+                    " {summary}. It leaves the rotation and this list; nothing is erased, and "
+                    code { "/removed" }
+                    " brings it back. "
+                    kbd { "y" } " deletes · any other key keeps it"
+                }
+            }
+            if rows.is_empty() {
+                div { class: "empty",
+                    if needle.is_empty() {
+                        p { b { "No chapters yet." } }
+                        p { kbd { "B" } " makes a book, " kbd { "a" } " starts a chapter. Right-click does the same." }
+                    } else {
+                        p { "Nothing matches." }
+                    }
+                }
+            }
+            div { class: if carried.is_some() { "home-list carrying" } else { "home-list" },
+                for (i, row) in rows.iter().enumerate() {
+                    div {
+                        key: "{row.kind}:{row.item}:{row.slug}",
+                        class: match (row.kind, i == at) {
+                            (0, true) => "row sel continue", (0, false) => "row continue",
+                            (1, true) => "row sel shelf book", (1, false) => "row shelf book",
+                            (2, true) => "row sel shelf", (2, false) => "row shelf",
+                            (4, true) => "row sel shelf loose", (4, false) => "row shelf loose",
+                            (_, true) => "row sel leaf", (_, false) => "row leaf",
+                        },
+                        "data-item": if row.kind == 0 { "" } else { "{row.item}" },
+                        "data-kind": match row.kind { 1 | 2 => "shelf", 3 => "chapter", _ => "" },
+                        style: "padding-left: {8 + row.depth * 14}px",
+                        onclick: { let row = row.clone(); move |_| { menu.set(None); sel.set(Some(i)); if i == at && carry.peek().is_none() { home_act(app, ui, "open", Some(&row)); } } },
+                        oncontextmenu: move |e: MouseEvent| {
+                            e.prevent_default();
+                            e.stop_propagation();
+                            let c = e.client_coordinates();
+                            sel.set(Some(i));
+                            menu.set(Some((c.x, c.y, Some(i))));
+                            document::eval("window.forgeFocus('side-home')");
+                        },
+                        if row.kind == 0 { span { class: "w", "Continue" } }
+                        span { class: "t", "{row.name}" }
+                        if row.kind == 3 && Some(&row.slug) == current.as_ref() { span { class: "w", "open" } }
+                        if !row.badge.is_empty() {
+                            span { class: "w wip", "{row.badge}" }
+                        } else if row.kind == 0 || row.kind == 3 {
+                            if row.made > 0 { span { class: "w", if row.made == 1 { "1 card" } else { "{row.made} cards" } } }
+                            if row.due > 0 { span { class: "w", "{row.due} due" } }
+                            span { class: "w", "{row.proven}/{row.n}" }
+                            span { class: "meter", i { width: "{(row.proven * 100).checked_div(row.n).unwrap_or(0)}%" } }
+                        } else if row.n > 0 {
+                            if row.due > 0 { span { class: "w", "{row.due} due" } }
+                            span { class: "w", "{row.proven}/{row.n}" }
+                        }
+                    }
+                }
+            }
+            if let Some((x, y, row)) = menu_now {
+                div { class: "menu", style: "left: {x}px; top: {y}px",
+                    for (label, key, what) in home_menu(row.as_ref()) {
+                        div { class: "item",
+                            onclick: { let row = row.clone(); move |e: MouseEvent| { e.stop_propagation(); home_act(app, ui, what, row.as_ref()); if !matches!(what, "book" | "section" | "chapter" | "rename") { document::eval("window.forgeFocus('side-home')"); } } },
+                            span { class: "t", "{label}" }
+                            kbd { "{key}" }
+                        }
+                    }
+                }
+            }
+            if let Some(r) = &chapter_picked {
+                div { class: "group", "{r.name} · {r.n} topics" }
                 for (id, text, m) in topics.iter() {
                     div { key: "{id}", class: "row",
-                        if !picked.as_ref().is_some_and(|p| wip.contains(&p.0)) {
+                        if !picked_wip {
                             span { class: "state {mastery_word(*m)}", {mastery_word(*m)} }
                         }
                         span { class: "t", "{text}" }
@@ -1460,12 +1758,26 @@ fn HomeView() -> Element {
                 }
             }
             div { class: "hints",
-                span { kbd { "j" } kbd { "k" } " move" }
-                span { kbd { "Enter" } " open" }
-                span { kbd { "n" } " new" }
-                span { kbd { "c" } " its cards" }
-                span { code { "/tag" } " files the open chapter" }
-                span { kbd { "/" } " filter" }
+                if let Some(name) = &carried {
+                    span { "Moving {name}: " kbd { "j" } kbd { "k" } " choose a book or section" }
+                    span { kbd { "Enter" } " puts it there" }
+                    span { kbd { "Esc" } " cancels" }
+                } else {
+                    span { kbd { "j" } kbd { "k" } " move" }
+                    span { kbd { "Enter" } " open" }
+                    span { kbd { "e" } " edit" }
+                    span { kbd { "a" } " chapter" }
+                    span { kbd { "s" } " section" }
+                    span { kbd { "B" } " book" }
+                    span { kbd { "q" } " quiz" }
+                    span { kbd { "m" } " move" }
+                    span { kbd { "r" } " rename" }
+                    span { kbd { "d" } " delete" }
+                    span { kbd { "u" } " take back" }
+                    span { kbd { "c" } " its cards" }
+                    span { kbd { "/" } " filter" }
+                    span { "right-click or drag works too" }
+                }
             }
         }
     }
@@ -1490,7 +1802,7 @@ fn SidePane(pane: Pane) -> Element {
             let w = d.iter().filter(|x| x.severity == cards::Severity::Warning).count();
             if e + w == 0 { "lint clean".to_string() } else { format!("E{e} W{w}") }
         }
-        Pane::Excerpt if (app.layout)() == Layout::Mastery => "what your topics are checked against".to_string(),
+        Pane::Excerpt if (app.layout)() == Layout::Mastery => "what your topics are checked against · /mastery shows the topics".to_string(),
         Pane::Excerpt if (app.excerpt_edit)() => "editing · :w saves · /excerpt shows it".to_string(),
         Pane::Excerpt => "e edits".to_string(),
         Pane::Vimrc => ":w applies to every editor".to_string(),
@@ -1564,7 +1876,7 @@ fn Palette() -> Element {
     let items: Vec<(String, String, String)> = COMMANDS
         .iter()
         .map(|(n, a, w)| (n.to_string(), a.to_string(), w.to_string()))
-        .chain(app.ws.peek().chapters().into_iter().map(|c| (format!("/open {c}"), String::new(), app.title(&c))))
+        .chain(app.chapters().into_iter().map(|c| (format!("/open {c}"), String::new(), app.title(&c))))
         .filter(|(n, _, w)| q.split_whitespace().all(|part| n.contains(part) || w.to_lowercase().contains(part)))
         .take(10)
         .collect();
@@ -1630,7 +1942,9 @@ pub fn Shell() -> Element {
     let side = (app.side)();
     let cfg = app.cfg.read().clone();
     let mastery = (app.layout)() == Layout::Mastery;
-    let class = format!("app {} {}", if (app.zoom)() { "zoom" } else { "" }, if mastery { "mastery" } else { "" });
+    // Editing shows one half of the chapter above the tutor: the topics, or (`texting`) its text.
+    let texting = mastery && side == Some(Pane::Excerpt) && (app.excerpt_edit)();
+    let class = format!("app {} {} {}", if (app.zoom)() { "zoom" } else { "" }, if mastery { "mastery" } else { "" }, if texting { "texting" } else { "" });
     let cols = if side.is_some() { "cols three" } else { "cols" };
     let [left, side_w, tutor] = (app.sizes)();
     // With a side pane open the left column gives up a third of its width.

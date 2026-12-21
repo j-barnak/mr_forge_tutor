@@ -14,7 +14,7 @@ use forge_core::events::{Event, Grade, Review};
 use forge_core::state::{local_date, Card};
 use forge_core::tutor::Context;
 use forge_core::cards::CardState;
-use forge_core::{answer, cards, goals, import, mastery, sync};
+use forge_core::{answer, cards, goals, import, mastery, sync, tree};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use crate::app::{host_name, store_key, topics_name, App, Kind, Layout, Pane, Pending, Phase, Question, Suggestion};
@@ -44,12 +44,21 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/focus", "", "The pane you are in fills the window; again to return"),
     ("/wip", "", "Save this chapter as work in progress: its topics are not asked yet"),
     ("/done", "", "Save this chapter as finished: its topics go into rotation"),
-    ("/history", "[number]", "Earlier versions of this chapter's topics; a number brings that one back"),
+    ("/history", "[number]", "Every saved version of this chapter, topics and text; a number brings that one back"),
+    ("/verify", "", "Check that nothing is lost: every chapter, every kept version against its checksum, backups, sync"),
     ("/vimrc", "", "Edit your Vim settings; saving applies them to every editor"),
     ("/home", "", "Chapters: pick one, see its topics and how well each is known"),
     ("/open", "[chapter]", "Switch chapter (no name: pick from the list)"),
     ("/new", "<title>", "Create a chapter"),
     ("/chapters", "", "List chapters"),
+    ("/continue", "", "Pick up the chapter you were in: its next topic, or its editing if it is not finished"),
+    ("/book", "<name>", "Make a book: chapters and sections go under it, and `/drill <name>` quizzes all of it"),
+    ("/section", "<book>::<name>", "Make a section inside a book or another section; a bare name goes beside this chapter"),
+    ("/move", "<book>[::<section>]", "File this chapter under a book or section"),
+    ("/rename", "<title>", "Give this chapter another title; its topics and history stay"),
+    ("/delete", "", "Take this chapter out: not asked, not listed, kept whole in `/removed`"),
+    ("/removed", "[number]", "Deleted chapters; a number brings that one back with its history and schedule"),
+    ("/export", "", "Everything you made in one archive, in your Downloads folder"),
     ("/paste", "[replace|add]", "Put the clipboard in as this chapter's text"),
     ("/excerpt", "[edit]", "Show the chapter text answers are checked against, or edit it"),
     ("/goals", "", "Goals and what is mastered"),
@@ -104,7 +113,7 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
         }
     };
     let chapters = |offer: &mut dyn FnMut(&str, &str)| {
-        for slug in app.ws.peek().chapters() {
+        for slug in app.chapters() {
             offer(&app.title(&slug), "chapter");
         }
     };
@@ -572,6 +581,10 @@ async fn elaborate(app: App, text: String) {
     app.say("Enter: next question");
 }
 
+fn chapter_or_none(app: App) -> bool {
+    app.chapter.peek().is_some()
+}
+
 fn chapter_or_note(app: App) -> Option<String> {
     let chapter = app.chapter.peek().clone();
     if chapter.is_none() {
@@ -625,7 +638,7 @@ fn resolve_scope(app: App, arg: &str) -> Option<Scope> {
     if arg.eq_ignore_ascii_case("all") {
         return Some(Scope::All);
     }
-    let chapters = app.ws.peek().chapters();
+    let chapters = app.chapters();
     if let Some(c) = chapters.iter().find(|c| c.as_str() == arg) {
         return Some(Scope::Chapter(c.clone()));
     }
@@ -817,7 +830,7 @@ async fn cmd_goal(app: App, arg: &str) {
     }
     if let Some((outcome, scope)) = arg.split_once('=') {
         let (outcome, scope) = (outcome.trim(), scope.trim());
-        let chapters = app.ws.peek().chapters();
+        let chapters = app.chapters();
         let parts: Vec<&str> = scope.split([',', '+']).map(str::trim).filter(|p| !p.is_empty()).collect();
         let unknown: Vec<&&str> = {
             let state = app.state.peek();
@@ -960,6 +973,10 @@ async fn cmd_mastery(app: App, arg: &str) {
         if chapter_or_note(app).is_none() {
             return;
         }
+        // From the chapter text it goes back to the topics.
+        if app.text_half() {
+            return show_half(app, false).await;
+        }
         // The same command leaves the mode again.
         if *app.layout.peek() == Layout::Mastery {
             app.set_layout(Layout::Study);
@@ -974,7 +991,7 @@ async fn cmd_mastery(app: App, arg: &str) {
         if fresh {
             // Part of an existing chapter's name means that chapter: this is how you come back to add to it.
             let want = title.to_lowercase();
-            let chapters = app.ws.peek().chapters();
+            let chapters = app.chapters();
             let close: Vec<&String> = chapters.iter().filter(|c| c.contains(&slug) || app.title(c).to_lowercase().contains(&want)).collect();
             match close.as_slice() {
                 [] => {}
@@ -989,21 +1006,44 @@ async fn cmd_mastery(app: App, arg: &str) {
             }
         }
         if fresh {
-            if let Err(e) = app.ws.peek().create_chapter(title) {
-                return app.error(&format!("Could not create the chapter: {e:#}"));
-            }
-            app.record(Event::ChapterStatus { chapter: slug.clone(), wip: true });
+            return new_chapter(app, title, None).await;
         }
         if !open_chapter(app, &slug).await {
             return;
         }
     }
     app.set_layout(Layout::Mastery);
-    app.focus(Pane::Mastery);
+    show_half(app, false).await;
     // Land on a fresh bullet, ready to type.
     if let Some(c) = app.ed_left.peek().clone() {
         let _ = c.lua("local last = vim.fn.getline('$'); if not last:match('^%s*-%s*$') then vim.fn.append('$', '- ') end vim.cmd('normal! G') vim.cmd('startinsert!')", vec![]).await;
     }
+}
+
+/// Editing is two panes: one half of the chapter on top, the tutor below.
+/// `text` puts the chapter text there, otherwise the topics.
+pub async fn show_half(app: App, text: bool) {
+    let (mut side, mut editing, mut version) = (app.side, app.excerpt_edit, app.version);
+    if text {
+        if let Some(c) = app.ed_left.peek().clone() {
+            let _ = c.command("stopinsert").await;
+            c.autosave().await;
+        }
+        editing.set(true);
+        side.set(Some(Pane::Excerpt));
+        app.set_layout(Layout::Mastery);
+        return app.focus(Pane::Excerpt);
+    }
+    if app.text_half() {
+        if let Some(c) = app.ed_excerpt.peek().clone() {
+            let _ = c.command("stopinsert").await;
+            c.autosave().await;
+        }
+        side.set(None);
+        editing.set(false);
+        *version.write() += 1;
+    }
+    app.focus(Pane::Mastery);
 }
 
 /// Save the chapter as work in progress, or as finished.
@@ -1045,12 +1085,131 @@ async fn cmd_status(app: App, wip: bool) {
     });
 }
 
+/// One archive of everything the learner made, as a backup apart from sync.
+async fn cmd_export(app: App, _arg: &str) {
+    for c in app.editors() {
+        c.autosave().await;
+    }
+    let root = app.ws.peek().root.clone();
+    // A data folder named by hand (tests, a second profile) keeps its exports beside it.
+    let dir = if std::env::var_os("FORGE_DATA").is_some() { root.with_file_name("exports") } else { dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| root.clone()) };
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M").to_string();
+    match tokio::task::spawn_blocking(move || forge_core::export::export(&root, &dir, &stamp)).await {
+        Ok(Ok((path, files))) => app.note(&format!(
+            "Exported {files} files (chapters, study history, cards, goals, settings) to `{}`. On a new computer: `mr_forge_fire restore <that file>` before first use.",
+            path.display()
+        )),
+        Ok(Err(e)) => app.error(&format!("Could not export: {e:#}")),
+        Err(e) => app.error(&format!("Could not export: {e}")),
+    }
+}
+
+/// Check that nothing was lost, and repair what can be repaired.
+///
+/// For every chapter, topics and text: what is on disk is compared with the
+/// last version kept. A file that is missing, empty or unreadable is put back
+/// from that version. A file that differs (edited outside the app, or arrived
+/// from another computer) is kept as a new version, so it too can be gone back
+/// to. Then every kept version is read back against its checksum.
+/// Runs at start and after each sync; `/verify` runs it and reports in full.
+pub async fn verify(app: App, loud: bool) {
+    let ws = app.ws.peek().clone();
+    let history = app.history();
+    let (mut healed, mut noted, mut chapters) = (Vec::new(), 0, 0);
+    for chapter in ws.chapters() {
+        chapters += 1;
+        let finished = !app.is_wip(&chapter);
+        for (name, path, what) in [(topics_name(&chapter), ws.mastery(&chapter), "topics"), (crate::app::text_name(&chapter), ws.excerpt(&chapter), "text")] {
+            let now = std::fs::read_to_string(&path);
+            let lost = match &now {
+                Err(_) => true,
+                Ok(t) if t.trim().is_empty() => true,
+                // A finished chapter's text is never emptied from inside the app.
+                Ok(t) => what == "text" && finished && excerpt_is_blank(t),
+            };
+            if !lost {
+                let text = now.unwrap_or_default();
+                if what == "topics" || !excerpt_is_blank(&text) {
+                    let first = history.list(&name).is_empty();
+                    if history.keep(&name, &text, if first { "first kept" } else { "changed outside the app" }, Utc::now()).unwrap_or(false) && !first {
+                        noted += 1;
+                    }
+                }
+                continue;
+            }
+            if let Some((_, text)) = history.latest(&name) {
+                match write_atomic(&path, &text) {
+                    Ok(()) => healed.push(format!("{} ({what})", app.title(&chapter))),
+                    Err(e) => app.error(&format!("{} lost its {what} and it could not be put back: {e:#}", app.title(&chapter))),
+                }
+            }
+        }
+    }
+    if !healed.is_empty() {
+        for c in app.editors() {
+            let _ = c.reload().await;
+        }
+        app.refresh_text();
+        let (mut v, mut dirty) = (app.version, app.dirty);
+        *v.write() += 1;
+        *dirty.write() += 1;
+        app.note(&format!("Missing or empty on disk, and put back from the last version kept: {}. Nothing else changed; `/history` shows the versions.", healed.join(", ")));
+    }
+    let checked = tokio::task::spawn_blocking(move || history.check()).await.unwrap_or_default();
+    if !checked.damaged.is_empty() {
+        let names: std::collections::BTreeSet<String> = checked.damaged.iter().map(|(n, _)| n.split('/').nth(1).map(|c| app.title(c)).unwrap_or_else(|| n.clone())).collect();
+        app.error(&format!(
+            "{} of {} kept versions can no longer be read exactly ({}). The chapters themselves are untouched; saving keeps fresh versions. `/sync` may bring the damaged ones back from another computer.",
+            checked.damaged.len(),
+            checked.versions,
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !loud {
+        return;
+    }
+    let backups = forge_core::export::backups(&app.backup_dir());
+    let last = backups.last().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().trim_start_matches("mr-forge-fire-").trim_end_matches(".tar.gz").to_string());
+    let root = ws.root.clone();
+    let remote = sync::remote(&root).await.is_some();
+    let mut lines = vec![
+        if healed.is_empty() && checked.damaged.is_empty() { "**Everything is intact.**".to_string() } else { "**Checked; see above for what was found.**".to_string() },
+        format!("- {chapters} chapters: topics and text are on disk and readable{}", if healed.is_empty() { String::new() } else { format!(" ({} put back just now)", healed.len()) }),
+        format!("- {} versions kept, {} read back and matched their checksum", checked.versions, checked.versions - checked.damaged.len()),
+    ];
+    if noted > 0 {
+        lines.push(format!("- {noted} texts had changed outside the app; those are kept as versions now"));
+    }
+    lines.push(match last {
+        Some(day) => format!("- Backups: {} kept, the newest from {day}, each read back after it was written", backups.len()),
+        None => "- Backups: none yet; one is made each day the app is opened".to_string(),
+    });
+    lines.push(if remote { format!("- Sync: {}", app.sync_state.peek()) } else { "- Sync: this computer only. `/remote <url>` adds a copy elsewhere".to_string() });
+    lines.push("\n`/history` lists the versions of the open chapter; `/history <number>` brings one back.".to_string());
+    app.note(&lines.join("\n"));
+}
+
+/// One backup archive a day, apart from the data folder and from sync.
+pub async fn backup(app: App) {
+    let (root, dir) = (app.ws.peek().root.clone(), app.backup_dir());
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    for c in app.editors() {
+        c.autosave().await;
+    }
+    match tokio::task::spawn_blocking(move || forge_core::export::daily_backup(&root, &dir, &day, 14)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => app.error(&format!("Today's backup could not be made: {e:#}")),
+        Err(e) => app.error(&format!("Today's backup could not be made: {e}")),
+    }
+}
+
 /// Name, once, the finished chapters that lost a half: at start and after
 /// anything arrives from another computer. Their topics wait until repaired.
 pub fn pair_check(app: App) {
     app.refresh_text();
     let ws = app.ws.peek().clone();
-    let broken: Vec<String> = ws
+    let _ = &ws;
+    let broken: Vec<String> = app
         .chapters()
         .into_iter()
         .filter(|c| !app.is_wip(c))
@@ -1141,10 +1300,513 @@ async fn cmd_tag(app: App, arg: &str) {
     }
     app.keep_history(&chapter, "tagged");
     app.sync_mastery(&chapter);
+    place_from_file(app, &chapter);
     let mut v = app.version;
     *v.write() += 1;
     let place = mastery::chapter_path(&mastery::parse(&text)).join(" › ");
     app.say(&format!("Filed under {place} · /drill {} drills everything there", arg.split(',').next().unwrap_or("").trim()));
+}
+
+// ---------------------------------------------------------------------------
+// Books, sections and chapters: the tree on Home.
+
+/// Each chapter's `Tags:` line follows the place the log gives it. Safe to run
+/// at any time, and again after a crash: it writes only what differs.
+pub async fn settle(app: App) -> usize {
+    let ws = app.ws.peek().clone();
+    let places: Vec<(String, String)> = {
+        let chapters = app.chapters();
+        let state = app.state.peek();
+        chapters.into_iter().filter_map(|c| state.place.get(&c).map(|p| (c.clone(), p.clone()))).collect()
+    };
+    let open = app.chapter.peek().clone();
+    let mut changed = 0;
+    for (chapter, place) in places {
+        let path = ws.mastery(&chapter);
+        let editor = if open.as_deref() == Some(chapter.as_str()) { app.ed_left.peek().clone() } else { None };
+        let current = match &editor {
+            Some(c) => match c.text().await {
+                Ok(t) => t,
+                Err(_) => continue,
+            },
+            None => match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(_) => continue,
+            },
+        };
+        let mut text = current.clone();
+        for _ in 0..4 {
+            if mastery::chapter_path(&mastery::parse(&text)).join("::") == place {
+                break;
+            }
+            text = mastery::with_place(&text, &place);
+        }
+        if text == current {
+            continue;
+        }
+        let saved = match &editor {
+            Some(c) => c.set_text(&text).await.map_err(|e| e.to_string()),
+            None => write_atomic(&path, &text).map_err(|e| format!("{e:#}")),
+        };
+        match saved {
+            Ok(()) => {
+                app.sync_mastery(&chapter);
+                changed += 1;
+            }
+            Err(e) => app.error(&format!("Could not file {}: {e}", app.title(&chapter))),
+        }
+    }
+    if changed > 0 {
+        let (mut v, mut dirty) = (app.version, app.dirty);
+        *v.write() += 1;
+        *dirty.write() += 1;
+    }
+    changed
+}
+
+/// At start, after a sync and after an import: chapters filed by a tag alone
+/// get their place written down, and every file is brought in line.
+pub async fn places_check(app: App) {
+    let ws = app.ws.peek().clone();
+    let found: Vec<Event> = {
+        let chapters = app.chapters();
+        let state = app.state.peek();
+        chapters
+            .into_iter()
+            .filter(|c| !state.place.contains_key(c))
+            .filter_map(|c| {
+                let path = mastery::chapter_path(&mastery::parse(&std::fs::read_to_string(ws.mastery(&c)).ok()?)).join("::");
+                (!path.is_empty()).then_some(Event::ChapterPlaced { chapter: c, path })
+            })
+            .collect()
+    };
+    for event in found {
+        app.record(event);
+    }
+    settle(app).await;
+}
+
+/// The learner changed a chapter's tags by hand: its place follows.
+pub fn place_from_file(app: App, chapter: &str) {
+    let Ok(text) = std::fs::read_to_string(app.ws.peek().mastery(chapter)) else { return };
+    let path = mastery::chapter_path(&mastery::parse(&text)).join("::");
+    let (known, pins) = {
+        let state = app.state.peek();
+        (state.place.get(chapter).cloned(), tree::pins(&state))
+    };
+    if known.as_deref().unwrap_or("") == path {
+        return;
+    }
+    for event in pins {
+        app.record(event);
+    }
+    app.record(Event::ChapterPlaced { chapter: chapter.to_string(), path });
+}
+
+/// A save is work on the chapter. One entry in the log says so (at most every ten
+/// minutes), so a chapter deleted on another computer in the meantime comes back.
+pub fn touched(app: App, chapter: &str) {
+    thread_local! {
+        static LAST: std::cell::RefCell<std::collections::HashMap<String, std::time::Instant>> = Default::default();
+    }
+    let due = LAST.with(|l| {
+        let mut l = l.borrow_mut();
+        let due = l.get(chapter).is_none_or(|t| t.elapsed().as_secs() >= 600);
+        if due {
+            l.insert(chapter.to_string(), std::time::Instant::now());
+        }
+        due
+    });
+    if due && !app.state.peek().removed.contains_key(chapter) {
+        app.record(Event::ChapterStatus { chapter: chapter.to_string(), wip: app.is_wip(chapter) });
+    }
+}
+
+/// Write a change to the tree, remember how to take it back, and bring the files in line.
+async fn change_tree(app: App, change: Result<tree::Change, String>, done: &str) -> bool {
+    let change = match change {
+        Ok(c) => c,
+        Err(why) => {
+            app.say(&why);
+            return false;
+        }
+    };
+    let real = change.apply.iter().any(|e| !matches!(e, Event::Shelf { gone: false, .. })) || !change.undo.is_empty();
+    for event in change.apply {
+        app.record(event);
+    }
+    if real {
+        let mut undo = app.undo;
+        undo.set(change.undo);
+    }
+    settle(app).await;
+    let mut v = app.version;
+    *v.write() += 1;
+    app.say(done);
+    true
+}
+
+fn shown(path: &str) -> String {
+    path.replace("::", " › ")
+}
+
+/// A new book (no parent) or a section under `parent`.
+pub async fn new_shelf(app: App, parent: &str, name: &str) {
+    if name.trim().is_empty() {
+        return app.note("`/book <name>` makes a book. On Home, `B` does the same, `s` makes a section in it and `a` a chapter.");
+    }
+    let change = tree::add_shelf(&app.state.peek(), parent, name);
+    let what = if tree::clean(parent).is_empty() { "Book" } else { "Section" };
+    change_tree(app, change, &format!("{what} “{}” made · a starts a chapter in it", name.trim())).await;
+}
+
+async fn cmd_section(app: App, arg: &str) {
+    let arg = tree::clean(arg);
+    if arg.is_empty() {
+        return app.note("`/section <book>::<name>` makes a section in a book. On Home, `s` on a book or section does the same.");
+    }
+    let (parent, name) = if arg.contains("::") {
+        (tree::parent(&arg).to_string(), tree::name(&arg).to_string())
+    } else {
+        // A bare name goes beside the open chapter.
+        let here = app.chapter.peek().as_ref().map(|c| app.state.peek().place_of(c).to_string()).unwrap_or_default();
+        if here.is_empty() {
+            return app.say("A section goes in a book: /section <book>::<name>");
+        }
+        (here, arg)
+    };
+    new_shelf(app, &parent, &name).await;
+}
+
+/// Start a chapter. Under `parent` when given, else beside the open chapter.
+pub async fn new_chapter(app: App, title: &str, parent: Option<&str>) {
+    let title = title.trim();
+    let slug = slugify(title);
+    if slug.is_empty() {
+        return app.say("A chapter needs a name with letters or digits");
+    }
+    if app.state.peek().removed.contains_key(&slug) {
+        return app.say(&format!("A deleted chapter has that name · /removed brings “{}” back", app.title(&slug)));
+    }
+    if app.ws.peek().mastery(&slug).exists() {
+        if open_chapter(app, &slug).await {
+            app.close_side();
+            app.focus(Pane::Mastery);
+            app.say(&format!("{} is already there · opened", app.title(&slug)));
+        }
+        return;
+    }
+    let place = match parent {
+        Some(p) => tree::clean(p),
+        None => app.chapter.peek().as_ref().map(|c| app.state.peek().place_of(c).to_string()).unwrap_or_default(),
+    };
+    let place = app.state.peek().shelf_paths().get(&tree::key(&place)).cloned().unwrap_or_default();
+    let ws = app.ws.peek().clone();
+    if let Err(e) = ws.create_chapter(title) {
+        return app.error(&format!("Could not create the chapter: {e:#}"));
+    }
+    if !place.is_empty() {
+        let text = std::fs::read_to_string(ws.mastery(&slug)).unwrap_or_default();
+        if let Err(e) = write_atomic(&ws.mastery(&slug), mastery::with_place(&text, &place)) {
+            return app.error(&format!("Could not create the chapter: {e:#}"));
+        }
+    }
+    let pins = tree::pins(&app.state.peek());
+    for event in pins {
+        app.record(event);
+    }
+    app.record(Event::ChapterStatus { chapter: slug.clone(), wip: true });
+    if !place.is_empty() {
+        app.record(Event::ChapterPlaced { chapter: slug.clone(), path: place.clone() });
+    }
+    if !open_chapter(app, &slug).await {
+        return;
+    }
+    app.close_side();
+    app.set_layout(Layout::Mastery);
+    app.focus(Pane::Mastery);
+    if let Some(c) = app.ed_left.peek().clone() {
+        let _ = c.lua("local last = vim.fn.getline('$'); if not last:match('^%s*-%s*$') then vim.fn.append('$', '- ') end vim.cmd('normal! G') vim.cmd('startinsert!')", vec![]).await;
+    }
+    app.say(&if place.is_empty() {
+        format!("{} · work in progress · /done when the topics are ready", app.title(&slug))
+    } else {
+        format!("{} · in {} · work in progress · /done when the topics are ready", app.title(&slug), shown(&place))
+    });
+}
+
+/// Move a chapter or a book or section. `to` is a book or section; `before` an item already in it.
+pub async fn move_to(app: App, item: &str, to: &str, before: Option<&str>) {
+    let change = tree::move_item(&app.state.peek(), &app.titled(), item, to, before);
+    let what = match item.strip_prefix("c:") {
+        Some(slug) => app.title(slug),
+        None => tree::name(item.trim_start_matches("s:")).to_string(),
+    };
+    let done = if tree::clean(to).is_empty() { format!("{what} is a book now · u takes it back") } else { format!("{what} → {} · u takes it back", shown(to)) };
+    change_tree(app, change, &done).await;
+}
+
+/// A drop from the mouse: `from` onto `target`, `into` it or `before` / `after` it.
+pub async fn drop_on(app: App, from: &str, target: &str, side: &str) {
+    if from == target {
+        return;
+    }
+    let state_parent = |item: &str| match item.strip_prefix("c:") {
+        Some(slug) => app.state.peek().place_of(slug).to_string(),
+        None => tree::parent(item.trim_start_matches("s:")).to_string(),
+    };
+    let (to, before) = match (side, target.strip_prefix("s:")) {
+        ("into", Some(path)) => (path.to_string(), None),
+        ("into", None) => (state_parent(target), None),
+        ("before", _) => (state_parent(target), Some(target.to_string())),
+        _ => {
+            // After the target is before whatever follows it.
+            let parent = state_parent(target);
+            let items = tree::children(&app.state.peek(), &app.titled(), &parent);
+            let entry = match target.strip_prefix("s:") {
+                Some(path) => format!("s:{}", tree::key(tree::name(path))),
+                None => target.to_string(),
+            };
+            let next = items.iter().position(|i| *i == entry).and_then(|i| items.get(i + 1)).cloned();
+            // An order names a section by its own name; `move_item` reads either form.
+            (parent, next.or(Some(String::new())))
+        }
+    };
+    move_to(app, from, &to, before.as_deref()).await;
+}
+
+pub async fn nudge(app: App, item: &str, by: i32) {
+    let change = tree::nudge(&app.state.peek(), &app.titled(), item, by);
+    change_tree(app, change, if by < 0 { "Moved up · u takes it back" } else { "Moved down · u takes it back" }).await;
+}
+
+pub async fn undo_tree(app: App) {
+    let events = app.undo.peek().clone();
+    if events.is_empty() {
+        return app.say("Nothing to take back");
+    }
+    for event in events {
+        app.record(event);
+    }
+    let mut undo = app.undo;
+    undo.set(Vec::new());
+    settle(app).await;
+    let mut v = app.version;
+    *v.write() += 1;
+    app.say("Taken back");
+}
+
+/// Rename a book or section where it is.
+pub async fn rename_shelf(app: App, path: &str, name: &str) {
+    let change = tree::rename_shelf(&app.state.peek(), path, name);
+    change_tree(app, change, &format!("Renamed to “{}” · u takes it back", name.trim())).await;
+}
+
+/// Take away an empty book or section.
+pub async fn remove_shelf(app: App, path: &str) {
+    let change = tree::remove_shelf(&app.state.peek(), path);
+    change_tree(app, change, &format!("“{}” removed · u takes it back", tree::name(&tree::clean(path)))).await;
+}
+
+async fn cmd_move(app: App, arg: &str) {
+    let Some(chapter) = chapter_or_note(app) else { return };
+    let to = tree::clean(arg);
+    if to.is_empty() {
+        let here = app.state.peek().place_of(&chapter).to_string();
+        return app.note(&if here.is_empty() {
+            "This chapter is in no book yet. `/move <book>` or `/move <book>::<section>` files it; on Home, `m` or a drag does the same.".to_string()
+        } else {
+            format!("This chapter is in **{}**. `/move <book>[::<section>]` files it elsewhere.", shown(&here))
+        });
+    }
+    if !app.state.peek().has_shelf(&to) {
+        // Filing somewhere new makes the book and its sections.
+        if let Some(bad) = to.split("::").find_map(|n| tree::check_name(n).err()) {
+            return app.say(&bad);
+        }
+        app.record(Event::Shelf { path: to.clone(), gone: false });
+    }
+    move_to(app, &format!("c:{chapter}"), &to, None).await;
+}
+
+/// Give a chapter another title. The title is the heading of its text; the chapter itself stays the same one.
+pub async fn rename_chapter(app: App, chapter: &str, title: &str) {
+    let title = title.trim();
+    if title.is_empty() || title.contains('\n') || !title.chars().any(char::is_alphanumeric) {
+        return app.say("A title needs letters or digits");
+    }
+    let here = app.state.peek().place_of(chapter).to_string();
+    let clash = app.titled().into_iter().any(|(c, t)| c != chapter && t.to_lowercase() == title.to_lowercase() && tree::key(app.state.peek().place_of(&c)) == tree::key(&here));
+    if clash {
+        return app.say(&format!("“{title}” is already there"));
+    }
+    let is_open = app.chapter.peek().as_deref() == Some(chapter);
+    let editor = if is_open && *app.excerpt_edit.peek() { app.ed_excerpt.peek().clone() } else { None };
+    if let Some(c) = &editor {
+        let _ = c.save().await;
+    }
+    let path = app.ws.peek().excerpt(chapter);
+    let now = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = now.lines().map(str::to_string).collect();
+    match lines.iter().position(|l| l.starts_with("# ")).filter(|i| lines[..*i].iter().all(|l| l.trim().is_empty())) {
+        Some(i) => lines[i] = format!("# {title}"),
+        None => {
+            lines.insert(0, String::new());
+            lines.insert(0, format!("# {title}"));
+        }
+    }
+    let text = lines.join("\n") + "\n";
+    let saved = match &editor {
+        Some(c) => c.set_text(&text).await.map_err(|e| e.to_string()),
+        None => write_atomic(&path, &text).map_err(|e| format!("{e:#}")),
+    };
+    if let Err(e) = saved {
+        return app.error(&format!("Could not rename the chapter, so nothing was changed. ({e})"));
+    }
+    app.refresh_text();
+    // An entry in the log, so the change travels and counts as work on the chapter.
+    app.record(Event::ChapterStatus { chapter: chapter.to_string(), wip: app.is_wip(chapter) });
+    let mut v = app.version;
+    *v.write() += 1;
+    app.say(&format!("Renamed to “{title}” · topics and history stay"));
+}
+
+/// No chapter is open any more: Home, studying layout.
+fn leave_chapter(app: App) {
+    let (mut chapter, mut editing, mut ed) = (app.chapter, app.excerpt_edit, app.ed_left);
+    editing.set(false);
+    app.apply_layout(Layout::Study);
+    chapter.set(None);
+    ed.set(None);
+    Local::set("chapter", "");
+    let mut v = app.version;
+    *v.write() += 1;
+    app.focus(Pane::Home);
+}
+
+/// What deleting a chapter would take out of rotation, for the question before it.
+pub fn delete_summary(app: App, chapter: &str) -> String {
+    let state = app.state.peek();
+    let cards: Vec<&Card> = state.cards.values().filter(|c| c.chapter == chapter && !c.retired && c.kind == "drill").collect();
+    let reviews: usize = cards.iter().map(|c| c.history.len()).sum();
+    let written = mastery::parse(&std::fs::read_to_string(app.ws.peek().mastery(chapter)).unwrap_or_default()).topics.len();
+    format!("{} topics, {reviews} reviews", cards.len().max(written))
+}
+
+/// Take a chapter out. Nothing is erased: its text, topics, history and schedule wait in `/removed`.
+pub async fn remove_chapter(app: App, chapter: &str) {
+    if !app.chapters().iter().any(|c| c == chapter) {
+        return app.say("That chapter is not here");
+    }
+    let title = app.title(chapter);
+    if app.chapter.peek().as_deref() == Some(chapter) {
+        // What is on screen goes to disk first; if that fails nothing is deleted.
+        let excerpt_open = *app.excerpt_edit.peek() && *app.side.peek() == Some(Pane::Excerpt);
+        for (ed, what) in [(app.ed_left, "topics"), (app.ed_excerpt, "text")] {
+            if what == "text" && !excerpt_open {
+                continue;
+            }
+            if let Some(c) = ed.peek().clone() {
+                if let Err(e) = c.save_checked().await {
+                    return app.error(&format!("Could not save the {what} of this chapter, so it was not deleted. ({e})"));
+                }
+            }
+        }
+        app.keep_history(chapter, "before delete");
+        app.sync_mastery(chapter);
+        if matches!(&*app.phase.peek(), Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Grading(_)) {
+            app.set_phase(Phase::Idle);
+        }
+        leave_chapter(app);
+    }
+    let pins = tree::pins(&app.state.peek());
+    for event in pins {
+        app.record(event);
+    }
+    app.record(Event::ChapterRemoved { chapter: chapter.to_string(), removed: true });
+    let mut v = app.version;
+    *v.write() += 1;
+    app.say(&format!("{title} deleted · /removed brings it back"));
+}
+
+async fn cmd_delete(app: App, arg: &str) {
+    let Some(chapter) = chapter_or_note(app) else { return };
+    if arg.trim() != "yes" {
+        return app.note(&format!(
+            "Delete **{}**? {}. It leaves the rotation and the list; nothing is erased, and `/removed` brings it back whole. Cards already in Anki stay there. `/delete yes` does it.",
+            app.title(&chapter),
+            delete_summary(app, &chapter)
+        ));
+    }
+    remove_chapter(app, &chapter).await;
+}
+
+/// Deleted chapters, newest first.
+fn removed_list(app: App) -> Vec<(String, chrono::DateTime<Utc>)> {
+    let state = app.state.peek();
+    let ws = app.ws.peek();
+    let mut all: Vec<(String, chrono::DateTime<Utc>)> = state.removed.iter().filter(|(c, _)| ws.mastery(c).exists()).map(|(c, at)| (c.clone(), *at)).collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    all
+}
+
+async fn cmd_removed(app: App, arg: &str) {
+    let all = removed_list(app);
+    if all.is_empty() {
+        return app.note("No chapter has been deleted.");
+    }
+    let Ok(n) = arg.trim().parse::<usize>() else {
+        let lines: Vec<String> = all
+            .iter()
+            .enumerate()
+            .map(|(i, (c, at))| format!("{}. **{}** · {} · deleted {}", i + 1, app.title(c), delete_summary(app, c), at.with_timezone(&chrono::Local).format("%b %-d")))
+            .collect();
+        return app.note(&format!("Deleted chapters. `/removed <number>` brings one back with its topics, history and schedule.\n\n{}", lines.join("\n")));
+    };
+    let Some((chapter, _)) = all.get(n.wrapping_sub(1)) else {
+        return app.say(&format!("There are {} deleted chapters", all.len()));
+    };
+    app.record(Event::ChapterRemoved { chapter: chapter.clone(), removed: false });
+    app.refresh_text();
+    let mut v = app.version;
+    *v.write() += 1;
+    settle(app).await;
+    app.say(&format!("{} is back, with its history and schedule", app.title(chapter)));
+}
+
+/// Open a chapter from Home: to study it, or to edit it.
+pub async fn open_from_home(app: App, chapter: &str, edit: bool) {
+    if !open_chapter(app, chapter).await {
+        return;
+    }
+    app.close_side();
+    if edit {
+        app.set_layout(Layout::Mastery);
+    }
+    app.focus(Pane::Mastery);
+}
+
+/// Pick up the open chapter where it was left: editing if it is unfinished, else its next topic.
+pub async fn resume(app: App) {
+    let Some(chapter) = chapter_or_note(app) else { return };
+    app.close_side();
+    if app.is_wip(&chapter) || app.needs(&chapter).is_some() {
+        app.set_layout(Layout::Mastery);
+        return app.focus(Pane::Mastery);
+    }
+    app.set_layout(Layout::Study);
+    app.focus(Pane::Answer);
+    cmd_next(app).await;
+}
+
+/// Quiz everything under a book or section.
+pub async fn quiz(app: App, path: &str) {
+    let n = app.state.peek().live_cards().filter(|c| c.kind == "drill" && tree::under(app.state.peek().place_of(&c.chapter), path)).count();
+    if n == 0 {
+        return app.say(&format!("Nothing in {} can be asked yet: finish a chapter in it first", shown(path)));
+    }
+    app.close_side();
+    cmd_drill(app, path).await;
 }
 
 /// Earlier versions of this chapter's topics.
@@ -1159,18 +1821,40 @@ async fn cmd_history(app: App, arg: &str) {
         if local.date_naive() == chrono::Local::now().date_naive() { local.format("today %H:%M").to_string() } else { local.format("%-d %b %H:%M").to_string() }
     };
     let Ok(n) = arg.trim().parse::<usize>() else {
-        let mut md = String::from("**Earlier versions** (`/history <number>` brings one back, topics and chapter text together; what is there now is kept first)\n\n");
+        let texts = app.history().list(&crate::app::text_name(&chapter));
+        let whole = versions.iter().chain(texts.iter()).filter(|v| app.history().read(v).is_some()).count();
+        let mut md = format!(
+            "**Earlier versions of {}** · {} kept, {}. Every save is kept, on every computer that syncs. `/history <number>` brings one back, topics and chapter text together; what is there now is kept first.\n\n",
+            app.title(&chapter),
+            versions.len() + texts.len(),
+            if whole == versions.len() + texts.len() { "all intact".to_string() } else { format!("{} of them damaged", versions.len() + texts.len() - whole) }
+        );
+        let me = Local::device_id();
         for (i, v) in versions.iter().enumerate() {
-            let text = std::fs::read_to_string(&v.path).unwrap_or_default();
-            md.push_str(&format!("{}. {} · {} · {} topics\n", i + 1, when(v.at), v.note, mastery::parse(&text).topics.len()));
+            let Some(text) = app.history().read(v) else {
+                md.push_str(&format!("{}. {} · {} · damaged, cannot be brought back\n", i + 1, when(v.at), v.note));
+                continue;
+            };
+            // The chapter text as it stood with these topics.
+            let until = i.checked_sub(1).and_then(|j| versions.get(j)).map(|next| next.at).unwrap_or_else(Utc::now);
+            let words = texts.iter().find(|t| t.at < until).and_then(|t| app.history().read(t)).map(|t| t.split_whitespace().count());
+            md.push_str(&format!(
+                "{}. {} · {} · {} topics{}{}\n",
+                i + 1,
+                when(v.at),
+                v.note,
+                mastery::parse(&text).topics.len(),
+                words.map(|w| format!(" · text of {w} words")).unwrap_or_default(),
+                if v.device == me { "" } else { " · from another computer" }
+            ));
         }
         return app.note(&md);
     };
     let Some(v) = versions.get(n.wrapping_sub(1)) else {
         return app.say(&format!("There are {} versions", versions.len()));
     };
-    let Ok(text) = std::fs::read_to_string(&v.path) else {
-        return app.error("That version could not be read.");
+    let Some(text) = app.history().read(v) else {
+        return app.error("That version is damaged on disk and cannot be brought back. The others are untouched.");
     };
     // What is there now is kept before anything is replaced.
     if let Some(c) = app.ed_left.peek().clone() {
@@ -1189,7 +1873,7 @@ async fn cmd_history(app: App, arg: &str) {
         .list(&crate::app::text_name(&chapter))
         .into_iter()
         .find(|t| t.at < until)
-        .and_then(|t| std::fs::read_to_string(&t.path).ok())
+        .and_then(|t| app.history().read(&t))
         .filter(|t| !excerpt_is_blank(t));
     app.keep_history(&chapter, "before restore");
     let done = match app.ed_left.peek().clone() {
@@ -1753,17 +2437,31 @@ async fn do_sync_now(app: App, announce: bool) {
                 ));
             }
             if report.pulled {
+                let gone_before: Vec<String> = app.state.peek().removed.keys().cloned().collect();
                 app.reload();
                 for c in app.editors() {
                     let _ = c.reload().await;
                 }
+                // What arrived is checked like everything else: nothing may come back missing or empty.
+                verify(app, false).await;
                 pair_check(app);
+                // Deleted here, then worked on elsewhere: the later work wins and the chapter is back.
+                let back: Vec<String> = gone_before.iter().filter(|c| !app.state.peek().removed.contains_key(*c) && app.ws.peek().mastery(c).exists()).map(|c| app.title(c)).collect();
+                if !back.is_empty() {
+                    app.say(&format!("{} came back: changed on another computer after it was deleted here", back.join(", ")));
+                }
                 let ws = app.ws.peek().clone();
                 let current = app.chapter.peek().clone();
-                if current.is_none_or(|c| !ws.mastery(&c).exists()) {
+                if let Some(c) = current.as_ref().filter(|c| app.state.peek().removed.contains_key(*c)) {
+                    // The open chapter was deleted on another computer.
+                    let title = app.title(c);
+                    leave_chapter(app);
+                    app.say(&format!("{title} was deleted on another computer · /removed brings it back"));
+                } else if current.is_none_or(|c| !ws.mastery(&c).exists()) {
                     let mut chapter = app.chapter;
-                    chapter.set(ws.chapters().into_iter().next());
+                    chapter.set(app.chapters().into_iter().next());
                 }
+                places_check(app).await;
             }
             let summary = report.summary();
             ss.set(match (&report.problem, sync::remote(&root).await.is_some()) {
@@ -2059,6 +2757,24 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/anki" if arg.trim() == "status" => cmd_anki(app).await,
         "/anki" => open_cards(app),
         "/go" => handle_key(app, arg),
+        // Vim's :q. The side pane closes; from editing, back to studying. The app itself stays.
+        "/close" => {
+            let focus = *app.focus.peek();
+            if app.side.peek().is_some_and(|s| s == focus) && !(focus == Pane::Excerpt && *app.layout.peek() == Layout::Mastery) {
+                app.close_side();
+            } else if *app.layout.peek() == Layout::Mastery {
+                for ed in [app.ed_left, app.ed_excerpt] {
+                    if let Some(c) = ed.peek().clone() {
+                        c.autosave().await;
+                    }
+                }
+                app.set_layout(Layout::Study);
+                app.focus(Pane::Answer);
+            } else if app.side.peek().is_some() {
+                app.close_side();
+            }
+        }
+        "/export" => cmd_export(app, arg).await,
         "/mastery" | "/edit" => cmd_mastery(app, arg).await,
         // The chapter text: the other half of editing a chapter.
         "/text" => {
@@ -2066,16 +2782,12 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 cmd_mastery(app, arg).await;
             }
             if *app.layout.peek() == Layout::Mastery {
-                if let Some(c) = app.ed_left.peek().clone() {
-                    let _ = c.command("stopinsert").await;
-                }
-                app.apply_layout(Layout::Mastery);
-                app.focus(Pane::Excerpt);
+                show_half(app, true).await;
             }
         }
-        "/excerpt" if *app.layout.peek() == Layout::Mastery => {
-            app.apply_layout(Layout::Mastery);
-            app.focus(Pane::Excerpt);
+        // The chapter text on top, the tutor below. With a question open it stays a look at the text.
+        "/excerpt" if chapter_or_none(app) && (*app.layout.peek() == Layout::Mastery || arg == "edit" || !matches!(&*app.phase.peek(), Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Grading(_) | Phase::Dumping { .. })) => {
+            show_half(app, true).await;
         }
         "/study" => {
             app.set_layout(Layout::Study);
@@ -2099,7 +2811,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/home" | "/chapters" => app.focus(Pane::Home),
         "/open" if arg.is_empty() => app.focus(Pane::Home),
         "/open" => {
-            let chapters = app.ws.peek().chapters();
+            let chapters = app.chapters();
             let hit = chapters.iter().find(|c| c.as_str() == arg).or_else(|| {
                 let want = arg.to_lowercase();
                 let m: Vec<&String> = chapters.iter().filter(|c| c.contains(&want) || app.title(c).to_lowercase().contains(&want)).collect();
@@ -2116,19 +2828,10 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             }
         }
         "/new" => {
-            let slug = slugify(arg);
-            if slug.is_empty() {
+            if slugify(arg).is_empty() {
                 return app.note("`/new <title>`, for example `/new OSTEP 36 IO devices`.");
             }
-            match app.ws.peek().create_chapter(arg) {
-                Ok(()) => {
-                    app.record(Event::ChapterStatus { chapter: slug.clone(), wip: true });
-                    open_chapter(app, &slug).await;
-                    app.say(&format!("{} · work in progress · /done when the topics are ready", app.title(&slug)));
-                    app.focus(Pane::Mastery);
-                }
-                Err(e) => app.error(&format!("Could not create the chapter: {e:#}")),
-            }
+            new_chapter(app, arg, None).await;
         }
         "/excerpt" if arg == "edit" => {
             if chapter_or_note(app).is_some() {
@@ -2161,6 +2864,25 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/cards" => open_cards(app),
         "/today" => app.focus(Pane::Today),
         "/tag" => cmd_tag(app, arg).await,
+        "/book" => new_shelf(app, "", arg).await,
+        "/section" => cmd_section(app, arg).await,
+        "/move" => cmd_move(app, arg).await,
+        "/rename" => match chapter_or_note(app) {
+            Some(c) if !arg.trim().is_empty() => rename_chapter(app, &c, arg).await,
+            Some(c) => app.note(&format!("This chapter is “{}”. `/rename <new title>` changes it.", app.title(&c))),
+            None => {}
+        },
+        "/delete" => cmd_delete(app, arg).await,
+        "/removed" => cmd_removed(app, arg).await,
+        "/verify" => {
+            for c in app.editors() {
+                c.autosave().await;
+            }
+            app.say("Checking…");
+            verify(app, true).await;
+            app.say("Checked");
+        }
+        "/continue" => resume(app).await,
         "/paste" => cmd_paste(app, arg).await,
         "/tags" => cmd_tags(app),
         "/sync" => do_sync(app, true).await,
@@ -2208,12 +2930,13 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                     app.reload();
                     // Register topics written after the old tool last synced them.
                     let mut changed = 0;
-                    for slug in ws.chapters() {
+                    for slug in app.chapters() {
                         changed += app.sync_mastery(&slug).is_some() as usize;
                     }
+                    places_check(app).await;
                     app.note(&format!("{}. {changed} chapters had topics the old tool never registered; they are in now.", report.summary()));
                     if app.chapter.peek().is_none() {
-                        if let Some(first) = ws.chapters().first() {
+                        if let Some(first) = app.chapters().first() {
                             open_chapter(app, first).await;
                         }
                     }
@@ -2252,7 +2975,7 @@ pub fn handle_key(app: App, key: &str) {
             if !editing && app.chapter.peek().is_some() {
                 app.set_layout(Layout::Mastery);
             }
-            app.focus(Pane::Mastery);
+            go(app, async move { show_half(app, false).await });
         }
         "2" => {
             if editing {
@@ -2289,6 +3012,11 @@ pub fn handle_key(app: App, key: &str) {
             } else {
                 app.focus(Pane::Home);
             }
+        }
+        // Editing has two halves, one at a time: left is the topics, right the chapter text.
+        "h" | "l" if editing && (side.is_none() || app.text_half()) => {
+            let text = key == "l";
+            go(app, async move { show_half(app, text).await });
         }
         "h" | "l" => {
             let at = order.iter().position(|p| *p == column(focus)).unwrap_or(0) as i32;
@@ -2358,6 +3086,15 @@ pub fn handle_key(app: App, key: &str) {
         "J" | "K" => {
             let s = *app.sizes.peek();
             app.resize(2, s[2] + if key == "K" { 4.0 } else { -4.0 });
+        }
+        // A row dragged on Home and dropped: ["from", "onto", "into" | "before" | "after"].
+        k if k.starts_with("drop:") => {
+            if let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[5..]) {
+                if let [from, target, side] = parts.as_slice() {
+                    let (from, target, side) = (from.clone(), target.clone(), side.clone());
+                    go(app, async move { drop_on(app, &from, &target, &side).await });
+                }
+            }
         }
         k if k.starts_with("size:") => {
             let mut it = k[5..].split(':');

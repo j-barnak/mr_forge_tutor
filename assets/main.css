@@ -44,17 +44,17 @@ button { font: inherit; color: inherit; }
    panes, rearranged, so the editor keeps its undo history and cursor. */
 /* Studying: the answer sheet and the tutor. The topics are put away. */
 .app:not(.mastery) .col.left { display: none; }
-/* Editing: topics beside the chapter text, the command line under both. */
+/* Editing: what you write on top (the topics, or the chapter text), the tutor below. A side pane such as Home sits beside the topics. */
 .app.mastery .cols { display: grid; grid-template-columns: minmax(0, var(--w-left)) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
 .app.mastery .col.left { grid-column: 1; grid-row: 1; min-height: 0; }
 .app.mastery .cols:not(.three) .col.left { grid-column: 1 / -1; }
 .app.mastery .col.side { grid-column: 2; grid-row: 1; min-height: 0; }
 .app.mastery .col.right { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
 .app.mastery .divider, .app.mastery .pane.answer { display: none; }
-.app.mastery .pane.tutor { flex: 0 0 auto; height: auto; }
-.app.mastery .pane.tutor .log { flex: 0 0 auto; max-height: 96px; padding: 6px 16px; }
-.app.mastery .pane.tutor .log .entry:not(:last-child) { display: none; }
-.app.mastery .pane.tutor .jump { display: none; }
+.app.mastery .pane.tutor { flex: 0 0 auto; height: 30vh; min-height: 120px; }
+/* The chapter text takes the top pane in place of the topics. */
+.app.mastery.texting .col.left { display: none; }
+.app.mastery.texting .col.side { grid-column: 1 / -1; }
 .row .w.wip { color: var(--grade-partial); }
 /* The chapter tree: a subject, what is under it, then its chapters. */
 .branch { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 2px; padding: 0 8px; font-size: 11px; line-height: 16px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
@@ -267,3 +267,25 @@ button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px
   @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 }
 [data-motion="off"] * { transition: none !important; }
+
+/* Home: books, sections and chapters as one tree. */
+.home-list .row.shelf { margin-top: 2px; color: var(--text-2); font-size: 12px; }
+.home-list .row.shelf.book { margin-top: 10px; color: var(--text-3); font-size: 11px; }
+.home-list .row.shelf.book .t, .home-list .row.shelf.loose .t { text-transform: uppercase; letter-spacing: 0.06em; }
+.home-list .row.shelf.book:first-child, .home-list .row.continue + .row.shelf.book { margin-top: 2px; }
+.home-list .row.shelf.loose { margin-top: 10px; color: var(--text-3); font-size: 11px; }
+.home-list .row.continue { margin-bottom: 6px; }
+.home-list .row.continue .w:first-child { color: var(--accent, var(--text-2)); }
+.home-list .row.drag-from { opacity: 0.45; }
+.home-list .row.drop-into { background: var(--bg-selected); box-shadow: inset 0 0 0 1px var(--focus-ring); }
+.home-list .row.drop-before { box-shadow: inset 0 2px 0 var(--focus-ring); }
+.home-list .row.drop-after { box-shadow: inset 0 -2px 0 var(--focus-ring); }
+body.row-dragging, body.row-dragging * { cursor: grabbing !important; user-select: none; }
+.home-list.carrying .row.shelf.sel, .home-list.carrying .row.leaf.sel { box-shadow: inset 0 0 0 1px var(--focus-ring); }
+.home-ask, .home-confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-raised); font-size: 12px; }
+.home-confirm { display: block; line-height: 20px; }
+.home-ask input { flex: 1 1 16ch; min-width: 12ch; background: transparent; border: 0; outline: 0; color: var(--text-1); font: inherit; font-size: 13px; }
+.menu { position: fixed; z-index: 30; min-width: 190px; padding: 4px; background: var(--bg-overlay); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+.menu .item { display: flex; align-items: center; gap: 16px; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; cursor: default; white-space: nowrap; }
+.menu .item:hover { background: var(--bg-selected); }
+.menu .item .t { flex: 1; }

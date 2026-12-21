@@ -142,6 +142,7 @@ pub fn NvimPane(
                                 // Leaving the pane saves, like Vim's FocusLost autosave.
                                 "blur" => client.autosave().await,
                                 "focused" => {
+                                    let _ = client.lua("ForgeClipIn()", vec![]).await;
                                     if let Some(h) = on_focused { h.call(()) }
                                 }
                                 "mode" => {

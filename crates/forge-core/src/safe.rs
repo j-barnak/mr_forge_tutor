@@ -72,40 +72,97 @@ pub struct Version {
     pub at: DateTime<Utc>,
     /// Where it came from: `saved`, `before restore`, `other computer`.
     pub note: String,
+    /// The kept text itself. The file is named after the checksum of what is in it.
     pub path: PathBuf,
+    pub hash: String,
+    /// Which computer kept it.
+    pub device: String,
 }
 
-/// Earlier versions of texts, kept on this computer only.
+/// One line of a history list: this text was that, then.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+struct Kept {
+    at: DateTime<Utc>,
+    name: String,
+    hash: String,
+    note: String,
+}
+
+/// What a check of the history found.
+#[derive(Debug, Default, PartialEq)]
+pub struct Checked {
+    /// Versions on record.
+    pub versions: usize,
+    /// Versions whose text is missing or no longer matches its checksum: (name, when).
+    pub damaged: Vec<(String, DateTime<Utc>)>,
+}
+
+/// Every version of every text that was ever saved, kept for good.
+///
+/// It lives inside the data folder, so it travels with sync and is on every
+/// computer. Two things make it hard to lose and easy to trust:
+/// - a text is stored once, in a file named after its SHA-256 checksum, and is
+///   never changed afterwards, so any damage shows as a name that no longer
+///   matches (`check`);
+/// - what was kept when is an append-only list per computer, so two computers
+///   never write the same file and nothing is ever rewritten.
 pub struct History {
     dir: PathBuf,
-    keep: usize,
+    device: String,
+}
+
+pub fn checksum(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl History {
-    pub fn new(dir: PathBuf) -> History {
-        History { dir, keep: 20 }
+    pub fn new(dir: PathBuf, device: &str) -> History {
+        History { dir, device: device.to_string() }
     }
 
-    fn folder(&self, name: &str) -> PathBuf {
-        self.dir.join(name.replace(['/', '\\'], "_"))
+    fn object(&self, hash: &str) -> PathBuf {
+        self.dir.join("texts").join(hash)
+    }
+
+    /// Every record from every computer, oldest first.
+    fn records(&self) -> Vec<(Kept, String)> {
+        let mut out = Vec::new();
+        let mut files: Vec<PathBuf> = fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect();
+        files.sort();
+        for file in files {
+            let device = file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let bytes = fs::read(&file).unwrap_or_default();
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Ok(k) = serde_json::from_str::<Kept>(line) {
+                    out.push((k, device.clone()));
+                }
+            }
+        }
+        out.sort_by(|a, b| (a.0.at, &a.0.hash).cmp(&(b.0.at, &b.0.hash)));
+        out
     }
 
     /// Versions of `name`, newest first.
     pub fn list(&self, name: &str) -> Vec<Version> {
-        let mut out: Vec<Version> = fs::read_dir(self.folder(name))
+        let mut out: Vec<Version> = self
+            .records()
             .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let path = e.path();
-                let stem = path.file_stem()?.to_string_lossy().to_string();
-                let (stamp, note) = stem.split_once('_').unwrap_or((&stem, "saved"));
-                let at = DateTime::parse_from_str(&format!("{stamp} +0000"), "%Y%m%dT%H%M%S%3f %z").ok()?.with_timezone(&Utc);
-                Some(Version { at, note: note.replace('-', " "), path })
-            })
+            .filter(|(k, _)| k.name == name)
+            .map(|(k, device)| Version { at: k.at, note: k.note, path: self.object(&k.hash), hash: k.hash, device })
             .collect();
-        out.sort_by(|a, b| b.at.cmp(&a.at));
+        out.reverse();
         out
+    }
+
+    /// The text of a version, only if it is exactly what was kept.
+    pub fn read(&self, v: &Version) -> Option<String> {
+        fs::read_to_string(&v.path).ok().filter(|t| checksum(t) == v.hash)
+    }
+
+    /// The newest version of `name` that can still be read back exactly.
+    pub fn latest(&self, name: &str) -> Option<(Version, String)> {
+        self.list(name).into_iter().find_map(|v| self.read(&v).map(|t| (v, t)))
     }
 
     /// Keep `text` as a version of `name`, unless it is what was kept last.
@@ -114,16 +171,59 @@ impl History {
         if text.trim().is_empty() {
             return Ok(false);
         }
-        let versions = self.list(name);
-        if versions.first().is_some_and(|v| fs::read_to_string(&v.path).is_ok_and(|t| t == text)) {
+        let hash = checksum(text);
+        let last = self.list(name).into_iter().next();
+        let object = self.object(&hash);
+        let stored = fs::read_to_string(&object).is_ok_and(|t| t == text);
+        if last.is_some_and(|v| v.hash == hash) && stored {
             return Ok(false);
         }
-        let file = self.folder(name).join(format!("{}_{}.md", at.format("%Y%m%dT%H%M%S%3f"), note.replace(' ', "-")));
-        write_atomic(&file, text)?;
-        for old in versions.iter().skip(self.keep.saturating_sub(1)) {
-            let _ = fs::remove_file(&old.path);
+        // The text first, then the record of it: a crash in between leaves a text nobody points to, never a record of nothing.
+        if !stored {
+            write_atomic(&object, text)?;
         }
+        let kept = Kept { at, name: name.to_string(), hash, note: note.to_string() };
+        append_line(&self.dir.join(format!("{}.jsonl", self.device)), &serde_json::to_string(&kept)?)?;
         Ok(true)
+    }
+
+    /// Read every kept text back and compare it with its checksum.
+    pub fn check(&self) -> Checked {
+        let records = self.records();
+        let mut seen: std::collections::BTreeMap<String, bool> = Default::default();
+        let mut out = Checked { versions: records.len(), damaged: vec![] };
+        for (k, _) in records {
+            let ok = *seen.entry(k.hash.clone()).or_insert_with(|| fs::read_to_string(self.object(&k.hash)).is_ok_and(|t| checksum(&t) == k.hash));
+            if !ok {
+                out.damaged.push((k.name, k.at));
+            }
+        }
+        out
+    }
+
+    /// Take in versions from the older history that lived on this computer only
+    /// (`<folder per text>/<stamp>_<note>.md`). Returns how many were new.
+    pub fn adopt(&self, old: &Path) -> usize {
+        let mut n = 0;
+        for folder in fs::read_dir(old).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
+            // The folder is the text's name with its slashes flattened: chapters_<slug>_<FILE>.md.
+            let flat = folder.file_name().to_string_lossy().to_string();
+            let Some(name) = flat.strip_prefix("chapters_").and_then(|r| r.rsplit_once('_')).map(|(slug, file)| format!("chapters/{slug}/{file}")) else { continue };
+            let mut files: Vec<PathBuf> = fs::read_dir(folder.path()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            files.sort();
+            for path in files {
+                let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
+                let (stamp, note) = stem.split_once('_').unwrap_or((&stem, "saved"));
+                let Ok(at) = DateTime::parse_from_str(&format!("{stamp} +0000"), "%Y%m%dT%H%M%S%3f %z") else { continue };
+                let Ok(text) = fs::read_to_string(&path) else { continue };
+                let hash = checksum(&text);
+                if self.list(&name).iter().any(|v| v.hash == hash) {
+                    continue;
+                }
+                n += self.keep(&name, &text, &note.replace('-', " "), at.with_timezone(&Utc)).is_ok_and(|kept| kept) as usize;
+            }
+        }
+        n
     }
 }
 
@@ -208,22 +308,76 @@ mod tests {
     }
 
     #[test]
-    fn history_keeps_distinct_versions_newest_first_and_prunes() {
+    fn history_keeps_every_distinct_version_newest_first() {
         let dir = tempfile::tempdir().unwrap();
-        let mut h = History::new(dir.path().to_path_buf());
-        h.keep = 3;
+        let h = History::new(dir.path().to_path_buf(), "this");
         let t0 = Utc::now();
         assert!(h.keep("ch", "v1", "saved", t0).unwrap());
         assert!(!h.keep("ch", "v1", "saved", t0 + Duration::seconds(1)).unwrap(), "same text is not kept twice");
         assert!(!h.keep("ch", "  \n", "saved", t0 + Duration::seconds(2)).unwrap(), "blank is never kept");
-        for i in 2..=5 {
+        for i in 2..=40 {
             h.keep("ch", &format!("v{i}"), "other computer", t0 + Duration::seconds(i)).unwrap();
         }
+        // Going back to an earlier text is a version of its own; the text is stored once.
+        assert!(h.keep("ch", "v1", "before restore", t0 + Duration::seconds(50)).unwrap());
         let list = h.list("ch");
-        assert_eq!(list.len(), 3);
-        assert_eq!(fs::read_to_string(&list[0].path).unwrap(), "v5");
-        assert_eq!(list[0].note, "other computer");
-        assert_eq!(fs::read_to_string(&list[2].path).unwrap(), "v3");
+        assert_eq!(list.len(), 41, "nothing is ever pruned");
+        assert_eq!(h.read(&list[0]).unwrap(), "v1");
+        assert_eq!(h.read(&list[1]).unwrap(), "v40");
+        assert_eq!(list[1].note, "other computer");
+        assert_eq!(h.read(&list[40]).unwrap(), "v1");
+        assert_eq!(fs::read_dir(dir.path().join("texts")).unwrap().count(), 40);
         assert!(h.list("other").is_empty());
+        assert_eq!(h.check(), Checked { versions: 41, damaged: vec![] });
+    }
+
+    #[test]
+    fn damage_to_a_kept_version_is_found_and_never_handed_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::new(dir.path().to_path_buf(), "this");
+        let t0 = Utc::now();
+        h.keep("ch", "the good older text", "saved", t0).unwrap();
+        h.keep("ch", "the newest text", "saved", t0 + Duration::seconds(1)).unwrap();
+        let newest = h.list("ch")[0].clone();
+        // A bit flips on disk, or the file is cut short.
+        fs::write(&newest.path, "the newest tex").unwrap();
+        assert_eq!(h.read(&newest), None);
+        assert_eq!(h.check().damaged, vec![("ch".to_string(), newest.at)]);
+        assert_eq!(h.latest("ch").unwrap().1, "the good older text", "the newest version that is whole");
+        // Saving that text again repairs the store.
+        assert!(h.keep("ch", "the newest text", "saved", t0 + Duration::seconds(2)).unwrap());
+        assert!(h.check().damaged.is_empty());
+    }
+
+    #[test]
+    fn two_computers_keep_history_side_by_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (History::new(dir.path().to_path_buf(), "a"), History::new(dir.path().to_path_buf(), "b"));
+        let t0 = Utc::now();
+        a.keep("ch", "from a", "saved", t0).unwrap();
+        b.keep("ch", "from b", "saved", t0 + Duration::seconds(1)).unwrap();
+        let list = a.list("ch");
+        assert_eq!(list.iter().map(|v| v.device.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        assert!(dir.path().join("a.jsonl").exists() && dir.path().join("b.jsonl").exists(), "each computer appends to its own list");
+        // A list cut off mid-line by a crash loses only that line.
+        let mut f = OpenOptions::new().append(true).open(dir.path().join("a.jsonl")).unwrap();
+        f.write_all(b"{\"at\":\"2026-").unwrap();
+        drop(f);
+        a.keep("ch", "after the crash", "saved", t0 + Duration::seconds(2)).unwrap();
+        assert_eq!(a.list("ch").len(), 3);
+    }
+
+    #[test]
+    fn the_older_history_of_one_computer_is_taken_in_once() {
+        let (old, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let folder = old.path().join("chapters_my-chapter_MASTERY.md");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("20260101T120000000_saved.md"), "- first?\n").unwrap();
+        fs::write(folder.join("20260102T120000000_before-restore.md"), "- second?\n").unwrap();
+        let h = History::new(dir.path().to_path_buf(), "this");
+        assert_eq!(h.adopt(old.path()), 2);
+        assert_eq!(h.adopt(old.path()), 0);
+        let list = h.list("chapters/my-chapter/MASTERY.md");
+        assert_eq!((list.len(), list[0].note.as_str(), list[0].at.format("%Y-%m-%d").to_string()), (2, "before restore", "2026-01-02".to_string()));
     }
 }
