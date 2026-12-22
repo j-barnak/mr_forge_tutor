@@ -11,7 +11,29 @@ use anyhow::{bail, Context, Result};
 use tokio::process::Command;
 
 /// Kept out of the repository: the scratch answer, editor leftovers, local caches.
+/// What never syncs. The second half is per-machine state: on macOS the settings
+/// folder and the data folder are the same one, so those files sit beside the data.
 const GITIGNORE: &str = "ANSWER.md\n*.swp\n*~\n.cache/\n.lock\n.*.tmp-*\nconfig.damaged.json\nhsts-storage.sqlite*\nmediakeys/\nstorage/\nWebKitCache/\nlocalstorage/\n# Per-machine state, never synced. On macOS the config and data dirs coincide,\n# so these can land in the data folder; keep them out of the shared repo.\ndevice\nvimrc\nhistory-moved\ndrafts/\n";
+/// More per-machine state, kept out by this copy alone (`.git/info/exclude`), so
+/// no two versions of the app ever disagree about the shared list over it.
+const EXCLUDE: &str = "device\nvimrc\nhistory-moved\ndrafts/\nchapter\nsizes\npair-told\n";
+
+/// The shared ignore list: everything this version needs, and whatever another
+/// version or the learner added. Lines are only ever added, so two versions
+/// of the app do not undo each other's list at every sync.
+fn ignore_list(have: Option<&str>) -> Option<String> {
+    let Some(have) = have else { return Some(GITIGNORE.to_string()) };
+    let has = |line: &str| have.lines().any(|l| l.trim() == line);
+    if GITIGNORE.lines().filter(|l| !l.starts_with('#')).all(has) {
+        return None;
+    }
+    let mut out = GITIGNORE.to_string();
+    for line in have.lines().filter(|l| !l.trim().is_empty() && !GITIGNORE.lines().any(|g| g == l.trim())) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    Some(out)
+}
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SyncReport {
@@ -79,8 +101,20 @@ pub async fn init(root: &Path) -> Result<()> {
         }
     }
     let ignore = root.join(".gitignore");
-    if std::fs::read_to_string(&ignore).ok().as_deref() != Some(GITIGNORE) {
-        crate::safe::write_atomic(&ignore, GITIGNORE)?;
+    if let Some(list) = ignore_list(std::fs::read_to_string(&ignore).ok().as_deref()) {
+        crate::safe::write_atomic(&ignore, list)?;
+    }
+    let exclude = root.join(".git").join("info").join("exclude");
+    if std::fs::read_to_string(&exclude).ok().as_deref() != Some(EXCLUDE) {
+        let _ = std::fs::create_dir_all(root.join(".git").join("info"));
+        let _ = std::fs::write(&exclude, EXCLUDE);
+    }
+    // Per-machine files an earlier version let in are taken out of what syncs,
+    // and stay on this machine's disk.
+    for name in ["device", "vimrc", "history-moved", "drafts", "chapter", "sizes", "pair-told"] {
+        if root.join(name).exists() {
+            let _ = git(root, &["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", name]).await;
+        }
     }
     // Commits need an identity even on a machine with no global git config.
     for (key, value) in [("user.name", "Mr. Forge Fire"), ("user.email", "forge@localhost")] {
@@ -523,5 +557,57 @@ mod tests {
         add_card(dir.path(), "dev", "ch/D1");
         let r = sync(dir.path(), "dev").await.unwrap();
         assert_eq!(r.summary(), "saved locally (no remote set)");
+    }
+
+    #[test]
+    fn the_ignore_list_only_grows() {
+        // A new folder gets the whole list.
+        assert_eq!(ignore_list(None).as_deref(), Some(GITIGNORE));
+        // The list as this version writes it is left alone.
+        assert_eq!(ignore_list(Some(GITIGNORE)), None);
+        // So is one that holds more: another version's lines, or the learner's own.
+        let more = format!("{GITIGNORE}notes-of-mine/\nfuture-cache/\n");
+        assert_eq!(ignore_list(Some(&more)), None);
+        // The list of 0.1.5 and earlier lacks the per-machine files: they are added, nothing is dropped.
+        let old = "ANSWER.md\n*.swp\n*~\n.cache/\n.lock\n.*.tmp-*\nconfig.damaged.json\nhsts-storage.sqlite*\nmediakeys/\nstorage/\nWebKitCache/\nlocalstorage/\nnotes-of-mine/\n";
+        let grown = ignore_list(Some(old)).unwrap();
+        assert!(grown.starts_with(GITIGNORE) && grown.ends_with("notes-of-mine/\n"));
+        for line in ["device", "vimrc", "history-moved", "drafts/"] {
+            assert!(grown.lines().any(|l| l == line), "{line}");
+        }
+        assert_eq!(ignore_list(Some(&grown)), None);
+    }
+
+    /// macOS keeps settings and data in one folder: the per-machine files there
+    /// must never reach another computer, where they would give two machines
+    /// one name and one open chapter.
+    #[tokio::test]
+    async fn per_machine_files_beside_the_data_never_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, bare) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("remote.git"));
+        git(dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]).await.unwrap();
+        std::fs::create_dir_all(a.join("drafts")).unwrap();
+        for (name, text) in [("device", "mac-1"), ("vimrc", "set nu"), ("history-moved", "1"), ("chapter", "io"), ("sizes", "{}"), ("pair-told", "1"), ("drafts/x", "unsaved"), ("GOALS.md", "goals")] {
+            std::fs::write(a.join(name), text).unwrap();
+        }
+        // An earlier version had already let one of them in.
+        init(&a).await.unwrap();
+        git(&a, &["add", "-f", "vimrc"]).await.unwrap();
+        git(&a, &["commit", "-q", "-m", "before"]).await.unwrap();
+        set_remote(&a, bare.to_str().unwrap()).await.unwrap();
+        sync(&a, "mac-1").await.unwrap();
+        let (_, tracked) = git(&a, &["ls-files"]).await.unwrap();
+        assert_eq!(tracked.lines().collect::<Vec<_>>(), [".gitignore", "GOALS.md"]);
+        // Still on this machine's disk.
+        assert_eq!(std::fs::read_to_string(a.join("vimrc")).unwrap(), "set nu");
+        // Another computer, with its own per-machine files, joins and loses none of them.
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("device"), "linux-1").unwrap();
+        std::fs::write(b.join("vimrc"), "set rnu").unwrap();
+        set_remote(&b, bare.to_str().unwrap()).await.unwrap();
+        sync(&b, "linux-1").await.unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("device")).unwrap(), "linux-1");
+        assert_eq!(std::fs::read_to_string(b.join("vimrc")).unwrap(), "set rnu");
+        assert_eq!(std::fs::read_to_string(b.join("GOALS.md")).unwrap(), "goals");
     }
 }

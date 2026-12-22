@@ -69,7 +69,7 @@ impl Desk {
     fn push(&mut self, event: Event) {
         self.clock += Duration::seconds(7);
         self.made += 1;
-        self.events.push(Envelope { id: format!("{}-{:05}", self.device, self.made), at: self.clock, device: self.device.to_string(), event });
+        self.events.push(Envelope { id: format!("{}-{:05}", self.device, self.made), at: self.clock, device: self.device.to_string(), v: 0, event });
     }
     fn shelves(&self) -> Vec<String> {
         self.state().shelf_paths().into_values().collect()

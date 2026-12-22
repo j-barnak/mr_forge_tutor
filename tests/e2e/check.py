@@ -625,9 +625,9 @@ if (r := s3("a3-start")):
     check("each repair is said in plain words", bool(put_back) and put_back[0].count("(topics)") == 2, put_back)
 if (r := s3("a3-verify")):
     v = r["log"][-1]
-    check("/verify says in plain words that everything is intact", "Everything is intact" in v and "chapters: topics and text are on disk" in v and "matched their checksum" in v and "Backups:" in v, v)
+    check("/verify counts the torn record and does not call that intact", "Everything is intact" not in v and "0 from a newer version, 1 damaged" in v and "chapters: topics and text are on disk" in v and "matched their checksum" in v and "Backups:" in v, v)
     check("damage: unreadable settings fall back to defaults and say so", "settings could not be read" in whole, r["log"][-3:])
-    check("damage: a torn history record is skipped and said so", "of study history could not be read" in whole, r["log"][-3:])
+    check("damage: a torn history record is skipped and said so", "1 record of study history is damaged on disk and was skipped. It is left in place" in whole and "newer version" not in whole, r["log"][-3:])
     check("damage: the app still opens the chapter", "Topics · E2E Chapter" in r["heads"][0], r["heads"][0])
 check("damage: the unreadable settings are set aside, not thrown away", os.path.exists(os.path.join(ROOT, "a", "data", "config.damaged.json")), "")
 if (r := s3("a3-drill")):
@@ -849,6 +849,40 @@ if sm("m-end"):
     check("chapters view · no error line anywhere in it", not errors, errors[:2])
 else:
     check("chapters view · the menu lane ran to its end", False, "no m-end step")
+
+# History written by a later version of the app is not damage, and is left alone.
+sn = session_steps("n")
+if sn("n-end"):
+    said = lambda r: r["status"].replace("\n", " / ")
+    errs = lambda r: [e for e in r["feed"] if e.startswith("error")]
+    NEWER = "written by a newer version of Mr. Forge Fire. Update to see it. Nothing is lost."
+    r = sn("n-start")
+    check("newer history · at start it is called what it is, once", sum(NEWER in e for e in errs(r)) == 1, errs(r))
+    check("newer history · the one damaged record is reported apart, by count", any("1 record of study history is damaged on disk" in e for e in errs(r)) and not any("could not be read" in e for e in r["feed"]), errs(r))
+    r = sn("n-verify")
+    check("newer history · /verify gives the three counts", any("from a newer version, 1 damaged" in e and " 2 from a newer version" in e for e in r["feed"][-3:]) and not any("Everything is intact" in e for e in r["feed"][-3:]), r["feed"][-1][-400:])
+    before = sn("n-home")["tree"]
+    bare = lambda r: [t.replace("> ", "", 1) for t in r["tree"]]
+    for label, what in (("n-book-key", "B"), ("n-book-command", "/book"), ("n-section-command", "/section"), ("n-move-command", "/move"), ("n-nudge-key", "J"), ("n-undo-key", "u")):
+        r = sn(label)
+        held = bool(r) and any("held until you update" in e for e in errs(r)[-1:]) and "Held" not in " ".join(r["tree"])
+        if label == "n-book-key":
+            held = held and r.get("asked") is False
+        if label in ("n-nudge-key", "n-undo-key", "n-book-key"):
+            held = held and bare(r) == [t.replace("> ", "", 1) for t in before]
+        check(f"newer history · {what} is held, and says why", held, (errs(r)[-1:], r.get("asked")) if r else "step missing")
+    r = sn("n-new-chapter")
+    check("newer history · a new chapter can still be written and saved", r["app"]["chapter"] == "newer-chapter" and "What still works?" in read("n", "data", "chapters", "newer-chapter", "MASTERY.md"), said(r))
+    r = sn("n-drill")
+    check("newer history · studying goes on", "question open" in said(r), said(r))
+    r = sn("n-end")
+    check("newer history · the later computer's file is byte for byte as it was, after a sync", open(os.path.join(ROOT, "n", "data", "log", "later-computer.jsonl"), "rb").read() == open(os.path.join(ROOT, "n", "later-before.jsonl"), "rb").read() and "later-computer.jsonl" in subprocess.run(["git", "-C", os.path.join(ROOT, "n", "remote.git"), "ls-tree", "-r", "--name-only", "main"], capture_output=True, text=True).stdout)
+    had = set(open(os.path.join(ROOT, "n", "log-before.jsonl")).read().splitlines())
+    mine = [l for f in glob.glob(os.path.join(ROOT, "n", "data", "log", "*.jsonl")) for l in open(f).read().splitlines() if l not in had]
+    check("newer history · nothing about books or sections was written meanwhile", not any('"type":"' + k + '"' in l for l in mine for k in ("shelf", "shelf_moved", "ordered")) and len(mine) > 0, len(mine))
+    check("newer history · every record this build writes carries its checksum", all(re.search(r',"crc":"[0-9a-f]{8}"}$', l) for l in mine if '"v":1' in l) and any('"v":1' in l for l in mine), len(mine))
+else:
+    check("newer history · the session ran to its end", False, "no n-end step")
 
 # No session, lane or walk may ever crash the app.
 crashed = [os.path.basename(os.path.dirname(f)) for f in sorted(glob.glob(os.path.join(ROOT, "*", "app.log"))) if "panicked at" in open(f, errors="replace").read()]

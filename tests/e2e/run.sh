@@ -53,6 +53,8 @@ p = sys.argv[1]; c = json.load(open(p)); c["anki_url"] = sys.argv[2]; json.dump(
 PY
     git init -q --bare -b main "$DATA/remote.git"
   fi
+  # Something to arrange in the data before this app opens it.
+  declare -F "before_$1" >/dev/null && "before_$1" "$DATA"
   { echo "window.FORGE_E2E_REMOTE = \"$REMOTE\";"; echo "${FLOW_HEAD:-}"; cat "$ROOT/tests/e2e/lib.js" "$ROOT/tests/e2e/$2"; } > "$D/flow.js"
   WAYLAND_DISPLAY=$WD DISPLAY= GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 \
     ANTHROPIC_API_KEY=$4 FORGE_API_BASE=http://127.0.0.1:$PORT \
@@ -95,13 +97,40 @@ fi
 LANES=
 lane() {
   local name=$1 flow=$2 head=$3
+  # The lane's folder exists from here on, so a lane that never got a display
+  # shows up as a failed check instead of going missing.
+  mkdir -p "$W/$name"
   display
+  [ -z "$WD" ] && display
+  [ -z "$WD" ] && display
   [ -z "$WD" ] && return
   ( FLOW_HEAD="$head ${DEEP_HEAD:-}"; LIMIT=${DEEP_LIMIT:-4000}; session "$name" "$flow" http://127.0.0.1:9 "" ) &
   LANES="$LANES $!"
 }
 # Every item of every right-click menu, each change by command, every refusal.
 [ -z "${DEEP_ONLY:-}" ] && { lane m flow_menu.js ""; WD=$MAIN_WD; }
+# History that another computer wrote with a later version of the app: two records
+# of kinds this build has never heard of, in the old line format and the sealed one.
+# And one record that really is damaged, to tell the two apart.
+before_n() {
+  python3 - "$1/data/log/later-computer.jsonl" <<'PY'
+import sys, zlib
+def crc32c(data):
+    crc = 0xFFFFFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+    return crc ^ 0xFFFFFFFF
+old = '{"id":"later-1","at":"2027-03-01T10:00:00Z","device":"later-computer","type":"shelf_colour","path":"OS","colour":"red"}'
+body = '{"id":"later-2","at":"2027-03-01T10:01:00Z","device":"later-computer","v":3,"type":"reading_plan","days":[1,2,3]'
+sealed = body + ',"crc":"%08x"}' % crc32c(body.encode())
+spoiled = '{"id":"later-3","at":"2027-03-01T10:02:00Z","device":"later-computer","v":1,"type":"goal_mastered","goal":"g","crc":"00000000"}'
+open(sys.argv[1], "w").write("\n".join([old, sealed, spoiled]) + "\n")
+PY
+  cp "$1/data/log/later-computer.jsonl" "$1/later-before.jsonl"
+  cat "$1"/data/log/*.jsonl > "$1/log-before.jsonl"
+}
 if [ -z "${QUICK:-}" ]; then
   ED=${ED_SHARDS:-20}; PN=${PANE_SHARDS:-6}
   for i in $(seq 0 $((ED - 1))); do lane "deep-e$i" flow_editor.js "window.FORGE_SHARD=[$i,$ED];"; done
@@ -190,6 +219,8 @@ open(p, "w").write(re.sub(r"^Tags:.*$", "Tags: Somewhere::Else", t, count=1, fla
 PY
 mv "$W/d/data/chapters/tree-chapter-one/MASTERY.md.before" "$W/d/tags-before"
 session d2 flow_tree2.js http://127.0.0.1:9 "" "" d
+# History from a later version on disk (arranged by before_n above).
+session n flow_newer.js http://127.0.0.1:9 ""
 [ -n "$LANES" ] && wait $LANES
 kill $SWAYS $MOCK 2>/dev/null
 unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE

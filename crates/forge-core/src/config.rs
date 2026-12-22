@@ -35,6 +35,32 @@ pub struct Config {
     pub theme: String,
     /// No blinking, no moving overlays.
     pub reduce_motion: bool,
+    /// Settings a later version of the app saved. Kept and written back as they are.
+    #[serde(flatten)]
+    pub later: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Config {
+    /// Read settings one at a time: a value this version cannot use leaves that
+    /// one setting at its default and the rest as saved. `None` if the text is
+    /// not settings at all. The flag says whether any value was left out.
+    pub fn read(text: &str) -> Option<(Config, bool)> {
+        if let Ok(cfg) = serde_json::from_str::<Config>(text) {
+            return Some((cfg, false));
+        }
+        let serde_json::Value::Object(saved) = serde_json::from_str(text).ok()? else { return None };
+        let serde_json::Value::Object(mut good) = serde_json::to_value(Config::default()).ok()? else { return None };
+        for (key, value) in saved {
+            let before = good.insert(key.clone(), value);
+            if serde_json::from_value::<Config>(serde_json::Value::Object(good.clone())).is_err() {
+                match before {
+                    Some(v) => good.insert(key, v),
+                    None => good.remove(&key),
+                };
+            }
+        }
+        Some((serde_json::from_value(serde_json::Value::Object(good)).ok()?, true))
+    }
 }
 
 impl Default for Config {
@@ -54,6 +80,7 @@ impl Default for Config {
             auto_sync: true,
             theme: "dark".to_string(),
             reduce_motion: false,
+            later: Default::default(),
         }
     }
 }
@@ -127,22 +154,24 @@ impl Workspace {
     }
 
     pub fn config(&self) -> Config {
-        fs::read_to_string(self.config_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        fs::read_to_string(self.config_path()).ok().and_then(|s| Config::read(&s)).map(|(cfg, _)| cfg).unwrap_or_default()
     }
 
-    /// Settings that cannot be read are set aside and replaced by the defaults,
-    /// so the next save does not silently bury them. Returns true if that happened.
+    /// Settings that cannot be read are set aside, so the next save does not
+    /// silently bury them. Each setting that can still be used is kept; the
+    /// others go back to their defaults. Returns true if anything was set aside.
+    /// Settings this version does not know (from a later one) are not damage:
+    /// they stay in the file untouched.
     pub fn repair_config(&self) -> Result<bool> {
         let path = self.config_path();
         let Ok(bytes) = fs::read(&path) else { return Ok(false) };
-        if serde_json::from_slice::<Config>(&bytes).is_ok() {
-            return Ok(false);
-        }
+        let kept = match Config::read(&String::from_utf8_lossy(&bytes)) {
+            Some((_, false)) => return Ok(false),
+            Some((cfg, true)) => cfg,
+            None => Config::default(),
+        };
         crate::safe::write_atomic(&self.root.join("config.damaged.json"), &bytes)?;
-        self.save_config(&Config::default())?;
+        self.save_config(&kept)?;
         Ok(true)
     }
 
@@ -296,5 +325,35 @@ mod tests {
         fs::write(ws.excerpt("ostep-36-i-o-devices"), "# I/O Devices\n\nSource: OSTEP\n").unwrap();
         assert_eq!(ws.chapter_title("ostep-36-i-o-devices"), "I/O Devices");
         assert_eq!(ws.config().desired_retention, 0.95);
+    }
+
+    #[test]
+    fn settings_from_a_later_version_are_kept_and_written_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+        fs::write(ws.config_path(), r#"{"desired_retention":0.9,"theme":"light","review_order":"hardest first","panes":{"left":2}}"#).unwrap();
+        // Not damage: nothing is set aside, nothing reset.
+        assert!(!ws.repair_config().unwrap());
+        assert!(!dir.path().join("config.damaged.json").exists());
+        let mut cfg = ws.config();
+        assert_eq!((cfg.desired_retention, cfg.theme.as_str()), (0.9, "light"));
+        cfg.theme = "dark".into();
+        ws.save_config(&cfg).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(ws.config_path()).unwrap()).unwrap();
+        assert_eq!(saved["review_order"], "hardest first");
+        assert_eq!(saved["panes"]["left"], 2);
+        assert_eq!(saved["theme"], "dark");
+    }
+
+    #[test]
+    fn one_unusable_setting_does_not_reset_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+        fs::write(ws.config_path(), r#"{"desired_retention":0.9,"maximum_interval":"a year","anki_deck":"Mine"}"#).unwrap();
+        assert!(ws.repair_config().unwrap());
+        let cfg = ws.config();
+        assert_eq!((cfg.desired_retention, cfg.anki_deck.as_str(), cfg.maximum_interval), (0.9, "Mine", Config::default().maximum_interval));
+        assert!(fs::read_to_string(dir.path().join("config.damaged.json")).unwrap().contains("a year"));
+        assert!(!ws.repair_config().unwrap());
     }
 }

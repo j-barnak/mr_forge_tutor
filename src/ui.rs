@@ -1393,6 +1393,12 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
     let HomeUi { mut ask, mut ask_text, mut confirm, mut carry, mut menu } = ui;
     menu.set(None);
     let kind = row.map_or(9, |r| r.kind);
+    // The arrangement is held while history from a later version is on disk: said
+    // before a name is asked for, not after it was typed.
+    let arranges = matches!(what, "book" | "section" | "move" | "up" | "down" | "undo") || (matches!(what, "rename" | "delete") && matches!(kind, 1 | 2));
+    if arranges && app.tree_refused() {
+        return;
+    }
     let mut name_it = move |a: Ask, text: &str| {
         ask.set(Some(a));
         ask_text.set(text.to_string());

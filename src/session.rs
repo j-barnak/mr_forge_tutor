@@ -1178,10 +1178,18 @@ pub async fn verify(app: App, loud: bool) {
     let root = ws.root.clone();
     let remote = sync::remote(&root).await.is_some();
     let mut lines = vec![
-        if healed.is_empty() && checked.damaged.is_empty() { "**Everything is intact.**".to_string() } else { "**Checked; see above for what was found.**".to_string() },
+        if healed.is_empty() && checked.damaged.is_empty() && app.log.peek().damaged == 0 { "**Everything is intact.**".to_string() } else { "**Checked; see above for what was found.**".to_string() },
         format!("- {chapters} chapters: topics and text are on disk and readable{}", if healed.is_empty() { String::new() } else { format!(" ({} put back just now)", healed.len()) }),
         format!("- {} versions kept, {} read back and matched their checksum", checked.versions, checked.versions - checked.damaged.len()),
     ];
+    let (read, newer, damaged) = {
+        let log = app.log.peek();
+        (log.events.len(), log.newer, log.damaged)
+    };
+    lines.push(format!("- Study history: {read} records read, {newer} from a newer version, {damaged} damaged"));
+    if newer > 0 {
+        lines.push(format!("  {}", crate::app::NEWER));
+    }
     if noted > 0 {
         lines.push(format!("- {noted} texts had changed outside the app; those are kept as versions now"));
     }
@@ -1372,6 +1380,9 @@ pub async fn settle(app: App) -> usize {
 /// At start, after a sync and after an import: chapters filed by a tag alone
 /// get their place written down, and every file is brought in line.
 pub async fn places_check(app: App) {
+    if app.tree_held() {
+        return;
+    }
     let ws = app.ws.peek().clone();
     let found: Vec<Event> = {
         let chapters = app.chapters();
@@ -1393,6 +1404,9 @@ pub async fn places_check(app: App) {
 
 /// The learner changed a chapter's tags by hand: its place follows.
 pub fn place_from_file(app: App, chapter: &str) {
+    if app.tree_held() {
+        return;
+    }
     let Ok(text) = std::fs::read_to_string(app.ws.peek().mastery(chapter)) else { return };
     let path = mastery::chapter_path(&mastery::parse(&text)).join("::");
     let (known, pins) = {
@@ -1457,6 +1471,9 @@ fn shown(path: &str) -> String {
 
 /// A new book (no parent) or a section under `parent`.
 pub async fn new_shelf(app: App, parent: &str, name: &str) {
+    if app.tree_refused() {
+        return;
+    }
     if name.trim().is_empty() {
         return app.note("`/book <name>` makes a book. On Home, `B` does the same, `s` makes a section in it and `a` a chapter.");
     }
@@ -1542,6 +1559,9 @@ pub async fn new_chapter(app: App, title: &str, parent: Option<&str>) {
 
 /// Move a chapter or a book or section. `to` is a book or section; `before` an item already in it.
 pub async fn move_to(app: App, item: &str, to: &str, before: Option<&str>) {
+    if app.tree_refused() {
+        return;
+    }
     let change = tree::move_item(&app.state.peek(), &app.titled(), item, to, before);
     let what = match item.strip_prefix("c:") {
         Some(slug) => app.title(slug),
@@ -1581,11 +1601,17 @@ pub async fn drop_on(app: App, from: &str, target: &str, side: &str) {
 }
 
 pub async fn nudge(app: App, item: &str, by: i32) {
+    if app.tree_refused() {
+        return;
+    }
     let change = tree::nudge(&app.state.peek(), &app.titled(), item, by);
     change_tree(app, change, if by < 0 { "Moved up · u takes it back" } else { "Moved down · u takes it back" }).await;
 }
 
 pub async fn undo_tree(app: App) {
+    if app.tree_refused() {
+        return;
+    }
     let events = app.undo.peek().clone();
     if events.is_empty() {
         return app.say("Nothing to take back");
@@ -1603,12 +1629,18 @@ pub async fn undo_tree(app: App) {
 
 /// Rename a book or section where it is.
 pub async fn rename_shelf(app: App, path: &str, name: &str) {
+    if app.tree_refused() {
+        return;
+    }
     let change = tree::rename_shelf(&app.state.peek(), path, name);
     change_tree(app, change, &format!("Renamed to “{}” · u takes it back", name.trim())).await;
 }
 
 /// Take away an empty book or section.
 pub async fn remove_shelf(app: App, path: &str) {
+    if app.tree_refused() {
+        return;
+    }
     let change = tree::remove_shelf(&app.state.peek(), path);
     change_tree(app, change, &format!("“{}” removed · u takes it back", tree::name(&tree::clean(path)))).await;
 }
@@ -1623,6 +1655,9 @@ async fn cmd_move(app: App, arg: &str) {
         } else {
             format!("This chapter is in **{}**. `/move <book>[::<section>]` files it elsewhere.", shown(&here))
         });
+    }
+    if app.tree_refused() {
+        return;
     }
     if !app.state.peek().has_shelf(&to) {
         // Filing somewhere new makes the book and its sections.

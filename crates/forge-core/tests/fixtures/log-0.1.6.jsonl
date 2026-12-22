@@ -1,0 +1,21 @@
+{"id":"ffbaa34e-1206-42af-b0c5-c49c9356d6d1","at":"2026-12-01T09:01:00Z","device":"fixture","v":1,"type":"card_added","key":"io/D1","kind":"drill","item":"What is a bus? “quoted” \\ é 日本","tags":["os"],"source":"p. 4","crc":"5e1491ac"}
+{"id":"b1c0037f-ee70-487e-9f8e-1d73713de690","at":"2026-12-01T09:02:00Z","device":"fixture","v":1,"type":"card_added","key":"io/D2","kind":"outcome","item":"Explain polling","tags":[],"crc":"bd6db177"}
+{"id":"a37b9e4e-62e5-47e7-9e18-15a9b74e71d0","at":"2026-12-01T09:03:00Z","device":"fixture","v":1,"type":"card_edited","key":"io/D1","item":"What is a bus?\nTwo lines","tags":["os","io"],"crc":"5bb715a0"}
+{"id":"03a94c66-d012-4b6e-b2db-9ee1d3a9f825","at":"2026-12-01T09:04:00Z","device":"fixture","v":1,"type":"card_seeded","key":"io/D2","stability":3.5,"difficulty":6.25,"last_review":"2026-12-01T09:00:00Z","due":null,"crc":"5c917bc5"}
+{"id":"1e06abce-ee0d-4cbe-924b-34ee3c04c9b3","at":"2026-12-01T09:05:00Z","device":"fixture","v":1,"type":"review","key":"io/D1","grade":"fail","mode":"drill","elaboration":false,"self_reported":false,"crc":"b098cc1c"}
+{"id":"6800a946-d693-444d-88df-2b0d965e45e0","at":"2026-12-01T09:06:00Z","device":"fixture","v":1,"type":"review","key":"io/D1","grade":"partial","mode":"drill","elaboration":false,"self_reported":false,"crc":"7d2dd0f8"}
+{"id":"9b88d778-0152-4c0c-ad43-96801654cb9b","at":"2026-12-01T09:07:00Z","device":"fixture","v":1,"type":"review","key":"io/D1","grade":"pass","mode":"drill","elaboration":false,"self_reported":false,"crc":"631ce1b7"}
+{"id":"e5838772-e002-4277-bf3f-6c83687c108a","at":"2026-12-01T09:08:00Z","device":"fixture","v":1,"type":"review","key":"io/D1","grade":"easy","mode":"drill","elaboration":false,"self_reported":false,"crc":"799c957d"}
+{"id":"f6d47f87-ee30-45db-bbc8-7ede791d1439","at":"2026-12-01T09:09:00Z","device":"fixture","v":1,"type":"review","key":"io/D2","grade":null,"mode":"goal","form":"why","elaboration":true,"self_reported":true,"aided":true,"confidence":80,"seconds":42,"question":"Why poll?","answer":"Because…","feedback":"Close.","imported":true,"crc":"98a64706"}
+{"id":"64659a21-035a-45db-845e-060379110110","at":"2026-12-01T09:10:00Z","device":"fixture","v":1,"type":"dump","chapter":"io","scope":"all","predicted":70,"stuck":1,"missing":2,"wrong":0,"crc":"a5087109"}
+{"id":"0d176e4b-4e65-4268-a392-adc1b1fab356","at":"2026-12-01T09:11:00Z","device":"fixture","v":1,"type":"time","mode":"drill","seconds":300,"crc":"1f2f1149"}
+{"id":"4f1b2b27-d957-45c6-8f39-0939a49d6bd1","at":"2026-12-01T09:12:00Z","device":"fixture","v":1,"type":"goal_mastered","goal":"g1","crc":"b07d45c8"}
+{"id":"6f9634a1-6163-4fc5-bac4-eadd713b0334","at":"2026-12-01T09:13:00Z","device":"fixture","v":1,"type":"chapter_status","chapter":"io","wip":true,"crc":"465fa072"}
+{"id":"c9d49358-cd38-4da0-aebd-63dc2620f31e","at":"2026-12-01T09:14:00Z","device":"fixture","v":1,"type":"anki_sent","note_id":1700000000000,"deck":"Forge","front":"Front","card_key":"io/D1","crc":"61b35399"}
+{"id":"008c6f75-a965-408f-97b4-7083bdeb21f3","at":"2026-12-01T09:15:00Z","device":"fixture","v":1,"type":"card_retired","key":"io/D2","crc":"635b49ab"}
+{"id":"d706642d-3fa7-447a-84f8-d0219a9e9e91","at":"2026-12-01T09:16:00Z","device":"fixture","v":1,"type":"shelf","path":"OS","crc":"4ef18cc6"}
+{"id":"cc3c168c-dd5e-4ba4-9489-e0c4b60dc6d1","at":"2026-12-01T09:17:00Z","device":"fixture","v":1,"type":"shelf","path":"OS::Old","gone":true,"crc":"dd82196a"}
+{"id":"84a30748-92f3-4395-a992-a1d06aa9340a","at":"2026-12-01T09:18:00Z","device":"fixture","v":1,"type":"shelf_moved","from":"OS","to":"Operating Systems","crc":"7aad3adf"}
+{"id":"66df1671-662d-4ef9-86b1-b8947049aff7","at":"2026-12-01T09:19:00Z","device":"fixture","v":1,"type":"chapter_placed","chapter":"io","path":"Operating Systems","crc":"cb2093f1"}
+{"id":"864e7a95-f7ed-469b-be09-d8f0fc7607d0","at":"2026-12-01T09:20:00Z","device":"fixture","v":1,"type":"chapter_removed","chapter":"io","removed":true,"crc":"ef32061c"}
+{"id":"155a8193-76e5-4c14-a129-ab654db0ec81","at":"2026-12-01T09:21:00Z","device":"fixture","v":1,"type":"ordered","parent":"Operating Systems","items":["c:io"],"crc":"563f153b"}

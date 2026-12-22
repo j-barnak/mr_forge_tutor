@@ -123,6 +123,13 @@ From then on it syncs by itself at start, after each change and every two minute
 - A file that goes missing or empty is put back from the last version, at start and after each sync
 - One backup archive a day, apart from the data folder and from sync
 
+**Several computers, different versions**
+- Update all your computers when you can; until then an older copy still studies and saves
+- History written by a newer version is kept and said so ("Update to see it"), never called damage
+- While it is there, the older copy leaves books, sections and moves alone
+- Each history record carries a checksum, so real damage is told apart and counted in `/verify`
+- Per-computer things (Vim settings, unsaved text, the open chapter) never sync, on Linux or macOS
+
 **Anki**
 1. `Alt+c`: card from the current question
 2. `Alt+a`: tutor suggests Front and Back
@@ -205,6 +212,10 @@ cargo test -p forge-core     # scheduling, parsing, sync, import; random sequenc
 tests/e2e/run.sh             # drives the real app headless (needs sway and grim)
 QUICK=1 tests/e2e/run.sh     # without the deep lanes
 ```
+
+History fixtures in `crates/forge-core/tests/fixtures` were written by the
+released versions themselves; `cargo run -p forge-core --example log_fixture`
+at a tag makes one, or reads this version's history with that release.
 
 The deep lanes run beside the rest, each in its own window: every state an
 editor can be left in against every operation, every pair of pane actions, and

@@ -277,10 +277,7 @@ fn Root() -> Element {
         if reset {
             app.error("Your settings could not be read, so the defaults are in use. Your chapters and progress are untouched. `/set` shows the settings.");
         }
-        let damaged = app.log.peek().damaged;
-        if damaged > 0 {
-            app.error(&format!("{damaged} {} of study history could not be read and {} skipped. Everything else is intact; `/sync` may bring them back from another computer.", if damaged == 1 { "record" } else { "records" }, if damaged == 1 { "was" } else { "were" }));
-        }
+        app.history_notice(0, 0);
         Ok(app)
     });
     let app = match opened {

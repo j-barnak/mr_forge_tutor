@@ -223,6 +223,10 @@ pub fn render_md(text: &str) -> String {
     cards::render_untrusted(text)
 }
 
+/// Shown when the history holds records from a later version of the app.
+pub const NEWER: &str = "Some of your history was written by a newer version of Mr. Forge Fire. Update to see it. Nothing is lost.";
+const HELD: &str = "Books, sections and moves are held until you update: some of your history was written by a newer version of Mr. Forge Fire, and this copy cannot see all of the arrangement. Studying and saving work as usual. Nothing is lost.";
+
 impl App {
     pub fn new(ws: Workspace) -> App {
         let device = Local::device_id();
@@ -300,6 +304,11 @@ impl App {
 
     /// Append to the log and fold into the derived state.
     pub fn record(&self, event: Event) {
+        // The one way into the log: while the arrangement is held, nothing that
+        // changes it gets written, whichever path asked.
+        if self.tree_held() && matches!(event, Event::Shelf { .. } | Event::ShelfMoved { .. } | Event::ChapterPlaced { .. } | Event::Ordered { .. }) {
+            return;
+        }
         let sched = self.sched();
         let (mut log, mut state, mut dirty) = (self.log, self.state, self.dirty);
         let appended = log.write().append(event);
@@ -317,6 +326,7 @@ impl App {
         let ws = self.ws.peek().clone();
         let (mut cfg, mut log, mut state, mut version) = (self.cfg, self.log, self.state, self.version);
         cfg.set(ws.config());
+        let had = { let log = self.log.peek(); (log.newer, log.damaged) };
         match Log::open(&ws.log_dir(), &Local::device_id()) {
             Ok(fresh) => {
                 let mut next = State::replay(&fresh.events, &self.sched());
@@ -324,10 +334,44 @@ impl App {
                 next.no_text = ws.without_text();
                 state.set(next);
                 log.set(fresh);
+                self.history_notice(had.0, had.1);
             }
             Err(e) => self.error(&format!("Could not read the log: {e:#}")),
         }
         *version.write() += 1;
+    }
+
+    /// Say what the history holds that this copy cannot use, when that is more
+    /// than was already said. History from a later version is not damage.
+    pub fn history_notice(&self, said_newer: usize, said_damaged: usize) {
+        let (newer, damaged) = { let log = self.log.peek(); (log.newer, log.damaged) };
+        if newer > said_newer {
+            self.error(NEWER);
+        }
+        if damaged > said_damaged {
+            self.error(&format!(
+                "{damaged} {} of study history {} damaged on disk and {} skipped. {} left in place, and everything else is intact; `/verify` shows the counts.",
+                if damaged == 1 { "record" } else { "records" },
+                if damaged == 1 { "is" } else { "are" },
+                if damaged == 1 { "was" } else { "were" },
+                if damaged == 1 { "It is" } else { "They are" },
+            ));
+        }
+    }
+
+    /// With history from a later version on disk, this copy does not know the
+    /// whole arrangement of books and sections, so it does not change it.
+    pub fn tree_held(&self) -> bool {
+        self.log.peek().newer > 0
+    }
+
+    /// The same, said out loud: for an action the learner asked for.
+    pub fn tree_refused(&self) -> bool {
+        let held = self.tree_held();
+        if held {
+            self.error(HELD);
+        }
+        held
     }
 
     pub fn push(&self, kind: Kind, label: &str, text: &str) -> usize {
