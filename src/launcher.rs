@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+#[cfg(not(target_os = "macos"))]
 use forge_core::safe::write_atomic;
 
 pub const LOGO_SVG: &str = include_str!("../assets/logo.svg");
@@ -18,6 +19,18 @@ fn data_home() -> Option<PathBuf> {
 
 /// Make sure the launcher entry and icon exist and point at this copy of the
 /// app. Returns the entry's path if anything was written.
+///
+/// On macOS the app ships as a `.app` bundle, which Finder and Spotlight find
+/// on their own, so there is nothing to write.
+#[cfg(target_os = "macos")]
+pub fn ensure() -> anyhow::Result<Option<PathBuf>> {
+    let _ = (data_home, LOGO_SVG, ID);
+    Ok(None)
+}
+
+/// Make sure the launcher entry and icon exist and point at this copy of the
+/// app. Returns the entry's path if anything was written.
+#[cfg(not(target_os = "macos"))]
 pub fn ensure() -> anyhow::Result<Option<PathBuf>> {
     let home = data_home().ok_or_else(|| anyhow::anyhow!("no home folder"))?;
     let exe = std::env::current_exe()?;

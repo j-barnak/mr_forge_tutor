@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use tokio::process::Command;
 
 /// Kept out of the repository: the scratch answer, editor leftovers, local caches.
-const GITIGNORE: &str = "ANSWER.md\n*.swp\n*~\n.cache/\n.lock\n.*.tmp-*\nconfig.damaged.json\nhsts-storage.sqlite*\nmediakeys/\nstorage/\nWebKitCache/\nlocalstorage/\n";
+const GITIGNORE: &str = "ANSWER.md\n*.swp\n*~\n.cache/\n.lock\n.*.tmp-*\nconfig.damaged.json\nhsts-storage.sqlite*\nmediakeys/\nstorage/\nWebKitCache/\nlocalstorage/\n# Per-machine state, never synced. On macOS the config and data dirs coincide,\n# so these can land in the data folder; keep them out of the shared repo.\ndevice\nvimrc\nhistory-moved\ndrafts/\n";
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SyncReport {

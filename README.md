@@ -9,6 +9,8 @@ supplies the answer.
 
 ## Install and sync
 
+### Linux
+
 1. Install `cargo binstall`, once per computer:
 
    ```sh
@@ -20,17 +22,6 @@ supplies the answer.
    ```sh
    cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire
    ```
-
-3. Start `mr_forge_fire` and link your progress, once per computer:
-
-   ```
-   /remote https://github.com/j-barnak/mr-forge-fire-progress.git
-   ```
-
-   That repository is private: git asks for your GitHub sign-in the first time.
-
-From then on it syncs by itself at start, after each change and every two minutes. `/sync` does it on demand, and
-`mr_forge_fire sync` does it without opening the app.
 
 To build the bundle yourself instead:
 
@@ -48,6 +39,43 @@ opening the app.
 The bundle carries the app, its fonts and its own Neovim. The only things it
 expects from the system are WebKitGTK (present on GNOME desktops) and, for
 sync, `git`.
+
+### macOS (Apple Silicon)
+
+1. Download `mr-forge-fire-macos-arm64.zip` from the
+   [latest release](https://github.com/j-barnak/mr_forge_tutor/releases), unzip
+   it, and drag `MrForgeFire.app` to your Applications folder.
+
+2. The app is ad-hoc signed, not notarized, so the first launch needs one of:
+   right-click the app and choose **Open**, or clear the download quarantine:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/MrForgeFire.app
+   ```
+
+To build the bundle yourself instead:
+
+```sh
+scripts/package-macos.sh                # builds dist/MrForgeFire.app and the zip
+open dist/MrForgeFire.app
+```
+
+The bundle carries the app, its fonts and its own Neovim, so nothing but `git`
+(for sync) is expected from the system. Your data lives in
+`~/Library/Application Support/mr_forge_fire`.
+
+### Link your progress (both platforms)
+
+Start the app and, once per computer, link your progress:
+
+```
+/remote https://github.com/j-barnak/mr-forge-fire-progress.git
+```
+
+That repository is private: git asks for your GitHub sign-in the first time.
+
+From then on it syncs by itself at start, after each change and every two minutes. `/sync` does it on demand, and
+`mr_forge_fire sync` does it without opening the app.
 
 ## First run
 

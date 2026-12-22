@@ -30,7 +30,8 @@ const USAGE: &str = "Mr. Forge Fire: study by recall, with Vim.
                                 add the app and its icon to your launcher (also done on first start)
   mr_forge_fire path            print the data folder
 
-The data folder is $FORGE_DATA, or ~/.local/share/mr_forge_fire.";
+The data folder is $FORGE_DATA, or the OS data dir's mr_forge_fire
+(~/.local/share on Linux, ~/Library/Application Support on macOS).";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -111,6 +112,7 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
         }
         ("install-launcher", _) => match launcher::ensure()? {
             Some(entry) => println!("Added to your launcher: {}", entry.display()),
+            None if cfg!(target_os = "macos") => println!("On macOS, Mr. Forge Fire is the app bundle itself. Keep MrForgeFire.app in /Applications and open it from Spotlight or Finder."),
             None => println!("Already in your launcher."),
         },
         ("check-tutor", _) => rt.block_on(check_tutor())?,

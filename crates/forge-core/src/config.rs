@@ -75,7 +75,8 @@ pub const GOALS_TEMPLATE: &str = "# Drill goals\n\n";
 pub const CARDS_TEMPLATE: &str = "Deck: \nTags: \n\n## Front\n\n\n## Back\n\n";
 
 impl Workspace {
-    /// Default location: `$FORGE_DATA`, else `~/.local/share/mr_forge_fire`.
+    /// Default location: `$FORGE_DATA`, else the OS data dir's `mr_forge_fire`
+    /// (`~/.local/share` on Linux, `~/Library/Application Support` on macOS).
     pub fn default_root() -> PathBuf {
         if let Ok(dir) = std::env::var("FORGE_DATA") {
             return PathBuf::from(dir);
@@ -230,7 +231,15 @@ pub struct Local;
 
 impl Local {
     pub fn dir() -> PathBuf {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("mr_forge_fire")
+        let config = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        // On macOS the config and data directories are the same
+        // (~/Library/Application Support), so per-machine state would land in
+        // the synced data folder and leak between computers (the `device` id
+        // names each machine's log file). Keep it in a sibling folder instead.
+        if Some(&config) == dirs::data_dir().as_ref() {
+            return config.join("mr_forge_fire-local");
+        }
+        config.join("mr_forge_fire")
     }
 
     /// Stable random id for this machine's log file.

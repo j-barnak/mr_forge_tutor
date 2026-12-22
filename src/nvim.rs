@@ -422,8 +422,7 @@ send_text()
 /// Path of the user's vimrc for the app's editors, created with a commented
 /// starter on first run. Kept apart from the user's main Neovim config.
 pub fn vimrc_path() -> PathBuf {
-    let dir = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("mr_forge_fire");
-    dir.join("vimrc")
+    forge_core::config::Local::dir().join("vimrc")
 }
 
 const DEFAULT_VIMRC: &str = r#"" Your Vim settings for every editor in Mr. Forge Fire. Plain Vimscript.
@@ -449,13 +448,18 @@ pub fn ensure_vimrc() -> PathBuf {
 }
 
 /// Start an editor on `file` and attach a `cols` x `rows` grid UI.
-/// The Neovim shipped beside the app, else the one on PATH.
+/// The Neovim shipped with the app, else the one on PATH.
 fn editor_binary() -> std::path::PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("nvim/bin/nvim")))
-        .filter(|bundled| bundled.exists())
-        .unwrap_or_else(|| "nvim".into())
+    // The Linux tarball keeps `nvim/` beside the binary; the macOS `.app` keeps
+    // it in `Contents/Resources/nvim` (the binary is in `Contents/MacOS`).
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+        for bundled in [dir.join("nvim/bin/nvim"), dir.join("../Resources/nvim/bin/nvim")] {
+            if bundled.exists() {
+                return bundled;
+            }
+        }
+    }
+    "nvim".into()
 }
 
 pub async fn spawn(
