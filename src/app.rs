@@ -154,6 +154,9 @@ pub struct App {
     pub side: Signal<Option<Pane>>,
     pub focus: Signal<Pane>,
     pub prev_focus: Signal<Pane>,
+    /// The full-window Home page: the chapters list with a small tutor below it,
+    /// and no other panes. Set when the Chapters view is shown on its own.
+    pub home: Signal<bool>,
     pub zoom: Signal<bool>,
     pub palette: Signal<bool>,
     pub feed: Signal<Vec<Entry>>,
@@ -232,6 +235,9 @@ impl App {
         let mut state = State::replay(&log.events, &sched);
         state.no_text = ws.without_text();
         let chapter = Local::get("chapter").filter(|c| ws.mastery(c).exists() && !state.removed.contains_key(c)).or_else(|| ws.chapters().into_iter().find(|c| !state.removed.contains_key(c)));
+        // Land on the Home page from the first frame when there is more than one
+        // chapter, so it never flashes the study view first.
+        let many = ws.chapters().len() > 1;
         App {
             cards_text: Signal::new(std::fs::read_to_string(ws.cards()).unwrap_or_default()),
             ws: Signal::new(ws),
@@ -242,8 +248,9 @@ impl App {
             excerpt_edit: Signal::new(false),
             ed_excerpt: Signal::new(None),
             side: Signal::new(None),
-            focus: Signal::new(Pane::Tutor),
+            focus: Signal::new(if many { Pane::Home } else { Pane::Tutor }),
             prev_focus: Signal::new(Pane::Answer),
+            home: Signal::new(many),
             zoom: Signal::new(false),
             palette: Signal::new(false),
             feed: Signal::new(Vec::new()),
@@ -356,6 +363,20 @@ impl App {
         p.set(phase);
     }
 
+    /// Go to the full Home page: the chapters on top, a small tutor below, and
+    /// no other panes (`/home`, Alt+0). `/chapters` instead opens the chapters
+    /// as a side pane beside your work.
+    pub fn go_home(&self) {
+        let (mut home, mut side) = (self.home, self.side);
+        if side.peek().is_some() {
+            side.set(None);
+        }
+        if !*home.peek() {
+            home.set(true);
+        }
+        self.focus(Pane::Home);
+    }
+
     pub fn focus(&self, pane: Pane) {
         // A pane the current mode does not show hands over to the one that stands in for it.
         let pane = match (pane, *self.layout.peek()) {
@@ -365,9 +386,23 @@ impl App {
             (Pane::Mastery, Layout::Mastery) if self.text_half() => Pane::Excerpt,
             _ => pane,
         };
-        let (mut focus, mut prev, mut side) = (self.focus, self.prev_focus, self.side);
-        if pane.is_side() && *side.peek() != Some(pane) {
-            side.set(Some(pane));
+        let (mut focus, mut prev, mut side, mut home) = (self.focus, self.prev_focus, self.side, self.home);
+        // The full Home page (chapters above, a small tutor below) is the opening
+        // view. Once you have left it, asking for the chapters again (/chapters)
+        // shows them as a side pane instead of taking over the window.
+        if pane == Pane::Home {
+            if !*home.peek() && *side.peek() != Some(Pane::Home) {
+                side.set(Some(Pane::Home));
+            }
+        } else if pane != Pane::Tutor {
+            // The tutor belongs to the full Home page too, so moving into it keeps
+            // the page; any other pane leaves it.
+            if *home.peek() {
+                home.set(false);
+            }
+            if pane.is_side() && *side.peek() != Some(pane) {
+                side.set(Some(pane));
+            }
         }
         let current = *focus.peek();
         if current != pane {
@@ -390,6 +425,10 @@ impl App {
     /// The keyboard is never left in a pane that is no longer shown: a side pane that
     /// closed, the answer sheet while editing, the topics while studying.
     pub fn lost_focus(&self) -> bool {
+        // On the Home page only the chapters and the tutor below hold focus.
+        if *self.home.peek() {
+            return !matches!(*self.focus.peek(), Pane::Home | Pane::Tutor);
+        }
         let (focus, side, layout) = (*self.focus.peek(), *self.side.peek(), *self.layout.peek());
         (focus.is_side() && side != Some(focus))
             || (focus == Pane::Answer && layout == Layout::Mastery)

@@ -1467,6 +1467,9 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
 #[component]
 fn HomeView() -> Element {
     let app = use_context::<App>();
+    // On the full Home page the top pane is only the chapters list; the
+    // per-chapter topics preview below is for the narrow side pane.
+    let home = (app.home)();
     let _ = (app.version)();
     let mut sel = use_signal(|| None::<usize>);
     let mut filter = use_signal(String::new);
@@ -1769,7 +1772,7 @@ fn HomeView() -> Element {
                     }
                 }
             }
-            if let Some(r) = &chapter_picked {
+            if let (false, Some(r)) = (home, &chapter_picked) {
                 div { class: "group", "{r.name} · {r.n} topics" }
                 for (id, text, m) in topics.iter() {
                     div { key: "{id}", class: "row",
@@ -1969,10 +1972,16 @@ pub fn Shell() -> Element {
         app.mend_focus();
     });
     let cfg = app.cfg.read().clone();
+    let home = (app.home)();
     let mastery = (app.layout)() == Layout::Mastery;
     // Editing shows one half of the chapter above the tutor: the topics, or (`texting`) its text.
     let texting = mastery && side == Some(Pane::Excerpt) && (app.excerpt_edit)();
-    let class = format!("app {} {} {}", if (app.zoom)() { "zoom" } else { "" }, if mastery { "mastery" } else { "" }, if texting { "texting" } else { "" });
+    // The Home page is its own layout, so it does not take the mastery grid.
+    let class = if home {
+        format!("app home {}", if (app.zoom)() { "zoom" } else { "" })
+    } else {
+        format!("app {} {} {}", if (app.zoom)() { "zoom" } else { "" }, if mastery { "mastery" } else { "" }, if texting { "texting" } else { "" })
+    };
     let cols = if side.is_some() { "cols three" } else { "cols" };
     let [left, side_w, tutor] = (app.sizes)();
     // With a side pane open the left column gives up a third of its width.
@@ -1992,15 +2001,26 @@ pub fn Shell() -> Element {
         document::Style { {fonts} }
         div { class: "{class}", "data-theme": "{cfg.theme}", "data-motion": if cfg.reduce_motion { "off" } else { "on" },
             style: "--w-left: {left:.2}%; --w-side: {side_w:.2}%; --h-tutor: {tutor:.2}%;",
-                div { class: "{cols}",
-                    div { class: "col left", LeftPane {} div { class: "divider v", "data-size": "0" } }
-                    div { class: "col right",
-                        AnswerPane {}
-                        div { class: "divider h", "data-size": "2" }
-                        TutorDock {}
+                if home {
+                    // The whole window: the chapters on top, a small tutor below.
+                    div { class: "cols",
+                        div { class: "col right",
+                            PaneBox { pane: Pane::Home, n: 0, title: "Chapters".to_string(), right: String::new(), HomeView {} }
+                            div { class: "divider h", "data-size": "2" }
+                            TutorDock {}
+                        }
                     }
-                    if let Some(pane) = side {
-                        div { class: "col side", div { class: "divider v start", "data-size": "1" } SidePane { key: "{pane:?}", pane } }
+                } else {
+                    div { class: "{cols}",
+                        div { class: "col left", LeftPane {} div { class: "divider v", "data-size": "0" } }
+                        div { class: "col right",
+                            AnswerPane {}
+                            div { class: "divider h", "data-size": "2" }
+                            TutorDock {}
+                        }
+                        if let Some(pane) = side {
+                            div { class: "col side", div { class: "divider v start", "data-size": "1" } SidePane { key: "{pane:?}", pane } }
+                        }
                     }
                 }
             if (app.leader)() {

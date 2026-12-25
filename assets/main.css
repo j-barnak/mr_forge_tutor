@@ -292,3 +292,5 @@ body.row-dragging, body.row-dragging * { cursor: grabbing !important; user-selec
 /* Build identity in the top-right corner: which binary this is. Never interactive. */
 .build-stamp { position: fixed; top: 3px; right: 8px; z-index: 5; pointer-events: none;
   font: 10px/1 var(--font-mono); color: var(--text-3); opacity: 0.6; letter-spacing: 0.02em; }
+/* The Home page: the chapters list fills its (top) pane instead of the side-pane 45% cap. */
+.app.home .home-list { max-height: none; }

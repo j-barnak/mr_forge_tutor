@@ -257,6 +257,9 @@
       // Keys the app claims (pane switching, palette, ...) pass through untouched.
       if (window.forgeIsAppKey && window.forgeIsAppKey(e)) return;
       if (e.ctrlKey && e.shiftKey && (e.key === "V" || e.key === "v")) return; // paste event follows
+      // Cmd+V on macOS: let the webview's native paste run so the "paste" event
+      // below fires with the clipboard text, instead of sending it as <D-v>.
+      if (e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "v" || e.key === "V")) return;
       const k = keyToNvim(e);
       if (k === null) return;
       e.preventDefault();

@@ -323,6 +323,17 @@ fn Root() -> Element {
                     app.apply_layout(app::Layout::Mastery);
                 }
             }
+            // Land on the Home page (chapters + a small tutor) when there is more
+            // than one chapter to choose from; otherwise resume the open chapter,
+            // or the prompt. Done before the slow startup checks so the window is
+            // ready right away.
+            if app.chapters().len() > 1 {
+                app.focus(app::Pane::Home);
+            } else if *app.layout.peek() == app::Layout::Mastery {
+                app.focus(app::Pane::Mastery);
+            } else {
+                app.focus(app::Pane::Tutor);
+            }
             // Nothing lost since last time? The older per-computer history moves into the one that syncs, once.
             if forge_core::config::Local::get("history-moved").is_none() {
                 let old = forge_core::config::Local::dir().join("history");
@@ -339,14 +350,6 @@ fn Root() -> Element {
             let _ = (has_key, synced);
             if chapter.is_none() {
                 app.note("`/new <title>` starts a chapter. `/import` brings your BookDojo chapters and history over. `/help` lists everything.");
-            }
-            // Home first when there is more than one chapter to choose from.
-            if *app.layout.peek() == app::Layout::Mastery {
-                app.focus(app::Pane::Mastery);
-            } else if app.chapters().len() > 1 {
-                app.focus(app::Pane::Home);
-            } else {
-                app.focus(app::Pane::Tutor);
             }
             if app.cfg.peek().auto_sync {
                 session::do_sync(app, false).await;
