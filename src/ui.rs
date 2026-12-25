@@ -13,6 +13,10 @@ use crate::editor::NvimPane;
 use crate::nvim::NvimClient;
 use crate::session::{self, COMMANDS};
 
+/// Version and build identity of this copy, shown in the corner so it is plain
+/// which binary is running. `FORGE_BUILD` is set by build.rs.
+const BUILD: &str = concat!("v", env!("CARGO_PKG_VERSION"), " · ", env!("FORGE_BUILD"));
+
 /// Match the editor to the app theme unless the user's vimrc picked a colour scheme.
 async fn theme_editor(client: NvimClient, theme: String) {
     let (bg, fg, dim) = if theme == "light" { ("#fcfcfd", "#1b1f24", "#9aa1ab") } else { ("#16181b", "#e6e8eb", "#5f6670") };
@@ -1405,7 +1409,8 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
         }
         ("open", Some(r)) if kind == 3 => {
             let slug = r.slug.clone();
-            session::go(app, async move { session::open_from_home(app, &slug, false).await });
+            // Opening a chapter shows its topics (the Mastery pane), not the study view.
+            session::go(app, async move { session::open_from_home(app, &slug, true).await });
         }
         ("edit", Some(r)) if kind == 3 || kind == 0 => {
             let slug = r.slug.clone();
@@ -1720,7 +1725,14 @@ fn HomeView() -> Element {
                         "data-item": if row.kind == 0 { "" } else { "{row.item}" },
                         "data-kind": match row.kind { 1 | 2 => "shelf", 3 => "chapter", _ => "" },
                         style: "padding-left: {8 + row.depth * 14}px",
-                        onclick: { let row = row.clone(); move |_| { menu.set(None); sel.set(Some(i)); if i == at && carry.peek().is_none() { home_act(app, ui, "open", Some(&row)); } } },
+                        onclick: { let row = row.clone(); move |_| {
+                            menu.set(None);
+                            sel.set(Some(i));
+                            // One click opens a chapter (or the Continue row); a book or section just gets selected.
+                            if carry.peek().is_none() && matches!(row.kind, 0 | 3) {
+                                home_act(app, ui, "open", Some(&row));
+                            }
+                        } },
                         oncontextmenu: move |e: MouseEvent| {
                             e.prevent_default();
                             e.stop_propagation();
@@ -1995,6 +2007,7 @@ pub fn Shell() -> Element {
                 WhichKey {}
             }
             StatusLine {}
+            div { class: "build-stamp", title: "version and build of this copy", "{BUILD}" }
             if (app.palette)() {
                 Palette {}
             }

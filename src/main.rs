@@ -51,7 +51,14 @@ fn main() {
     }
     let icon = dioxus::desktop::tao::window::Icon::from_rgba(launcher::LOGO_RGBA.to_vec(), 64, 64).ok();
     let window = WindowBuilder::new().with_title("Mr. Forge Fire").with_window_icon(icon).with_inner_size(LogicalSize::new(1400.0, 900.0));
-    dioxus::LaunchBuilder::desktop().with_cfg(Config::new().with_menu(None).with_window(window)).launch(Root);
+    // On macOS the menu bar lives in the system bar, and its Edit menu is what
+    // gives the inputs (the prompt, the API-key field) Cmd+C/V/X, undo and
+    // select-all; without it, paste does not work. On Linux the menu would sit
+    // inside the window, which we do not want, so it stays off there.
+    let cfg = Config::new().with_window(window);
+    #[cfg(not(target_os = "macos"))]
+    let cfg = cfg.with_menu(None);
+    dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(Root);
 }
 
 fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {

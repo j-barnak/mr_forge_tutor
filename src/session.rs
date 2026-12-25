@@ -66,6 +66,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/tag", "<tags>", "Set where this chapter belongs, e.g. /tag OS::OSTEP::IO. Levels nest with ::, several tags with commas"),
     ("/tags", "", "Tags in use, with topic counts"),
     ("/sync", "", "Commit, pull and push progress now"),
+    ("/reset", "", "Every pane back to normal: drop unsaved buffer changes and reload from disk"),
     ("/remote", "<git url>", "Set where progress syncs to; on a new computer this brings your progress in"),
     ("/key", "[clear]", "Set the Anthropic API key (stored in the OS keyring), or remove it"),
     ("/import", "", "Bring over chapters, cards and history from BookDojo (opens a folder chooser)"),
@@ -2845,7 +2846,23 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             app.set_layout(Layout::Study);
             app.focus(Pane::Vimrc);
         }
-        "/home" | "/chapters" => app.focus(Pane::Home),
+        "/home" | "/chapters" | "/chapter" => app.focus(Pane::Home),
+        "/reset" | "/discard" => {
+            // Every pane back to normal: drop unsaved buffer changes, reload from
+            // disk, close any side pane, and re-centre on the open chapter.
+            app.reload();
+            for c in app.editors() {
+                let _ = c.reload().await;
+            }
+            app.refresh_text();
+            app.close_side();
+            // Re-centre: the open chapter's pane, or the Chapters list when none is open.
+            match app.chapter.peek().clone() {
+                Some(_) => app.focus(if *app.layout.peek() == Layout::Mastery { Pane::Mastery } else { Pane::Answer }),
+                None => app.focus(Pane::Home),
+            }
+            app.say("Reset · unsaved buffer changes dropped, every pane back to what is saved");
+        }
         "/open" if arg.is_empty() => app.focus(Pane::Home),
         "/open" => {
             let chapters = app.chapters();
