@@ -1,0 +1,12 @@
+# A clean Ubuntu, as a new user would have it: nothing of the app's installed,
+# one ordinary user who may use sudo. The installer is run inside it.
+# Works the same with Docker and Podman.
+ARG UBUNTU=22.04
+FROM docker.io/library/ubuntu:${UBUNTU}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends sudo ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -s /bin/bash learner \
+    && echo 'learner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/learner
+USER learner
+WORKDIR /home/learner

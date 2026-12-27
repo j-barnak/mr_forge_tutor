@@ -46,6 +46,7 @@ fn main() -> anyhow::Result<()> {
             answer: "Because…".into(),
             feedback: "Close.".into(),
             imported: true,
+            ..Default::default()
         }),
     )?;
     put(&mut log, Event::Dump { chapter: "io".into(), scope: "all".into(), predicted: Some(70), stuck: 1, missing: 2, wrong: 0 })?;
@@ -62,5 +63,8 @@ fn main() -> anyhow::Result<()> {
     put(&mut log, Event::ChapterRemoved { chapter: "io".into(), removed: true })?;
     put(&mut log, Event::Ordered { parent: "Operating Systems".into(), items: vec!["c:io".into()] })?;
     // END TREE
+    // AMENDS: a grade taken back, which arrived in 0.1.7 as a field of the review record
+    put(&mut log, Event::Review(Review { key: "io/D1".into(), mode: "drill".into(), amends: Some("some-earlier-record".into()), ..Default::default() }))?;
+    // END AMENDS
     Ok(())
 }

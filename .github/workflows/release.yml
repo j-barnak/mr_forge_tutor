@@ -1,6 +1,6 @@
 name: release
-# Pushing a tag like v0.1.0 builds the Linux bundle (the app with its own
-# Neovim) and attaches it to a GitHub release. cargo binstall downloads it.
+# Pushing a tag like v0.1.0 builds the Linux bundle and the macOS app (each with
+# its own Neovim) and attaches them to a GitHub release. cargo binstall downloads it.
 on:
   push:
     tags: ["v*"]
@@ -8,7 +8,9 @@ permissions:
   contents: write
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    # Built on the oldest Ubuntu the app supports, so the one bundle runs on
+    # 22.04 and everything newer.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: System libraries
@@ -29,7 +31,7 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" dist/mr-forge-fire-linux-x86_64.tar.gz --clobber
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

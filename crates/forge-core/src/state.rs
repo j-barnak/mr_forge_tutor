@@ -324,9 +324,13 @@ pub struct State {
 
 impl State {
     pub fn replay(events: &[Envelope], sched: &Scheduler) -> State {
+        // A review that was taken back is left out, as if it had never been graded.
+        let taken_back = crate::events::taken_back(events);
         let mut state = State::default();
         for env in events {
-            state.apply(env, sched);
+            if !taken_back.contains(env.id.as_str()) {
+                state.apply(env, sched);
+            }
         }
         state
     }

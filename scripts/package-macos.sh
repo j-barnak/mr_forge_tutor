@@ -13,7 +13,7 @@ cargo build --release --manifest-path "$ROOT/Cargo.toml"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$ROOT/target/release/mr_forge_fire" "$APP/Contents/MacOS/"
+cp "${CARGO_TARGET_DIR:-$ROOT/target}/release/mr_forge_fire" "$APP/Contents/MacOS/"
 cp "$ROOT/assets/fonts/"OFL-*.txt "$APP/Contents/Resources/"
 
 # Neovim's official macOS build, under Contents/Resources (a large non-code

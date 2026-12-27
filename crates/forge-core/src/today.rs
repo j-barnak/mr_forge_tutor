@@ -114,8 +114,11 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
     t.leeches.sort_by(|a, b| b.2.cmp(&a.2));
 
     // Walk the log once.
+    // A grade that was taken back is not a review that happened.
+    let taken_back = crate::events::taken_back(events);
     let reviews: Vec<(&Envelope, &Review)> = events
         .iter()
+        .filter(|e| !taken_back.contains(e.id.as_str()))
         .filter_map(|e| match &e.event {
             Event::Review(r) if r.grade.is_some() => Some((e, r)),
             _ => None,
@@ -288,6 +291,26 @@ mod tests {
         assert_eq!(t.grid.len() % 7, (now.with_timezone(&chrono::Local).weekday().num_days_from_monday() as usize + 1) % 7);
         assert!(t.days_this_week >= 1);
         assert_eq!(t.grid.last().unwrap().1, 1);
+    }
+
+    #[test]
+    fn a_grade_taken_back_is_not_counted_as_a_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path(), "t").unwrap();
+        let sched = Scheduler::new(&Config::default()).unwrap();
+        let now = Utc::now();
+        log.append_at(Event::CardAdded { key: "a/D1".into(), kind: "drill".into(), item: "q".into(), tags: vec![], source: None }, now - Duration::days(9)).unwrap();
+        let review = |grade| Event::Review(Review { key: "a/D1".into(), grade: Some(grade), mode: "drill".into(), ..Default::default() });
+        // A slip of the finger: a miss, taken back, then the grade that was meant.
+        let slip = log.append_at(review(Grade::Fail), now - Duration::seconds(30)).unwrap().id;
+        log.append_at(Event::Review(Review { key: "a/D1".into(), mode: "drill".into(), amends: Some(slip), ..Default::default() }), now - Duration::seconds(20)).unwrap();
+        log.append_at(review(Grade::Pass), now - Duration::seconds(10)).unwrap();
+        let state = State::replay(&log.events, &sched);
+        let t = compute(&log.events, &state, &sched, MasteryRule::default(), now);
+        assert_eq!((t.recalls_today, t.passes_today), (1, 1), "one answer, graded once in the end");
+        assert_eq!(state.cards["a/D1"].history.len(), 1);
+        assert!(t.due.is_empty(), "a good answer is not due again today");
+        assert!(t.leeches.is_empty());
     }
 
     #[test]

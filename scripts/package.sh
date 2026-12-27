@@ -8,7 +8,7 @@ OUT="$ROOT/dist/mr-forge-fire"
 
 cargo build --release --manifest-path "$ROOT/Cargo.toml"
 rm -rf "$OUT"; mkdir -p "$OUT"
-cp "$ROOT/target/release/mr_forge_fire" "$OUT/"
+cp "${CARGO_TARGET_DIR:-$ROOT/target}/release/mr_forge_fire" "$OUT/"
 cp "$ROOT/scripts/install.sh" "$OUT/"
 cp "$ROOT/assets/fonts/"OFL-*.txt "$OUT/"
 

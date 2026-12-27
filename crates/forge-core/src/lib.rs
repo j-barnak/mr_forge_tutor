@@ -18,4 +18,6 @@ pub mod today;
 pub mod tree;
 pub mod tutor;
 #[cfg(test)]
+mod sched_props;
+#[cfg(test)]
 mod tree_props;

@@ -87,6 +87,15 @@
           return;
         }
         if (el.tagName === "TEXTAREA") el.setSelectionRange(el.value.length, el.value.length);
+        // The pane may be drawn again in another place by the same change (the chapters
+        // going from the side to the whole page): if the one that took the keyboard is
+        // gone a moment later, the one that replaced it takes it.
+        for (const ms of [80, 250, 600]) setTimeout(() => {
+          if (mine !== focusAsk) return;
+          const at = document.activeElement;
+          const now = document.getElementById(id);
+          if (now && at !== now && (!at || at === document.body || !at.isConnected)) attempt();
+        }, ms);
       } else if (tries++ < 120) requestAnimationFrame(attempt);
     };
     attempt();

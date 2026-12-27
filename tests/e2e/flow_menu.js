@@ -48,7 +48,8 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
   await wait(900);
   await shot("m-chapter-quiz-asked");
   await prompt("/skip", 600);
-  await step("m-chapter-edit", await menu("Menu Chapter Two", "Edit", "leaf"));
+  await home();
+  await step("m-chapter-edit", (await pick("Menu Chapter Two", "leaf")) && (key("e"), true));
   await wait(900);
   await shot("m-chapter-editing");
   await prompt("/study", 600);

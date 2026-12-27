@@ -60,11 +60,11 @@ def log(r):
 
 
 if (r := step("start")):
-    check("studying shows the answer sheet and the tutor, with Home at start", r["panes"] == 3 and "mastery" not in r["layout"] and not any(h.startswith("1 Topics") for h in r["heads"]), (r["panes"], r["heads"]))
+    check("the app opens on the Home page: the chapters above the tutor and nothing else", r["shown"] == ["Chapters", "Tutor"] and "home" in r["layout"] and r["panes"] == 2, (r["shown"], r["layout"]))
     check("chapter restored and shown by title, not file name", "Lecture 14.2 Computer Architecture" in r["status"] and "comparch-14-2" not in r["status"], r["status"])
     check("no file names in the pane headers", not any(".md" in h for h in r["heads"]), r["heads"])
     check("quiet start: nothing in the log", r["log"] == [], r["log"])
-    check("imported topics visible", "of 24 proven" in r["heads"][0], r["heads"])
+    check("imported topics visible", any("of 24 proven" in h for h in r["heads"]), r["heads"])
     check("topics shown in Neovim without the old tool's boilerplate", "Tags: CS61C" in r["mastery"] and "<!--" not in r["mastery"] and "Mastery goals" not in r["mastery"] and "Why is it called a semi conductor?" in r["mastery"], r["mastery"][:200])
 if (r := step("help")):
     check("help lists commands and keys", "/drill goals" in log(r) and "Alt+Enter" in log(r))
@@ -79,11 +79,12 @@ if (r := step("submitted")):
     check("submit moves to the prompt", r["focus"] == "prompt", r["focus"])
     check("confidence asked before feedback", "how sure" in r["bar"].lower(), r["bar"])
 if (r := step("confidence")):
-    check("self-grade bar without a key", "Your call" in r["bar"] and "Pass" in r["bar"] and "Fail" in r["bar"], r["bar"])
+    check("self-grade bar without a key", "Your call" in r["bar"] and all(w in r["bar"] for w in ("Again", "Hard", "Good", "Easy")), r["bar"])
 if (r := step("start")):
-    check("home opens first with every chapter and the open one's topics", r["focus"] == "side-home" and "23 chapters" in r["side"] and "Why is it called a semi conductor?" in r["side"] and "open" in r["side"], r["side"][:300])
+    check("Home has the keyboard at start and lists every chapter", r["focus"] == "side-home" and "23 chapters" in r["side"], r["side"][:300])
+    check("the full Home page is only the list: no topics preview under it", "Why is it called a semi conductor?" not in r["side"], r["side"][:300])
 if (r := step("home-opened")) and (h := step("home-moved")):
-    check("Enter on Home switches chapter and lands on the answer sheet", r["focus"] == "ed-answer" and r["panes"] == 2 and "MSP430" in r["status"], (r["focus"], r["panes"], r["status"]))
+    check("Enter on Home opens that chapter on its topics, ready to type", r["focus"] == "ed-mastery" and r["shown"] == ["Topics", "Tutor"] and "MSP430" in r["status"], (r["focus"], r["shown"], r["status"]))
 if (r := step("home-filtered")):
     check("Home filter narrows the list", "1 chapter" in r["side"] and "Transistors" in r["side"], r["side"][:200])
 if (r := step("home-back")):
@@ -99,7 +100,7 @@ if (r := step("key-saved")):
 if (r := step("key-cleared")):
     check("key can be removed", "API key removed" in log(r) and "self-graded" in r["heads"][2], r["heads"][2])
 if (r := step("confidence")):
-    check("grade buttons show what each grade schedules", "1Fail" in r["bar"].replace(" ", "").replace("\n", "") and "10 min" in r["bar"] and "1 day" in r["bar"] and "Your call" in r["bar"], r["bar"])
+    check("grade buttons show what each grade schedules", "1Again" in r["bar"].replace(" ", "").replace("\n", "") and "10 min" in r["bar"] and "1 day" in r["bar"] and "Your call" in r["bar"], r["bar"])
     check("bundled fonts are loaded", r["fonts"] == [True, True], r["fonts"])
     check("question label names the chapter by title, not by id", "Lecture 14.2" in r["question"] and "· drill" in r["question"], r["question"])
 if (r := step("whichkey")):
@@ -117,6 +118,24 @@ if (r := step("graded")):
     # The sample carries real dates, so what was already done today depends on the day the suite runs.
     done = lambda r: int(re.search(r"done (\d+)", r["status"]).group(1))
     check("done count went up", done(r) == done(step("start")) + 1, r["status"])
+if (r := step("grade-buttons")):
+    b = r["buttons"]
+    check("grade buttons: Again, Hard, Good, Easy, each with its key and when the topic would come back", len(b) == 4 and [re.sub(r"^\d", "", x.split()[0]) for x in b] == ["Again", "Hard", "Good", "Easy"] and [x[0] for x in b] == ["1", "2", "3", "4"] and all(re.search(r"\d+ (min|h|day|days|wk|mo)$", x) for x in b), b)
+    check("grade buttons: a miss comes back in minutes, a good answer in days", b and "min" in b[0] and "day" in b[2], b)
+if (r := step("undone")) and (g := step("graded")):
+    done = lambda r: int(re.search(r"done (\d+)", r["status"]).group(1))
+    check("undo grade: /undo takes the grade back and the buttons are up again", "Grade taken back" in r["status"] and len(r["buttons"]) == 4 and r["focus"] == "prompt", (r["status"].replace("\n", " / "), r["buttons"]))
+    check("undo grade: the day's count goes back to what it was", done(r) == done(g) - 1, (done(g), done(r)))
+    check("undo grade: the buttons offer what they offered the first time", r["buttons"] == step("grade-buttons")["buttons"], (r["buttons"], step("grade-buttons")["buttons"]))
+if (r := step("regraded-again")):
+    check("undo grade: graded again by key, as a miss this time", r["log"][-1].startswith("grade fail:") and "Again" in r["log"][-1], r["log"][-1])
+if (r := step("regraded-good")) and (g := step("graded")):
+    check("undo grade: graded again by clicking the Good button", r["log"][-1].startswith("grade pass:") and "Good" in r["log"][-1] and "next tomorrow" in r["log"][-1], r["log"][-1])
+    check("undo grade: the count is what one good answer makes it", int(re.search(r"done (\d+)", r["status"]).group(1)) == int(re.search(r"done (\d+)", g["status"]).group(1)), r["status"])
+if (r := step("undo-twice")):
+    check("undo grade: a second /undo has nothing to take back and says so", "No grade to take back" in r["status"] and len(r.get("buttons", [])) == 0, r["status"].replace("\n", " / "))
+    lines = [l for f in glob.glob(os.path.join(ROOT, "a", "data", "log", "*.jsonl")) for l in open(f)]
+    check("undo grade: the history keeps every grade and every taking back", sum('"amends"' in l for l in lines) == 3, sum('"amends"' in l for l in lines))
 if (r := step("asked2")) and (a := step("asked")):
     check("empty Enter asks the next one", r["question"] and r["question"] != a["question"], r["question"])
 if (r := step("blocked")):
@@ -148,11 +167,11 @@ if (r := step("today")):
     check("today shows due load and recall counts", "due, about" in r["side"] and "recalls today · 1 passed" in r["side"], r["side"][:400])
     check("today shows elaboration and retention", "Elaborated after a pass" in r["side"] and "true retention" in r["side"])
 if (r := step("tab-first")):
-    check("Tab offers every command that fits and takes the first", r["input"] == "/drill " and r["slash"][0].startswith("> /drill") and any("/drill-code" in x for x in r["slash"]) and "Tab next" in r["slash"][-1], (r["input"], r["slash"]))
+    check("Tab offers every command that fits and fills in what they share", r["input"] == "/drill" and r["slash"][0].startswith("> /drill") and any("/drill-code" in x for x in r["slash"]) and "Tab or" in r["slash"][-1], (r["input"], r["slash"]))
 if (r := step("tab-second")):
-    check("Tab again moves to the next match", r["input"] == "/drill-code " and r["slash"][1].startswith("> /drill-code"), (r["input"], r["slash"]))
+    check("Tab again takes the first match", r["input"] == "/drill " and r["slash"][0].startswith("> /drill"), (r["input"], r["slash"]))
 if (r := step("tab-back")):
-    check("Shift+Tab goes back", r["input"] == "/drill ", r["input"])
+    check("Shift+Tab goes back, round to the last match", r["input"] == "/drill goals ", r["input"])
 if (r := step("tab-chapter")):
     check("Tab completes a chapter by part of its name", r["input"].startswith("/open ") and "crypto" in r["input"].lower() and len(r["input"]) > len("/open crypto") + 5 and all("chapter" in x for x in r["slash"][:-1]), (r["input"], r["slash"]))
 if (r := step("tab-tag")):
@@ -355,7 +374,11 @@ step("done")
 events = []
 for path in glob.glob(os.path.join(W, "data-first", "log", "*.jsonl")):
     events += jl(path)
-mine = [e for e in events if e.get("type") == "review" and not e.get("imported")]
+# Grades that were taken back, and the records that took them back, are not reviews that count.
+undone = {e["amends"] for e in events if e.get("type") == "review" and e.get("amends")}
+mine = [e for e in events if e.get("type") == "review" and not e.get("imported") and not e.get("amends") and e.get("id") not in undone]
+check("undo grade: every taking back names a grade that is in the history", undone and undone <= {e.get("id") for e in events}, undone)
+times = [e for e in events if e.get("type") == "time" and e.get("mode") == "drill"]
 if (r := step("tree")):
     check("the chapter list shows how many cards a chapter has", "1 card" in r["side"], r["side"][:300])
 if (r := step("tree-cards")):
@@ -418,7 +441,7 @@ if (r := step("asked")):
     check("tutor: question streamed into the log and shown above the editor", "MOCK QUESTION (recall)" in log(r) and "MOCK QUESTION (recall)" in r["question"], r["question"])
 if (r := step("feedback")):
     check("tutor: feedback streamed", any(e.startswith("tutor: MOCK FEEDBACK: the core idea is there.") for e in r["log"]), r["log"][-2:])
-    check("tutor: suggestion shown, learner decides", "Tutor suggests pass" in r["bar"], r["bar"])
+    check("tutor: suggestion shown, learner decides", "Tutor suggests Good" in r["bar"], r["bar"])
     check("tutor: card suggestion", "Worth a card: mock concept" in log(r))
 if (r := step("graded")):
     check("tutor: Enter accepts the suggestion", any(e.startswith("grade pass:") for e in r["log"]))
@@ -428,7 +451,7 @@ if (r := step("elaborated")):
 if (r := step("hint")):
     check("tutor: hint given and attempt marked aided", "MOCK HINT" in log(r) and "aided" in r["question"], r["question"])
 if (r := step("feedback-fail")):
-    check("tutor: wrong answer suggested as fail", "Tutor suggests fail" in r["bar"], r["bar"])
+    check("tutor: wrong answer suggested as fail", "Tutor suggests Again" in r["bar"], r["bar"])
 if (r := step("override")):
     check("tutor: learner's key overrides the suggestion", r["log"][-1].startswith("grade partial:") and "tutor suggested fail" in r["log"][-1] and "aided" in r["log"][-1], r["log"][-1])
 if (r := step("chat")):
@@ -502,7 +525,7 @@ if (r := step("code-asked")):
     check("coded drill: the unit has a section to read, a concept and a program to write", all(w in r["question"] for w in ("Read:", "MOCK CODED UNIT", "Code:", "How it felt:")), r["question"])
     check("coded drill: coverage is shown", "0 of " in r["status"] and "topics coded" in r["status"], r["status"].replace("\n", " / "))
 if (r := step("code-feedback")):
-    check("coded drill: the code is reviewed in words and one grade suggested", any("MOCK CODE REVIEW" in e for e in r["log"]) and "Tutor suggests pass" in r["bar"], r["log"][-2:])
+    check("coded drill: the code is reviewed in words and one grade suggested", any("MOCK CODE REVIEW" in e for e in r["log"]) and "Tutor suggests Good" in r["bar"], r["log"][-2:])
 if (r := step("code-again")):
     check("coded drill: a coded topic counts, and an uncoded one comes next", "1 of " in r["status"] and "topics coded" in r["status"], r["status"].replace("\n", " / "))
 coded_requests = [a for a in api if "This was a coded drill unit" in json.dumps(a)]
@@ -716,7 +739,7 @@ if (r := sd("t-drop-outside")) and (b := sd("t-drop-refused")):
 if (r := sd("t-menu-book")):
     check("right-click on a book offers what a book can do, with keys", "New chapter here a" in r["menu"] and "New section s" in r["menu"] and "Quiz q" in r["menu"] and "Delete d" in r["menu"], r["menu"])
 if (r := sd("t-menu-chapter")):
-    check("right-click on a chapter offers open, edit, move, rename, delete", all(any(m.startswith(w) for m in r["menu"]) for w in ("Open", "Edit", "Move", "Rename", "Delete")), r["menu"])
+    check("right-click on a chapter offers open, quiz, move, rename, delete, and no second name for opening", all(any(m.startswith(w) for m in r["menu"]) for w in ("Open", "Quiz", "Move", "Rename", "Delete")) and not any(m.startswith("Edit") for m in r["menu"]), r["menu"])
 if (r := sd("t-chapter-renamed")):
     check("a chapter renamed from the menu keeps its place", "Tree Chapter Renamed" in (under(r["tree"], "Part 1") or []) and r["menu"] == [], (under(r["tree"], "Part 1"), r["status"].replace("\n", " / ")))
 check("a renamed chapter is still the same chapter on disk", read("d", "data", "chapters", "tree-chapter-one", "EXCERPT.md").startswith("# Tree Chapter"), read("d", "data", "chapters", "tree-chapter-one", "EXCERPT.md")[:60])
@@ -803,8 +826,8 @@ if sm("m-end"):
         ("m-chapter-rename", "menu, chapter: Rename", lambda r: "Menu Chapter Two" in kids(r, "Part A") and "Menu Chapter" not in bare(r)),
         ("m-chapter-move", "menu, chapter: Move to", lambda r: "Menu Chapter Two" in kids(r, "Menu Shelf") and "Menu Chapter Two" not in kids(r, "Part A")),
         ("m-chapter-quiz-asked", "menu, chapter: Quiz asks one of its topics", lambda r: r["focus"] == "ed-answer" and "question open" in said(r)),
-        ("m-chapter-editing", "menu, chapter: Edit shows its topics", lambda r: r["focus"] == "ed-mastery" and r["app"]["layout"] == "Mastery" and r["app"]["chapter"] == "menu-chapter"),
-        ("m-chapter-opened", "menu, chapter: Open goes to studying it", lambda r: r["focus"] == "ed-answer" and r["app"]["layout"] == "Study" and r["app"]["chapter"] == "menu-chapter"),
+        ("m-chapter-editing", "chapters view, chapter: e shows its topics", lambda r: r["focus"] == "ed-mastery" and r["app"]["layout"] == "Mastery" and r["app"]["chapter"] == "menu-chapter"),
+        ("m-chapter-opened", "menu, chapter: Open goes to its topics, ready to type", lambda r: r["focus"] == "ed-mastery" and r["app"]["layout"] == "Mastery" and r["app"]["chapter"] == "menu-chapter"),
         ("m-chapter-sibling", "menu, chapter: New chapter here lands beside it", lambda r: "in Menu Shelf" in said(r) and r["app"]["chapter"] == "menu-sibling"),
         ("m-section-rename", "menu, section: Rename keeps what is in it", lambda r: kids(r, "Part B") == ["Menu Inner"] and "Part A" not in bare(r)),
         ("m-section-move", "menu, section: Move takes what is in it along", lambda r: "Part B" in kids(r, "Menu Shelf") and kids(r, "Part B") == ["Menu Inner"] and kids(r, "Menu Book") == []),
@@ -889,6 +912,79 @@ crashed = [os.path.basename(os.path.dirname(f)) for f in sorted(glob.glob(os.pat
 check("the app never crashed, in any session or lane", not crashed, crashed)
 
 # The deep lanes, when they ran: editor states against operations, pane pairs, random walks.
+# The Home page, the chapters side pane, one click to a chapter's topics, and the prompt's Tab and Enter.
+sh = session_steps("h")
+if sh("h-end"):
+    said = lambda r: r["status"].replace("\n", " / ")
+    on = lambda r: [s for s in r["slash"] if s.startswith("> ")]
+    r = sh("h-start")
+    check("home · the app opens on the Home page with the keyboard in the list", r["app"]["home"] and r["shown"] == ["Chapters", "Tutor"] and r["focus"] == "side-home", (r["shown"], r["focus"]))
+    check("home · the editors are alive behind it, so opening a chapter does not start them again", set(r["editors"]) >= {"topics", "answer"}, list(r["editors"]))
+    r = sh("h-kept-home")
+    check("home · what is half typed at the prompt survives going to Home", r["input"] == "/half typed" and r["app"]["home"], r["input"])
+    r = sh("h-earlier-line")
+    check("home · the prompt still has its earlier lines after changing view", r["input"] in ("/home", "/today"), r["input"])
+    r = sh("h-study")
+    check("home · /study typed on the Home page goes to studying", not r["app"]["home"] and r["shown"] == ["Answer", "Tutor"], r["shown"])
+    r = sh("h-cha-enter")
+    check("prompt · /cha and Enter opens the chapters", "Chapters" in r["shown"] and r["focus"] == "side-home" and r["input"] == "" and not any("No command" in e for e in r["feed"]), (r["shown"], r["feed"][-1:]))
+    r = sh("h-cha-tab")
+    check("prompt · /cha and Tab finishes the word", r["input"].strip() == "/chapters", r["input"])
+    r = sh("h-cha-tab-enter")
+    check("prompt · Tab then Enter opens the chapters", "Chapters" in r["shown"] and r["focus"] == "side-home" and r["input"] == "", (r["shown"], r["focus"]))
+    r = sh("h-dr-tab")
+    check("prompt · Tab first fills in what every match shares", r["input"] == "/drill" and len(r["slash"]) >= 3, (r["input"], r["slash"]))
+    a, b, c, d = sh("h-dr-tab2"), sh("h-dr-down"), sh("h-dr-up"), sh("h-dr-back")
+    check("prompt · Tab again takes the first match, shown as chosen", a["input"].strip() == "/drill" and on(a)[:1] and on(a)[0].startswith("> /drill"), (a["input"], on(a)))
+    check("prompt · Down moves to the next match and Up back", b["input"].strip() != a["input"].strip() and b["input"].startswith("/drill") and c["input"] == a["input"], (a["input"], b["input"], c["input"]))
+    check("prompt · exactly one match is marked as chosen at a time", all(len(on(x)) == 1 for x in (a, b, c, d)), [on(x) for x in (a, b, c, d)])
+    check("prompt · Shift+Tab goes round to the last match", d["input"].startswith("/drill") and d["input"] not in (a["input"], b["input"]), d["input"])
+    r = sh("h-dr-esc")
+    check("prompt · Esc puts back what was typed and stops nothing", r["input"] == "/drill" and "stopped" not in said(r), (r["input"], said(r)))
+    r = sh("h-d-enter")
+    check("prompt · a command that could be several is not guessed: it says which", r["input"] == "/d" and "could be" in said(r) and "/drill" in said(r) and "/done" in said(r) and not any("No command" in e for e in r["feed"]), said(r))
+    check("prompt · and nothing ran: no question, no chapter finished", "question open" not in said(r) and r["question"] == "", said(r))
+    r = sh("h-new-wait")
+    check("prompt · a command that needs a name waits for it", r["input"] == "/new " and r["app"]["chapters"] == sh("h-start")["app"]["chapters"], r["input"])
+    r = sh("h-book-wait")
+    check("prompt · an unfinished command that needs a name is finished and waits", r["input"] == "/book " and r["app"]["shelves"] == sh("h-start")["app"]["shelves"], r["input"])
+    r = sh("h-open-offers")
+    names = [s.replace("> ", "", 1) for s in r["slash"] if "chapter" in s]
+    starts = [i for i, n in enumerate(names) if n.lower().startswith("over")]
+    words = [i for i, n in enumerate(names) if not n.lower().startswith("over") and any(w.lower().startswith("over") for w in re.split(r"[^A-Za-z0-9]+", n))]
+    check("prompt · chapter names are offered, the closest first", names and words and (not starts or max(starts) < min(words)) and words == list(range(min(words), min(words) + len(words))), names[:6])
+    r = sh("h-open-words")
+    check("prompt · a chapter is found by any of its words in any order", any("MSP430" in s and "Overview" in s for s in r["slash"]), r["slash"][:4])
+    r = sh("h-open-words-enter")
+    check("prompt · Tab then Enter opens that chapter", "msp430" in (r["app"]["chapter"] or "") and "MSP430" in said(r), (r["app"]["chapter"], sh("h-open-words-tab")["input"]))
+    r = sh("h-chapters-side")
+    check("home · /chapters while working is a pane beside the work", not r["app"]["home"] and r["shown"][-1] == "Chapters" and len(r["shown"]) == 3 and r["focus"] == "side-home", r["shown"])
+    r = sh("h-home-page")
+    check("home · /home is the whole page: the chapters above the tutor", r["app"]["home"] and r["shown"] == ["Chapters", "Tutor"] and r["focus"] == "side-home", r["shown"])
+    r = sh("h-chapters-on-home")
+    check("home · /chapters on the Home page keeps to the page, in the list", r["app"]["home"] and r["shown"] == ["Chapters", "Tutor"] and r["focus"] == "side-home", r["shown"])
+    r = sh("h-click-book")
+    check("home · one click on a book only picks it", r["app"]["home"] and r["bookName"] and r["picked"] == r["bookName"] and r["focus"] == "side-home", (r["picked"], r["bookName"], r["focus"]))
+    r = sh("h-click-chapter")
+    check("home · one click on a chapter opens its topics with the keyboard in them", "transistors" in r["app"]["chapter"] and r["shown"] == ["Topics", "Tutor"] and r["focus"] == "ed-mastery" and r["app"]["layout"] == "Mastery" and not r["app"]["home"], (r["app"]["chapter"], r["shown"], r["focus"]))
+    check("home · that pane is an ordinary editor on that chapter's topics", r["editors"].get("topics", {}).get("file", "").endswith("comparch-14-2-transistors/MASTERY.md") and r["editors"]["topics"].get("wins") == 1 and r["editors"]["topics"].get("buftype", "") == "", r["editors"].get("topics"))
+    check("home · typing straight after the click lands in that chapter and is saved", "Typed straight after one click?" in read("h", "data", "chapters", "comparch-14-2-transistors", "MASTERY.md"), sh("h-click-typed")["mastery"][-200:])
+    r = sh("h-click-mid-question")
+    check("home · a click in the side pane with a question open opens that chapter's topics too", "msp430" in r["app"]["chapter"] and r["focus"] == "ed-mastery" and r["app"]["layout"] == "Mastery" and r["app"]["side"] == "None", (r["app"]["chapter"], r["focus"], r["app"]["side"]))
+    typed = [d for d in os.listdir(os.path.join(ROOT, "h", "data", "chapters")) if "Typed after a click from the side pane?" in read("h", "data", "chapters", d, "MASTERY.md")]
+    check("home · and what is typed there is saved in that chapter only", len(typed) == 1 and "msp430" in typed[0], typed)
+    r = sh("h-click-continue")
+    check("home · one click on the Continue row goes on with that chapter", not r["app"]["home"] and "msp430" in r["app"]["chapter"] and r["focus"] in ("ed-mastery", "ed-answer"), (r["app"]["chapter"], r["focus"]))
+    r = sh("h-reset")
+    check("home · /reset puts every pane back: no side pane, the chapter's own pane focused", r["app"]["side"] == "None" and r["focus"] in ("ed-mastery", "ed-answer") and "Reset" in said(r), (r["app"]["side"], r["focus"], said(r)))
+    check("home · /reset leaves the editor an ordinary one, out of the odd state it was in", r["editors"]["topics"].get("wins") == 1 and r["editors"]["topics"].get("buftype", "") == "", r["editors"].get("topics"))
+    kept = [d for d in os.listdir(os.path.join(ROOT, "h", "data", "chapters")) if "Typed just before a reset?" in read("h", "data", "chapters", d, "MASTERY.md")]
+    check("home · /reset throws away nothing that was typed", len(kept) == 1, kept)
+    r = sh("h-verify")
+    check("home · /verify is clean after all of it", any("Everything is intact" in e for e in r["feed"][-3:]), r["feed"][-1][-300:])
+    errors = [(k, e) for k in ("h-start", "h-study", "h-cha-enter", "h-click-chapter", "h-click-mid-question", "h-reset", "h-end") for e in sh(k)["feed"] if e.startswith("error")]
+    check("home · no error line anywhere in it", not errors, errors[:2])
+
 if glob.glob(os.path.join(ROOT, "deep-*")):
     import check_deep
     check_deep.run(ROOT, check)

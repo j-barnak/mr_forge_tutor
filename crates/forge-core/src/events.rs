@@ -57,6 +57,16 @@ impl Grade {
         }
     }
 
+    /// The name on the grade buttons, the same four as every spaced-repetition tool.
+    pub fn word(self) -> &'static str {
+        match self {
+            Grade::Fail => "Again",
+            Grade::Partial => "Hard",
+            Grade::Pass => "Good",
+            Grade::Easy => "Easy",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Grade::Fail => "fail",
@@ -114,6 +124,24 @@ pub struct Review {
     /// comes from the `CardSeeded` snapshot that follows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub imported: bool,
+    /// This record takes back an earlier review (its record id), as if it had
+    /// never been graded. It carries no grade of its own; the review is graded
+    /// again with an ordinary record. Kept as a field of a kind every version
+    /// knows, so an older copy of the app still reads the history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amends: Option<String>,
+}
+
+/// The records of reviews that were taken back afterwards. Whatever counts or
+/// schedules reviews leaves these out, as if they had never been graded.
+pub fn taken_back(events: &[Envelope]) -> std::collections::BTreeSet<&str> {
+    events
+        .iter()
+        .filter_map(|env| match &env.event {
+            Event::Review(r) => r.amends.as_deref(),
+            _ => None,
+        })
+        .collect()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -431,7 +459,7 @@ mod tests {
 
     #[test]
     fn history_from_every_release_reads_whole() {
-        for (name, records) in [("log-0.1.4.jsonl", 15), ("log-0.1.5.jsonl", 21), ("log-0.1.6.jsonl", 21)] {
+        for (name, records) in [("log-0.1.4.jsonl", 15), ("log-0.1.5.jsonl", 21), ("log-0.1.6.jsonl", 21), ("log-0.1.7.jsonl", 22)] {
             let dir = tempfile::tempdir().unwrap();
             let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
             std::fs::copy(&from, dir.path().join("fixture.jsonl")).unwrap();

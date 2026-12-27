@@ -188,6 +188,10 @@ pub struct App {
     pub leader: Signal<bool>,
     /// A message typed while the tutor was busy; sent when it finishes.
     pub queued: Signal<Option<String>>,
+    /// The last grade given in this sitting: its record, and the answer it was for, so it can be taken back.
+    pub graded: Signal<Option<(String, Pending)>>,
+    /// The answer being graded was graded once already and taken back: its study time is on record.
+    pub regrading: Signal<bool>,
     /// A typed command is being carried out; the ones typed meanwhile wait here, in order.
     pub commanding: Signal<bool>,
     pub waiting: Signal<std::collections::VecDeque<String>>,
@@ -279,6 +283,8 @@ impl App {
             prev_chapter: Signal::new(None),
             leader: Signal::new(false),
             queued: Signal::new(None),
+            graded: Signal::new(None),
+            regrading: Signal::new(false),
             commanding: Signal::new(false),
             waiting: Signal::new(std::collections::VecDeque::new()),
             sizes: Signal::new(
@@ -310,11 +316,12 @@ impl App {
     }
 
     /// Append to the log and fold into the derived state.
-    pub fn record(&self, event: Event) {
+    /// Returns the new record's id, or `None` if nothing was written.
+    pub fn record(&self, event: Event) -> Option<String> {
         // The one way into the log: while the arrangement is held, nothing that
         // changes it gets written, whichever path asked.
         if self.tree_held() && matches!(event, Event::Shelf { .. } | Event::ShelfMoved { .. } | Event::ChapterPlaced { .. } | Event::Ordered { .. }) {
-            return;
+            return None;
         }
         let sched = self.sched();
         let (mut log, mut state, mut dirty) = (self.log, self.state, self.dirty);
@@ -323,9 +330,21 @@ impl App {
             Ok(env) => {
                 state.write().apply(&env, &sched);
                 *dirty.write() += 1;
+                Some(env.id)
             }
-            Err(e) => self.error(&format!("Could not write to the log: {e:#}")),
+            Err(e) => {
+                self.error(&format!("Could not write to the log: {e:#}"));
+                None
+            }
         }
+    }
+
+    /// Work the schedule out again from the whole history (after a review was taken back).
+    pub fn replay(&self) {
+        let mut state = self.state;
+        let mut next = State::replay(&self.log.peek().events, &self.sched());
+        next.no_text = state.peek().no_text.clone();
+        state.set(next);
     }
 
     /// Re-read everything from disk (after a sync or an import).
@@ -419,6 +438,14 @@ impl App {
             home.set(true);
         }
         self.focus(Pane::Home);
+    }
+
+    /// Leave the full Home page for the working panes, when a command asks for them.
+    pub fn leave_home(&self) {
+        let mut home = self.home;
+        if *home.peek() {
+            home.set(false);
+        }
     }
 
     pub fn focus(&self, pane: Pane) {

@@ -8,11 +8,14 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=${E2E_DIR:-$(mktemp -d)}
-rm -rf "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/deep-* "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
+rm -rf "$W"/h "$W"/n "$W"/m "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/deep-* "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 [ -d "$ROOT/Sample/BookDojo" ] || { echo "skipped: the end-to-end suite imports Sample/BookDojo, which is not part of the repository"; exit 0; }
-cd "$ROOT" && cargo build -q 2>/dev/null || { echo "build failed"; exit 1; }
-BIN=$ROOT/target/debug/mr_forge_fire
+# E2E_BIN=<test build> runs that copy instead of building one (used where there is no toolchain).
+if [ -n "${E2E_BIN:-}" ]; then BIN=$E2E_BIN; else
+  cd "$ROOT" && cargo build -q 2>/dev/null || { echo "build failed"; exit 1; }
+  BIN=$ROOT/target/debug/mr_forge_fire
+fi
 PORT=$((20000 + RANDOM % 20000))
 python3 "$ROOT/tests/e2e/mock.py" $PORT "$W/mock.jsonl" & MOCK=$!
 printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' > "$W/sway.conf"
@@ -221,6 +224,8 @@ mv "$W/d/data/chapters/tree-chapter-one/MASTERY.md.before" "$W/d/tags-before"
 session d2 flow_tree2.js http://127.0.0.1:9 "" "" d
 # History from a later version on disk (arranged by before_n above).
 session n flow_newer.js http://127.0.0.1:9 ""
+# The Home page, one click to a chapter, and the prompt's Tab and Enter.
+session h flow_home.js http://127.0.0.1:9 ""
 [ -n "$LANES" ] && wait $LANES
 kill $SWAYS $MOCK 2>/dev/null
 unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE

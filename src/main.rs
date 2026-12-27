@@ -29,6 +29,7 @@ const USAGE: &str = "Mr. Forge Fire: study by recall, with Vim.
   mr_forge_fire install-launcher
                                 add the app and its icon to your launcher (also done on first start)
   mr_forge_fire path            print the data folder
+  mr_forge_fire --version       print the version and build of this copy
 
 The data folder is $FORGE_DATA, or the OS data dir's mr_forge_fire
 (~/.local/share on Linux, ~/Library/Application Support on macOS).";
@@ -55,9 +56,24 @@ fn main() {
     // gives the inputs (the prompt, the API-key field) Cmd+C/V/X, undo and
     // select-all; without it, paste does not work. On Linux the menu would sit
     // inside the window, which we do not want, so it stays off there.
-    let cfg = Config::new().with_window(window);
+    // The web view's own files (its cache and site storage) are this computer's, not
+    // study data: they go beside the other per-computer files, never in the synced folder.
+    let cfg = Config::new().with_window(window).with_data_directory(forge_core::config::Local::dir().join("webview"));
     #[cfg(not(target_os = "macos"))]
     let cfg = cfg.with_menu(None);
+    // The framework moves the web view onto X11 on every Linux desktop. Where there is
+    // no X display at all (Wayland on its own, as some window managers run), that leaves
+    // the web view with nowhere to draw and the app cannot start. So X11 is used only
+    // when it is there; otherwise the web view stays on Wayland, drawing the plain way.
+    #[cfg(target_os = "linux")]
+    let cfg = {
+        let x11 = std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
+        if !x11 && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            // Nothing else is running yet: this is the first thing the app does.
+            unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+        }
+        cfg.with_disable_dma_buf_on_wayland(x11)
+    };
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(Root);
 }
 
@@ -126,6 +142,7 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
         // One real question on one of your own chapters, checked against its own text. Reads only.
         ("check-pair", slug) => rt.block_on(check_pair(&Workspace::open(&root)?, slug.map(|s| s.as_str()).unwrap_or("")))?,
         ("check-anki", _) => rt.block_on(check_anki(&Workspace::open(&root)?.config()))?,
+        ("-V" | "--version" | "version", _) => println!("{} ({})", env!("CARGO_PKG_VERSION"), env!("FORGE_BUILD")),
         ("-h" | "--help" | "help", _) => println!("{USAGE}"),
         _ => anyhow::bail!("{USAGE}"),
     }
@@ -398,6 +415,7 @@ fn Root() -> Element {
                             "layout": format!("{:?}", *app.layout.peek()),
                             "side": format!("{:?}", *app.side.peek()),
                             "focus": format!("{:?}", *app.focus.peek()),
+                            "home": *app.home.peek(),
                             "editing_text": *app.excerpt_edit.peek(),
                             "zoom": *app.zoom.peek(),
                             "palette": *app.palette.peek(),

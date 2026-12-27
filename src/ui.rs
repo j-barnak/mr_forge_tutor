@@ -267,14 +267,15 @@ fn GradeBar() -> Element {
             let next = app.state.read().cards.get(&p.q.key).map(|c| app.sched().preview(c, Utc::now())).unwrap_or_default();
             rsx! {
                 div { class: "bar grades",
-                    for (i, (k, g, word)) in [("1", Grade::Fail, "Fail"), ("2", Grade::Partial, "Partial"), ("3", Grade::Pass, "Pass"), ("4", Grade::Easy, "Easy")].into_iter().enumerate() {
+                    for (i, (k, g)) in [("1", Grade::Fail), ("2", Grade::Partial), ("3", Grade::Pass), ("4", Grade::Easy)].into_iter().enumerate() {
                         button { class: if p.suggested == Some(g) { "grade suggested {g.label()}" } else { "grade {g.label()}" }, onclick: key(k),
-                            span { class: "top", span { class: "k", "{k}" } "{word}" }
+                            title: "{g.word()}: back in {next[i]}",
+                            span { class: "top", span { class: "k", "{k}" } "{g.word()}" }
                             span { class: "next", "{next[i]}" }
                         }
                     }
                     match p.suggested {
-                        Some(g) => rsx! { span { "Tutor suggests {g.label()} · Enter accepts" } },
+                        Some(g) => rsx! { span { "Tutor suggests {g.word()} · Enter accepts" } },
                         None => rsx! { span { "Your call" } },
                     }
                 }
@@ -334,7 +335,22 @@ fn TutorDock() -> Element {
     let offers_tab = offers.clone();
 
     let mut send = move || {
-        let text = input.peek().clone();
+        let mut text = input.peek().clone();
+        cycle.set(None);
+        // An unfinished command that can only be one thing is that thing.
+        if *app.phase.peek() != Phase::AwaitKey {
+            match session::enter(&text) {
+                session::Settled::Run(line) => text = line,
+                session::Settled::Fill(line) => {
+                    input.set(line);
+                    return;
+                }
+                session::Settled::Unsure(names) => {
+                    app.say(&format!("{} could be {} · Tab chooses", text.trim(), names.join(", ")));
+                    return;
+                }
+            }
+        }
         input.set(String::new());
         if !text.trim().is_empty() && *app.phase.peek() != Phase::AwaitKey {
             history.write().push(text.clone());
@@ -350,18 +366,34 @@ fn TutorDock() -> Element {
                 e.prevent_default();
                 send();
             }
+            // While choosing from the list, Esc puts back what was typed.
+            Key::Escape if cycle.peek().is_some() => {
+                e.prevent_default();
+                let base = cycle.peek().clone().map(|c| c.0).unwrap_or_default();
+                cycle.set(None);
+                input.set(base);
+            }
             Key::Escape => session::stop(app),
             Key::Character(c) if empty && choice && matches!(c.as_str(), "1" | "2" | "3" | "4") => {
                 e.prevent_default();
                 session::run_quiet(app, c);
             }
-            Key::Tab => {
+            // Tab, or the arrows while the list is up, moves through what it could be.
+            key if matches!(key, Key::Tab) || (matches!(key, Key::ArrowUp | Key::ArrowDown) && !offers_tab.is_empty() && hist_at.peek().is_none() && input.peek().starts_with('/')) => {
                 e.prevent_default();
                 let n = offers_tab.len();
                 if n == 0 {
                     return;
                 }
-                let back = e.modifiers().contains(Modifiers::SHIFT);
+                let back = e.modifiers().contains(Modifiers::SHIFT) || matches!(key, Key::ArrowUp);
+                // First as far as every match agrees; from there Tab goes through them one by one.
+                if matches!(key, Key::Tab) && !back && cycle.peek().is_none() && n > 1 {
+                    let typed = input.peek().clone();
+                    if let Some(shared) = session::common(&typed, &offers_tab) {
+                        input.set(shared);
+                        return;
+                    }
+                }
                 let now = cycle.peek().clone();
                 let (base, at) = match now {
                     Some((base, i)) => (base, (i + if back { n - 1 } else { 1 }) % n),
@@ -457,7 +489,7 @@ fn TutorDock() -> Element {
                             span { class: "what", "{what}" }
                         }
                     }
-                    if offers.len() > 1 { div { class: "tabhint", span { class: "what", "Tab next · Shift+Tab back · {offers.len()} matches" } } }
+                    if offers.len() > 1 { div { class: "tabhint", span { class: "what", "Tab or ↓ next · Shift+Tab or ↑ back · Enter takes it · Esc puts back what you typed · {offers.len()} matches" } } }
                 }
             }
             div { class: "prompt",
@@ -1379,8 +1411,8 @@ fn home_menu(row: Option<&HomeRow>) -> Vec<(&'static str, &'static str, &'static
             ("New book", "B", "book"),
         ],
         Some(3) => vec![
+            // Opening a chapter is opening its topics, so there is no separate "Edit".
             ("Open", "Enter", "open"),
-            ("Edit", "e", "edit"),
             ("Quiz", "q", "quiz"),
             ("Move to…", "m", "move"),
             ("Rename", "r", "rename"),
@@ -1988,7 +2020,7 @@ pub fn Shell() -> Element {
     } else {
         format!("app {} {} {}", if (app.zoom)() { "zoom" } else { "" }, if mastery { "mastery" } else { "" }, if texting { "texting" } else { "" })
     };
-    let cols = if side.is_some() { "cols three" } else { "cols" };
+    let cols = if side.is_some() && !home { "cols three" } else { "cols" };
     let [left, side_w, tutor] = (app.sizes)();
     // With a side pane open the left column gives up a third of its width.
     let left = if side.is_some() && !mastery { left * 0.67 } else { left };
@@ -2007,26 +2039,21 @@ pub fn Shell() -> Element {
         document::Style { {fonts} }
         div { class: "{class}", "data-theme": "{cfg.theme}", "data-motion": if cfg.reduce_motion { "off" } else { "on" },
             style: "--w-left: {left:.2}%; --w-side: {side_w:.2}%; --h-tutor: {tutor:.2}%;",
-                if home {
-                    // The whole window: the chapters on top, a small tutor below.
-                    div { class: "cols",
-                        div { class: "col right",
-                            PaneBox { pane: Pane::Home, n: 0, title: "Chapters".to_string(), right: String::new(), HomeView {} }
-                            div { class: "divider h", "data-size": "2" }
-                            TutorDock {}
+                // One tree in every view, so the editors and the prompt keep what they hold:
+                // the Home page shows the chapters in place of the working panes, which stay
+                // alive out of sight.
+                div { class: "{cols}",
+                    div { class: "col left", LeftPane {} div { class: "divider v", "data-size": "0" } }
+                    div { class: "col right",
+                        if home {
+                            PaneBox { pane: Pane::Home, n: 0, title: "Chapters".to_string(), right: String::new(), class: "home-page", HomeView {} }
                         }
+                        AnswerPane {}
+                        div { class: "divider h", "data-size": "2" }
+                        TutorDock {}
                     }
-                } else {
-                    div { class: "{cols}",
-                        div { class: "col left", LeftPane {} div { class: "divider v", "data-size": "0" } }
-                        div { class: "col right",
-                            AnswerPane {}
-                            div { class: "divider h", "data-size": "2" }
-                            TutorDock {}
-                        }
-                        if let Some(pane) = side {
-                            div { class: "col side", div { class: "divider v start", "data-size": "1" } SidePane { key: "{pane:?}", pane } }
-                        }
+                    if let (false, Some(pane)) = (home, side) {
+                        div { class: "col side", div { class: "divider v start", "data-size": "1" } SidePane { key: "{pane:?}", pane } }
                     }
                 }
             if (app.leader)() {

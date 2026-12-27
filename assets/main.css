@@ -44,6 +44,9 @@ button { font: inherit; color: inherit; }
    panes, rearranged, so the editor keeps its undo history and cursor. */
 /* Studying: the answer sheet and the tutor. The topics are put away. */
 .app:not(.mastery) .col.left { display: none; }
+/* The Home page: the chapters above the tutor; the working panes stay alive out of sight. */
+.app.home .pane.answer { display: none; }
+.app.home .pane.home-page { flex: 1 1 0; min-height: 0; }
 /* Editing: what you write on top (the topics, or the chapter text), the tutor below. A side pane such as Home sits beside the topics. */
 .app.mastery .cols { display: grid; grid-template-columns: minmax(0, var(--w-left)) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
 .app.mastery .col.left { grid-column: 1; grid-row: 1; min-height: 0; }

@@ -56,9 +56,25 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   key("3");
   await wait(600);
   snap("confidence");
+  snap("grade-buttons", { buttons: [...document.querySelectorAll(".bar.grades button.grade")].map((b) => b.innerText.replace(/\s+/g, " ").trim()) });
   key("3");
   await wait(600);
   snap("graded");
+  // The grade can be taken back and given again, by key or by its button.
+  await prompt("/undo", 700);
+  snap("undone", { buttons: [...document.querySelectorAll(".bar.grades button.grade")].map((b) => b.innerText.replace(/\s+/g, " ").trim()) });
+  key("1");
+  await wait(600);
+  snap("regraded-again");
+  await prompt("/undo", 700);
+  document.querySelector(".bar.grades button.grade.pass").click();
+  await wait(700);
+  snap("regraded-good");
+  await prompt("/undo", 500);
+  await prompt("/undo", 500);
+  snap("undo-twice");
+  document.querySelector(".bar.grades button.grade.pass").click();
+  await wait(700);
 
   // Empty Enter repeats the drill; a second question may not be the same card.
   key("Enter");
@@ -503,8 +519,7 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   await wait(200);
   alt("2");
   await wait(400);
-  alt("0");
-  await wait(600);
+  await prompt("/chapters", 600);
   alt("h");
   await wait(300);
   snap("focus-left");

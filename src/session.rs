@@ -32,6 +32,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/submit", "", "Hand in what is on the answer sheet"),
     ("/hint", "", "One nudge; the attempt then counts as aided"),
     ("/skip", "", "Drop the open question or follow-up without a grade"),
+    ("/undo", "", "Take back the grade you just gave: the schedule goes back and you grade the answer again"),
     ("/dump", "[scope]", "Closed-book brain dump of a section, checked against the excerpt"),
     ("/card", "[words]", "Start an Anki card from the topic under the cursor, the open question, or the topic containing the words"),
     ("/card suggest", "", "The tutor suggests a Front and a Back from the chapter text; nothing changes until you take it (`/card front`, `/card back` for one side)"),
@@ -66,11 +67,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/tag", "<tags>", "Set where this chapter belongs, e.g. /tag OS::OSTEP::IO. Levels nest with ::, several tags with commas"),
     ("/tags", "", "Tags in use, with topic counts"),
     ("/sync", "", "Commit, pull and push progress now"),
-    ("/reset", "", "Every pane back to normal: drop unsaved buffer changes and reload from disk"),
+    ("/reset", "", "Every pane back to normal, showing what is saved; nothing you typed is thrown away"),
     ("/remote", "<git url>", "Set where progress syncs to; on a new computer this brings your progress in"),
     ("/key", "[clear]", "Set the Anthropic API key (stored in the OS keyring), or remove it"),
     ("/import", "", "Bring over chapters, cards and history from BookDojo (opens a folder chooser)"),
-    ("/set", "<name> <value>", "Settings: retention, pass-days, span-days, partial-is-lapse, model, deck, theme, auto-sync"),
+    ("/set", "[name value]", "Settings: retention, pass-days, span-days, partial-is-lapse, model, deck, theme, auto-sync"),
     ("/stop", "", "Stop the tutor"),
     ("/help", "", "This list and the keys"),
 ];
@@ -108,10 +109,26 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
     }
     let Some((cmd, arg)) = rest.split_once(' ') else { return out };
     let (cmd, arg) = (cmd.to_lowercase(), arg.trim_start().to_lowercase());
+    // Closest first: a name that starts with what was typed, then one with a word that
+    // starts with it, then one that has it anywhere, then one that has every typed word.
+    let mut ranked: Vec<(u8, (String, String, String))> = Vec::new();
     let mut offer = |word: &str, what: &str| {
-        if word.to_lowercase().contains(&arg) && word.to_lowercase() != arg {
-            out.push((format!("/{cmd} {word}"), word.to_string(), what.to_string()));
+        let low = word.to_lowercase();
+        if low == arg {
+            return;
         }
+        let rank = if low.starts_with(&arg) {
+            0
+        } else if low.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_empty() && w.starts_with(&arg)) {
+            1
+        } else if low.contains(&arg) {
+            2
+        } else if arg.split_whitespace().count() > 1 && arg.split_whitespace().all(|w| low.contains(w)) {
+            3
+        } else {
+            return;
+        };
+        ranked.push((rank, (format!("/{cmd} {word}"), word.to_string(), what.to_string())));
     };
     let chapters = |offer: &mut dyn FnMut(&str, &str)| {
         for slug in app.chapters() {
@@ -151,8 +168,64 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
         "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "model", "deck", "theme", "auto-sync"].iter().for_each(|w| offer(w, "setting")),
         _ => {}
     }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    out.extend(ranked.into_iter().map(|(_, o)| o));
     out.truncate(40);
     out
+}
+
+/// Names `run` also answers to, beside the ones in `COMMANDS`.
+const ALIASES: &[&str] = &["/retrieval-practice", "/go", "/close", "/edit", "/chapter", "/discard", "/cards"];
+
+/// What Enter does with a line typed at the prompt.
+#[derive(Debug, PartialEq)]
+pub enum Settled {
+    /// Run this (the line as typed, or the one command it can only be).
+    Run(String),
+    /// The one command it can be needs a word after it: put this in the prompt and wait.
+    Fill(String),
+    /// It could be several commands: these.
+    Unsure(Vec<String>),
+}
+
+/// An unfinished command name that can only be one command is that command:
+/// `/cha` is `/chapters`. One that could be several is not guessed.
+pub fn enter(typed: &str) -> Settled {
+    let line = typed.trim();
+    let as_typed = || Settled::Run(typed.to_string());
+    if !line.starts_with('/') || line.len() < 2 || line.contains(char::is_whitespace) {
+        return as_typed();
+    }
+    let low = line.to_lowercase();
+    if let Some((name, args, _)) = COMMANDS.iter().find(|(name, ..)| *name == low) {
+        // A command that needs a word waits for it once; Enter again runs it as it is.
+        return if args.starts_with('<') && !typed.ends_with(' ') { Settled::Fill(format!("{name} ")) } else { as_typed() };
+    }
+    if ALIASES.contains(&low.as_str()) {
+        return as_typed();
+    }
+    // Two-word commands (`/drill goals`) are reached through their first word.
+    let mut fits: Vec<(&str, &str)> = COMMANDS.iter().filter(|(name, ..)| !name.contains(' ') && name.starts_with(&low)).map(|(name, args, _)| (*name, *args)).collect();
+    fits.dedup();
+    match fits.as_slice() {
+        [] => as_typed(),
+        [(name, args)] if args.starts_with('<') => Settled::Fill(format!("{name} ")),
+        [(name, _)] => Settled::Run(name.to_string()),
+        many => Settled::Unsure(many.iter().map(|(name, _)| name.to_string()).collect()),
+    }
+}
+
+/// As far as every offer agrees beyond what is typed: `/ch` with `/chapters` alone
+/// gives `/chapters`, `/dr` with `/drill` and `/drill-code` gives `/drill`.
+pub fn common(typed: &str, offers: &[(String, String, String)]) -> Option<String> {
+    let first = offers.first()?.0.trim_end().to_string();
+    let mut end = first.len();
+    for (text, ..) in offers {
+        let text = text.trim_end();
+        end = end.min(first.char_indices().zip(text.chars()).take_while(|((_, a), b)| a.eq_ignore_ascii_case(b)).last().map_or(0, |((i, a), _)| i + a.len_utf8()));
+    }
+    let shared = first[..end].trim_end();
+    (shared.len() > typed.len() && shared.to_lowercase().starts_with(&typed.to_lowercase())).then(|| shared.to_string())
 }
 
 pub fn go(app: App, fut: impl Future<Output = ()> + 'static) {
@@ -497,7 +570,7 @@ fn due_text(card: &Card) -> String {
 pub fn apply_grade(app: App, grade: Grade) {
     let Phase::Grading(p) = app.phase.peek().clone() else { return };
     let self_reported = p.q.self_graded || p.suggested.is_none();
-    app.record(Event::Review(Review {
+    let id = app.record(Event::Review(Review {
         key: p.q.key.clone(),
         grade: Some(grade),
         mode: p.q.mode.clone(),
@@ -511,11 +584,19 @@ pub fn apply_grade(app: App, grade: Grade) {
         answer: p.answer.clone(),
         feedback: p.feedback.clone(),
         imported: false,
+        amends: None,
     }));
-    app.record(Event::Time { mode: p.q.mode.clone(), seconds: p.seconds });
+    let mut graded = app.graded;
+    graded.set(id.map(|id| (id, p.clone())));
+    // The time it took is recorded once, however often the grade is changed.
+    let mut regrading = app.regrading;
+    if !*regrading.peek() {
+        app.record(Event::Time { mode: p.q.mode.clone(), seconds: p.seconds });
+    }
+    regrading.set(false);
     let state = app.state.peek();
     let card = state.cards.get(&p.q.key);
-    let mut line = format!("**{}** · {}", grade.label(), card.map(due_text).unwrap_or_default());
+    let mut line = format!("**{}** · {}", grade.word(), card.map(due_text).unwrap_or_default());
     if let Some(card) = card {
         let rule = app.rule();
         let days = card.pass_days();
@@ -540,8 +621,33 @@ pub fn apply_grade(app: App, grade: Grade) {
         app.set_phase(Phase::Elaborating(p));
     } else {
         app.set_phase(Phase::Idle);
-        app.say("Enter: next question");
+        app.say("Enter: next question · /undo takes the grade back");
     }
+    app.focus(Pane::Tutor);
+}
+
+/// Take back the grade just given, as if the answer had not been graded yet:
+/// the schedule goes back to what it was and the grade buttons are up again.
+/// The history keeps both the grade and the taking back.
+pub fn undo_grade(app: App) {
+    let Some((id, p)) = app.graded.peek().clone() else {
+        return app.say("No grade to take back · it is the last grade of this sitting that can be");
+    };
+    if !matches!(&*app.phase.peek(), Phase::Idle | Phase::Elaborating(_)) {
+        return app.say("Finish the open question first, or /skip it; then /undo takes the last grade back");
+    }
+    let written = app.record(Event::Review(Review { key: p.q.key.clone(), mode: p.q.mode.clone(), amends: Some(id), ..Default::default() }));
+    if written.is_none() {
+        return;
+    }
+    let mut graded = app.graded;
+    graded.set(None);
+    let mut regrading = app.regrading;
+    regrading.set(true);
+    app.replay();
+    app.push(Kind::Note, "", "Grade taken back. The schedule is as it was before it; grade the answer again.");
+    app.set_phase(Phase::Grading(p));
+    app.say("Grade taken back · 1 Again · 2 Hard · 3 Good · 4 Easy");
     app.focus(Pane::Tutor);
 }
 
@@ -2803,6 +2909,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             }
             _ => app.say("No open question"),
         },
+        "/undo" => undo_grade(app),
         "/skip" => match phase {
             Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Dumping { .. } | Phase::DumpPredict { .. } => {
                 app.set_phase(Phase::Idle);
@@ -2863,6 +2970,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             show_half(app, true).await;
         }
         "/study" => {
+            app.leave_home();
             app.set_layout(Layout::Study);
             app.focus(Pane::Tutor);
         }
@@ -2897,7 +3005,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 Some(_) => app.focus(if *app.layout.peek() == Layout::Mastery { Pane::Mastery } else { Pane::Answer }),
                 None => app.focus(Pane::Home),
             }
-            app.say("Reset · unsaved buffer changes dropped, every pane back to what is saved");
+            app.say("Reset · every pane is back to what is saved");
         }
         "/open" if arg.is_empty() => app.focus(Pane::Home),
         "/open" => {
@@ -3251,4 +3359,79 @@ pub fn schedule_sync(app: App) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    fn offers(names: &[&str]) -> Vec<(String, String, String)> {
+        names.iter().map(|n| (format!("{n} "), n.to_string(), String::new())).collect()
+    }
+
+    #[test]
+    fn an_unfinished_command_that_can_only_be_one_thing_is_that_thing() {
+        assert_eq!(enter("/cha"), Settled::Run("/chapters".into()));
+        assert_eq!(enter("/ver"), Settled::Run("/verify".into()));
+        assert_eq!(enter("  /CHA  "), Settled::Run("/chapters".into()));
+    }
+
+    #[test]
+    fn a_whole_command_or_alias_runs_as_typed_even_when_others_begin_with_it() {
+        for line in ["/drill", "/home", "/tag", "/tags", "/edit", "/chapter", "/go", "/key", "/goals"] {
+            let want = if line == "/tag" { Settled::Fill("/tag ".into()) } else { Settled::Run(line.into()) };
+            assert_eq!(enter(line), want, "{line}");
+        }
+    }
+
+    #[test]
+    fn one_that_could_be_several_is_never_guessed() {
+        let Settled::Unsure(names) = enter("/d") else { panic!("guessed") };
+        assert!(names.contains(&"/drill".to_string()) && names.contains(&"/done".to_string()) && names.contains(&"/delete".to_string()), "{names:?}");
+        assert!(matches!(enter("/re"), Settled::Unsure(_)));
+    }
+
+    #[test]
+    fn one_that_needs_a_word_waits_for_it_instead_of_running_half_finished() {
+        assert_eq!(enter("/nex"), Settled::Run("/next".into()));
+        assert!(matches!(enter("/ne"), Settled::Unsure(_)));
+        assert_eq!(enter("/new"), Settled::Fill("/new ".into()));
+        assert_eq!(enter("/boo"), Settled::Fill("/book ".into()));
+        // Enter again, on the line that is waiting, runs it as it is: the command then says what it needs.
+        assert_eq!(enter("/new "), Settled::Run("/new ".into()));
+    }
+
+    #[test]
+    fn everything_else_is_left_exactly_as_typed() {
+        for line in ["", " ", "/", "an answer", "/open msp", "/nosuchthing", "/drill goals", "1/2 is a half", "/new My Chapter"] {
+            assert_eq!(enter(line), Settled::Run(line.into()), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn every_command_reaches_itself_and_no_prefix_reaches_a_different_one_silently() {
+        for (name, args, _) in COMMANDS.iter().filter(|(n, ..)| !n.contains(' ')) {
+            for end in 2..=name.len() {
+                match enter(&name[..end]) {
+                    Settled::Run(line) => assert!(line == *name || COMMANDS.iter().any(|(n, ..)| *n == line) && line == name[..end] || ALIASES.contains(&&name[..end]), "{} ran {line}", &name[..end]),
+                    Settled::Fill(line) => assert!(line.trim_end() == *name || COMMANDS.iter().any(|(n, a, _)| *n == line.trim_end() && a.starts_with('<')), "{} filled {line}", &name[..end]),
+                    Settled::Unsure(names) => assert!(names.len() > 1 && names.iter().all(|n| n.starts_with(&name[..end])), "{names:?}"),
+                }
+            }
+            if args.starts_with('<') {
+                assert_eq!(enter(name), Settled::Fill(format!("{name} ")));
+            }
+        }
+    }
+
+    #[test]
+    fn tab_fills_in_as_far_as_every_match_agrees() {
+        assert_eq!(common("/dr", &offers(&["/drill", "/drill-code", "/drill goals"])), Some("/drill".into()));
+        assert_eq!(common("/drill", &offers(&["/drill", "/drill-code"])), None, "nothing more to agree on: Tab goes through them");
+        assert_eq!(common("/ch", &offers(&["/chapters"])), Some("/chapters".into()));
+        assert_eq!(common("/open ms", &offers(&["/open MSP430 Overview", "/open MSP430 Timers"])), Some("/open MSP430".into()));
+        assert_eq!(common("/open over", &offers(&["/open MSP430 Overview", "/open An Overview"])), None, "matches in the middle of a name share no beginning");
+        assert_eq!(common("/x", &[]), None);
+        assert_eq!(common("/é", &offers(&["/éa", "/éb"])), None);
+    }
 }
