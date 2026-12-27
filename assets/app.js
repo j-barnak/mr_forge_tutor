@@ -9,22 +9,41 @@
   let chord = false; // Alt+g was pressed; the next key is a grade
   let leader = false; // Alt+; was pressed; the next key picks from the which-key strip
 
+  // macOS turns Option+<key> into another character (Option+1 -> "¡", Option+m -> "µ"),
+  // so the app's Alt layer reads the physical key from e.code, not e.key.
+  const appKeyOf = (e) => {
+    const c = e.code;
+    if (c === "Enter" || c === "NumpadEnter") return "Enter";
+    if (c.length === 4 && c.startsWith("Key")) {
+      const ch = c.slice(3).toLowerCase();
+      return e.shiftKey ? ch.toUpperCase() : ch;
+    }
+    if (c.startsWith("Digit") && !e.shiftKey) return c.slice(5);
+    if (!e.shiftKey) {
+      if (c === "Slash") return "/";
+      if (c === "Period") return ".";
+      if (c === "Semicolon") return ";";
+    }
+    return e.key;
+  };
+
   // On Home, Alt+j and Alt+k move the selected row among its neighbours.
-  const homeOrder = (e) => e.altKey && (e.key === "j" || e.key === "k") && e.target.closest && e.target.closest("#side-home");
+  const homeOrder = (e) => e.altKey && (appKeyOf(e) === "j" || appKeyOf(e) === "k") && e.target.closest && e.target.closest("#side-home");
 
   window.forgeIsAppKey = (e) =>
     !homeOrder(e) && (chord || leader ||
-    (e.altKey && !e.ctrlKey && !e.metaKey && ALT.has(e.key)) ||
-    (e.ctrlKey && e.shiftKey && (e.key === "P" || e.key === "p")));
+    (e.altKey && !e.ctrlKey && !e.metaKey && ALT.has(appKeyOf(e))) ||
+    (e.ctrlKey && e.shiftKey && e.code === "KeyP"));
 
   window.addEventListener("keydown", (e) => {
     if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+    const k = appKeyOf(e);
     // Ctrl+h/j/k/l move between panes. Inside an editor Vim decides (normal mode moves, insert keeps Vim's meaning).
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && "hjkl".includes(e.key) && e.key.length === 1 &&
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && k.length === 1 && "hjkl".includes(k) &&
         !(e.target.closest && e.target.closest(".nv"))) {
       e.preventDefault();
       e.stopPropagation();
-      window.forgeKey && window.forgeKey(e.key);
+      window.forgeKey && window.forgeKey(k);
       return;
     }
     if (!window.forgeIsAppKey(e)) return;
@@ -32,16 +51,16 @@
     e.stopPropagation();
     if (leader) {
       leader = false;
-      window.forgeKey && window.forgeKey("leader:" + e.key);
+      window.forgeKey && window.forgeKey("leader:" + k);
     } else if (chord) {
       chord = false;
-      window.forgeKey && window.forgeKey("g:" + e.key);
+      window.forgeKey && window.forgeKey("g:" + k);
     } else if (e.ctrlKey) {
       window.forgeKey && window.forgeKey("p");
     } else {
-      if (e.key === "g") chord = true;
-      if (e.key === ";") leader = true;
-      window.forgeKey && window.forgeKey(e.key);
+      if (k === "g") chord = true;
+      if (k === ";") leader = true;
+      window.forgeKey && window.forgeKey(k);
     }
   }, true);
 

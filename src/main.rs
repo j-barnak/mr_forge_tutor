@@ -51,7 +51,14 @@ fn main() {
     }
     let icon = dioxus::desktop::tao::window::Icon::from_rgba(launcher::LOGO_RGBA.to_vec(), 64, 64).ok();
     let window = WindowBuilder::new().with_title("Mr. Forge Fire").with_window_icon(icon).with_inner_size(LogicalSize::new(1400.0, 900.0));
-    dioxus::LaunchBuilder::desktop().with_cfg(Config::new().with_menu(None).with_window(window)).launch(Root);
+    // On macOS the menu bar lives in the system bar, and its Edit menu is what
+    // gives the inputs (the prompt, the API-key field) Cmd+C/V/X, undo and
+    // select-all; without it, paste does not work. On Linux the menu would sit
+    // inside the window, which we do not want, so it stays off there.
+    let cfg = Config::new().with_window(window);
+    #[cfg(not(target_os = "macos"))]
+    let cfg = cfg.with_menu(None);
+    dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(Root);
 }
 
 fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
@@ -313,6 +320,17 @@ fn Root() -> Element {
                     app.apply_layout(app::Layout::Mastery);
                 }
             }
+            // Land on the Home page (chapters + a small tutor) when there is more
+            // than one chapter to choose from; otherwise resume the open chapter,
+            // or the prompt. Done before the slow startup checks so the window is
+            // ready right away.
+            if app.chapters().len() > 1 {
+                app.focus(app::Pane::Home);
+            } else if *app.layout.peek() == app::Layout::Mastery {
+                app.focus(app::Pane::Mastery);
+            } else {
+                app.focus(app::Pane::Tutor);
+            }
             // Nothing lost since last time? The older per-computer history moves into the one that syncs, once.
             if forge_core::config::Local::get("history-moved").is_none() {
                 let old = forge_core::config::Local::dir().join("history");
@@ -329,14 +347,6 @@ fn Root() -> Element {
             let _ = (has_key, synced);
             if chapter.is_none() {
                 app.note("`/new <title>` starts a chapter. `/import` brings your BookDojo chapters and history over. `/help` lists everything.");
-            }
-            // Home first when there is more than one chapter to choose from.
-            if *app.layout.peek() == app::Layout::Mastery {
-                app.focus(app::Pane::Mastery);
-            } else if app.chapters().len() > 1 {
-                app.focus(app::Pane::Home);
-            } else {
-                app.focus(app::Pane::Tutor);
             }
             if app.cfg.peek().auto_sync {
                 session::do_sync(app, false).await;

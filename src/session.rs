@@ -47,10 +47,10 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/history", "[number]", "Every saved version of this chapter, topics and text; a number brings that one back"),
     ("/verify", "", "Check that nothing is lost: every chapter, every kept version against its checksum, backups, sync"),
     ("/vimrc", "", "Edit your Vim settings; saving applies them to every editor"),
-    ("/home", "", "Chapters: pick one, see its topics and how well each is known"),
+    ("/home", "", "The Home page: all chapters on top, the tutor below"),
     ("/open", "[chapter]", "Switch chapter (no name: pick from the list)"),
     ("/new", "<title>", "Create a chapter"),
-    ("/chapters", "", "List chapters"),
+    ("/chapters", "", "Open the chapters as a side pane beside your work"),
     ("/continue", "", "Pick up the chapter you were in: its next topic, or its editing if it is not finished"),
     ("/book", "<name>", "Make a book: chapters and sections go under it, and `/drill <name>` quizzes all of it"),
     ("/section", "<book>::<name>", "Make a section inside a book or another section; a bare name goes beside this chapter"),
@@ -66,6 +66,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/tag", "<tags>", "Set where this chapter belongs, e.g. /tag OS::OSTEP::IO. Levels nest with ::, several tags with commas"),
     ("/tags", "", "Tags in use, with topic counts"),
     ("/sync", "", "Commit, pull and push progress now"),
+    ("/reset", "", "Every pane back to normal: drop unsaved buffer changes and reload from disk"),
     ("/remote", "<git url>", "Set where progress syncs to; on a new computer this brings your progress in"),
     ("/key", "[clear]", "Set the Anthropic API key (stored in the OS keyring), or remove it"),
     ("/import", "", "Bring over chapters, cards and history from BookDojo (opens a folder chooser)"),
@@ -2880,7 +2881,24 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             app.set_layout(Layout::Study);
             app.focus(Pane::Vimrc);
         }
-        "/home" | "/chapters" => app.focus(Pane::Home),
+        "/home" => app.go_home(),
+        "/chapters" | "/chapter" => app.focus(Pane::Home),
+        "/reset" | "/discard" => {
+            // Every pane back to normal: drop unsaved buffer changes, reload from
+            // disk, close any side pane, and re-centre on the open chapter.
+            app.reload();
+            for c in app.editors() {
+                let _ = c.reload().await;
+            }
+            app.refresh_text();
+            app.close_side();
+            // Re-centre: the open chapter's pane, or the Chapters list when none is open.
+            match app.chapter.peek().clone() {
+                Some(_) => app.focus(if *app.layout.peek() == Layout::Mastery { Pane::Mastery } else { Pane::Answer }),
+                None => app.focus(Pane::Home),
+            }
+            app.say("Reset · unsaved buffer changes dropped, every pane back to what is saved");
+        }
         "/open" if arg.is_empty() => app.focus(Pane::Home),
         "/open" => {
             let chapters = app.chapters();
@@ -3036,6 +3054,16 @@ pub async fn run_command(app: App, input: String, echo: bool) {
 pub fn handle_key(app: App, key: &str) {
     let side = *app.side.peek();
     let focus = *app.focus.peek();
+    // On the Home page the only two panes are the chapters and the tutor below:
+    // j/l move down to the tutor, k/h back up to the chapters. Everything else
+    // (0, /, command keys) runs as usual and leaves Home when it should.
+    if *app.home.peek() {
+        match key {
+            "j" | "l" => return app.focus(Pane::Tutor),
+            "k" | "h" => return app.focus(Pane::Home),
+            _ => {}
+        }
+    }
     let editing = *app.layout.peek() == Layout::Mastery;
     // Left to right: what the mode shows, then the side pane.
     let mut order = vec![if editing { Pane::Mastery } else { Pane::Answer }];
@@ -3071,7 +3099,7 @@ pub fn handle_key(app: App, key: &str) {
         "a" => run_quiet(app, "/card suggest".into()),
         "6" => app.focus(Pane::Goals),
         "7" => app.focus(Pane::Today),
-        "0" => app.focus(Pane::Home),
+        "0" => app.go_home(),
         "m" => run_quiet(app, if *app.layout.peek() == Layout::Mastery { "/study".into() } else { "/mastery".into() }),
         "w" => run_quiet(app, "/wip".into()),
         "f" => run_quiet(app, "/done".into()),
