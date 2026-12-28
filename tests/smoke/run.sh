@@ -20,7 +20,7 @@ if [ -n "${SMOKE_BIN:-}" ]; then BIN=$SMOKE_BIN; else
   BIN=$ROOT/target/debug/mr_forge_fire
 fi
 MODE=${SMOKE_DISPLAY:-sway}
-if [ "$MODE" = all ]; then
+if [ "$MODE" = all ] && [ "$(uname -s)" != Darwin ]; then
   status=0
   for m in sway sway-x i3; do
     SMOKE_DISPLAY=$m SMOKE_BIN=$BIN SMOKE_DIR=$TOP/$m "$0" || status=1
@@ -40,6 +40,7 @@ case "$(uname -s)" in
     # Settings live under the home folder on macOS: a throwaway one.
     export HOME=$W/home
     WHERE="macOS $(sw_vers -productVersion 2>/dev/null)"
+    MODE=macos
     paste_cmd() { pbpaste; } ;;
   *)
     export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}

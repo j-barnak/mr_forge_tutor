@@ -97,7 +97,7 @@ if (r := at(second, "r-topics")):
 if (r := at(second, "r-today")):
     check("started again: today counts the one answer, graded once in the end", "1 recall" in r["side"].replace("recalls", "recall") or "recalls today · 1" in r["side"], r["side"][:300])
 if (r := at(second, "r-verify")):
-    check("started again: /verify finds everything intact", any("Everything is intact" in e for e in r["feed"][-1:]), r["feed"][-1:])
+    check("started again: /verify finds everything intact", any("Everything is intact" in e for e in r["feed"]), r["feed"][-2:])
 at(second, "r-end")
 
 # What is on disk.

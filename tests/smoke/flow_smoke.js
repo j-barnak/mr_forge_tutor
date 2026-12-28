@@ -83,7 +83,8 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, type, mouse, ho
   await wait(300);
   await shot("s-tab");
   press("Enter");
-  await wait(1800);
+  for (let i = 0; i < 150 && ![...document.querySelectorAll("#log .entry")].some((e) => e.textContent.includes("Everything is intact")); i++) await wait(100);
+  await wait(300);
   await shot("s-verify");
 
   // Keys that macOS turns into other characters still mean the key that was pressed.
