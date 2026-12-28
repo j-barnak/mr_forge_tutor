@@ -46,7 +46,7 @@ One script installs the system libraries, the app with its own Neovim, and the
 launcher entry and icon, natively for your user. Safe to run again.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Ubuntu2204_Install.sh | bash
+wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Ubuntu2204_Install.sh | bash
 ```
 
 That one line is the whole install. From a checkout, the same script:

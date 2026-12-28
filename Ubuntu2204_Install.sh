@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install Mr. Forge Fire on Ubuntu 22.04 (and newer), natively, for this user.
 #
-#   curl -fsSL https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Ubuntu2204_Install.sh | bash
+#   wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Ubuntu2204_Install.sh | bash
 #                                           the same, with nothing downloaded first
 #   ./Ubuntu2204_Install.sh                 download the latest release and install it
 #   ./Ubuntu2204_Install.sh --from <file>   install from a bundle you already have
