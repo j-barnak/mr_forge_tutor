@@ -65,8 +65,9 @@ def right_file(r, which="topics"):
     if not chapter or not probe or probe.get("blocking"):
         return None
     want = f"chapters/{chapter}/{ {'topics': 'MASTERY', 'text': 'EXCERPT', 'confusions': 'CONFUSIONS'}[which] }.md"
-    if not (probe.get("file") or "").endswith(want):
-        return f"the {which} editor shows {(probe.get('file') or '').split('chapters/')[-1]} while the open chapter is {chapter}"
+    shown = (probe.get("file") or "").replace("\\", "/")
+    if not shown.endswith(want):
+        return f"the {which} editor shows {shown.split('chapters/')[-1]} while the open chapter is {chapter}"
     return None
 
 

@@ -8,8 +8,26 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=${E2E_DIR:-$(mktemp -d)}
+# On Windows there is one desktop and no private displays: each app is a window on it, with
+# its data, settings and web view files in its own folder. Paths are given the Windows way.
+WIN=
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+  WIN=1; ROOT=$(cygpath -m "$ROOT"); mkdir -p "$W"; W=$(cygpath -m "$W")
+  export PYTHONUTF8=1
+  # A window behind another keeps running at full speed.
+  export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling" ;;
+esac
+PY=$(command -v "$PY" || command -v python)
+# stop <pid> [hard]: end an app this run started, with its web view and editors.
+stop() {
+  if [ -n "$WIN" ]; then
+    local winpid; winpid=$(cat "/proc/$1/winpid" 2>/dev/null)
+    [ -n "$winpid" ] && taskkill //PID "$winpid" //T //F >/dev/null 2>&1
+  fi
+  if [ -n "${2:-}" ]; then kill -9 "$1" 2>/dev/null; else kill "$1" 2>/dev/null; fi
+}
 rm -rf "$W"/w "$W"/r "$W"/e "$W"/h "$W"/n "$W"/m "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/deep-* "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+[ -z "$WIN" ] && export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 # The suite starts from an imported study folder. The sessions need the real sample,
 # which is not part of the repository; without it (as in CI) the deep lanes run alone,
 # from a small made-up folder that is: the pairs, the editor states and the walks.
@@ -24,12 +42,14 @@ if [ -n "${E2E_BIN:-}" ]; then BIN=$E2E_BIN; else
   cd "$ROOT" && cargo build -q 2>/dev/null || { echo "build failed"; exit 1; }
   BIN=$ROOT/target/debug/mr_forge_fire
 fi
+[ -n "$WIN" ] && BIN=$(cygpath -m "$BIN")
 PORT=$((20000 + RANDOM % 20000))
-python3 "$ROOT/tests/e2e/mock.py" $PORT "$W/mock.jsonl" & MOCK=$!
+"$PY" "$ROOT/tests/e2e/mock.py" $PORT "$W/mock.jsonl" & MOCK=$!
 printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' > "$W/sway.conf"
 # A private headless display. Sets WD to its name and adds its process to SWAYS.
 SWAYS=
 display() {
+  if [ -n "$WIN" ]; then WD=desktop; return; fi
   local before after
   before=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$')
   WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WAYLAND_DISPLAY= DISPLAY= sway -c "$W/sway.conf" >>"$W/sway.log" 2>&1 &
@@ -55,10 +75,12 @@ session() {
   local D=$W/$1 DATA=$W/${6:-$1}
   mkdir -p "$D" "$DATA/config"
   export FORGE_DATA=$DATA/data XDG_CONFIG_HOME=$DATA/config FORGE_KEYRING_SERVICE=mr_forge_fire_e2e
+  # On Windows the per-computer folder and the Start Menu are named outright.
+  [ -n "$WIN" ] && export FORGE_LOCAL=$DATA/config/mr_forge_fire FORGE_SHORTCUT_DIR=$DATA/start-menu
   local REMOTE=${5:-$DATA/remote.git}
   if [ -z "${5:-}" ] && [ -z "${6:-}" ]; then
     "$BIN" import "$SAMPLE" >/dev/null || return 1
-    python3 - "$DATA/data/config.json" "$3" <<'PY'
+    "$PY" - "$DATA/data/config.json" "$3" <<'PY'
 import json, sys
 p = sys.argv[1]; c = json.load(open(p)); c["anki_url"] = sys.argv[2]; json.dump(c, open(p, "w"), indent=2)
 PY
@@ -76,8 +98,8 @@ PY
     kill -0 $APP 2>/dev/null || break
     # A flow can ask to be killed outright, the way a crash or a power cut would end it.
     if grep -q '"step":"kill-now"' "$D/report.jsonl" 2>/dev/null; then
-      local kids; kids=$(pgrep -P $APP)
-      kill -9 $APP 2>/dev/null; sleep 0.3
+      local kids; kids=$(pgrep -P $APP 2>/dev/null)
+      stop $APP hard; sleep 0.3
       [ -n "$kids" ] && kill $kids 2>/dev/null
       echo killed > "$D/killed"
       break
@@ -87,8 +109,8 @@ PY
     [ -n "${KEEP:-}" ] && [ $((i % 8)) = 0 ] && WAYLAND_DISPLAY=$WD grim "$W/$1-$((i / 8)).png" 2>/dev/null
     sleep 0.5
   done
-  pgrep -P $APP -x nvim | wc -l > "$D/editors.count"
-  kill $APP 2>/dev/null; sleep 0.4
+  pgrep -P $APP -x nvim 2>/dev/null | wc -l > "$D/editors.count"
+  stop $APP; sleep 0.4
 }
 # PROBE=<flow file> runs just that flow in session a (or PROBE_AS) and skips the checks.
 if [ -n "${PROBE:-}" ]; then
@@ -127,7 +149,7 @@ lane() {
 # of kinds this build has never heard of, in the old line format and the sealed one.
 # And one record that really is damaged, to tell the two apart.
 before_n() {
-  python3 - "$1/data/log/later-computer.jsonl" <<'PY'
+  "$PY" - "$1/data/log/later-computer.jsonl" <<'PY'
 import sys, zlib
 def crc32c(data):
     crc = 0xFFFFFFFF
@@ -159,7 +181,7 @@ fi
 if [ -n "${DEEP_ONLY:-}" ]; then
   wait $LANES
   kill $SWAYS $MOCK 2>/dev/null
-  python3 "$ROOT/tests/e2e/check_deep.py" "$W"
+  "$PY" "$ROOT/tests/e2e/check_deep.py" "$W"
   STATUS=$?
   echo "work folder: $W"
   exit $STATUS
@@ -173,7 +195,7 @@ cp -r "$W/a/data" "$W/a/data-first"
 
 # The first computer again. Meanwhile the second one changed a line and synced;
 # here the same line was changed too, without syncing.
-python3 - "$W/a/data/chapters/e2e-chapter/MASTERY.md" <<'PY'
+"$PY" - "$W/a/data/chapters/e2e-chapter/MASTERY.md" <<'PY'
 import sys
 p = sys.argv[1]; lines = open(p).read().rstrip("\n").split("\n")
 lines[-1] = "- Edited on the first computer?"
@@ -184,7 +206,7 @@ session a2 flow_sync.js http://127.0.0.1:9 "" "" a
 # It was killed mid-typing. Before the next start: the settings file is cut
 # off, the history file ends in a torn record, and a safety copy of unsaved
 # topics is waiting.
-python3 - "$W/a" <<'PY'
+"$PY" - "$W/a" <<'PY'
 import glob, os, sys
 root = sys.argv[1]
 cfg = os.path.join(root, "data", "config.json")
@@ -223,13 +245,13 @@ PY
 during_a3() {
   "$BIN" import "$SAMPLE" > "$1/second-import.log" 2>&1; echo $? > "$1/second-import.status"
   WAYLAND_DISPLAY=$WD DISPLAY= GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 "$BIN" > "$1/second-copy.log" 2>&1 &
-  local second=$!; sleep 3; kill $second 2>/dev/null
+  local second=$!; sleep 3; stop $second
 }
 session a3 flow_recover.js http://127.0.0.1:9 "" "" a
 # Books, sections, chapters. Then, before the next start, a move is left half done:
 # the log says where the chapter is, its file still carries the old place.
 session d flow_tree.js http://127.0.0.1:9 ""
-python3 - "$W/d/data/chapters/tree-chapter-one/MASTERY.md" <<'PY'
+"$PY" - "$W/d/data/chapters/tree-chapter-one/MASTERY.md" <<'PY'
 import re, sys
 p = sys.argv[1]; t = open(p).read()
 open(p + ".before", "w").write(t)
@@ -248,8 +270,8 @@ session e flow_method.js http://127.0.0.1:9 "" "$W/e/none.git"
 LIMIT=1200 session w flow_new.js http://127.0.0.1:9 ""
 [ -n "$LANES" ] && wait $LANES
 kill $SWAYS $MOCK 2>/dev/null
-unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE
-python3 "$ROOT/tests/e2e/check.py" "$W" "$BIN"
+unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE FORGE_LOCAL FORGE_SHORTCUT_DIR
+"$PY" "$ROOT/tests/e2e/check.py" "$W" "$BIN"
 STATUS=$?
 echo "work folder: $W"
 exit $STATUS

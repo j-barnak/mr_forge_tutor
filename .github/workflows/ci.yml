@@ -280,3 +280,57 @@ jobs:
             ${{ runner.temp }}/e2e/**/report.jsonl
             ${{ runner.temp }}/e2e/**/app.log
           if-no-files-found: ignore
+
+  # The same walks on Windows: every editor state against every operation, every pair of
+  # pane actions, and the seeded random walks, each app a window on the runner's desktop.
+  walks-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        part: [random-walks, pane-pairs, editor-states-1, editor-states-2, editor-states-3]
+        include:
+          - { part: random-walks, ed: "", pane: "", fuzz: "11 22 33", tutor: "44 55" }
+          - { part: pane-pairs, ed: "", pane: "0 1 2 3 4 5", fuzz: "", tutor: "" }
+          - { part: editor-states-1, ed: "0 1 2 3 4 5", pane: "", fuzz: "", tutor: "" }
+          - { part: editor-states-2, ed: "6 7 8 9 10 11", pane: "", fuzz: "", tutor: "" }
+          - { part: editor-states-3, ed: "12 13 14 15 16", pane: "", fuzz: "", tutor: "" }
+    name: walks (${{ matrix.os }}, ${{ matrix.part }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}-walks
+      - name: The app, with its editor beside it
+        shell: bash
+        run: |
+          cargo build
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/debug/mr_forge_fire.exe "$RUNNER_TEMP/bin/"
+          curl -fsSL -o "$RUNNER_TEMP/nvim.zip" https://github.com/neovim/neovim/releases/download/v0.12.5/nvim-win64.zip
+          unzip -q "$RUNNER_TEMP/nvim.zip" -d "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/nvim-win64" "$RUNNER_TEMP/bin/nvim"
+          "$RUNNER_TEMP/bin/nvim/bin/nvim.exe" --version | head -1
+      - name: ${{ matrix.part }}
+        shell: bash
+        env:
+          ED_ONLY: ${{ matrix.ed }}
+          PANE_ONLY: ${{ matrix.pane }}
+          FUZZ_SEEDS: ${{ matrix.fuzz }}
+          TUTOR_SEEDS: ${{ matrix.tutor }}
+        run: |
+          E2E_BIN="$RUNNER_TEMP/bin/mr_forge_fire.exe" E2E_DIR="$RUNNER_TEMP/e2e" tests/e2e/run.sh | tee "$RUNNER_TEMP/e2e.log"
+          # A run that checked nothing is not a pass.
+          grep -Eq '^[1-9][0-9]* of [0-9]+ ' "$RUNNER_TEMP/e2e.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: walks-${{ matrix.os }}-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/e2e.log
+            ${{ runner.temp }}/e2e/**/report.jsonl
+            ${{ runner.temp }}/e2e/**/app.log
+          if-no-files-found: ignore
