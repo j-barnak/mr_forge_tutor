@@ -1,5 +1,23 @@
 // Helpers shared by the end-to-end flows, run inside the app's webview by
 // tests/e2e/run.sh. Each step reports a snapshot of what the learner would see.
+// Where several app windows share one desktop (Windows), only one of them is the active
+// window, and a page in a window that is not active moves the keyboard between its
+// elements without telling anyone: no focus events. A learner's window is always the
+// active one, so here the page is told what it would have been told there.
+(() => {
+  const real = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (...args) {
+    const before = document.activeElement;
+    real.apply(this, args);
+    if (document.hasFocus() || document.activeElement !== this || before === this) return;
+    if (before && before !== document.body) {
+      before.dispatchEvent(new FocusEvent("blur", { relatedTarget: this }));
+      before.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: this }));
+    }
+    this.dispatchEvent(new FocusEvent("focus", { relatedTarget: before }));
+    this.dispatchEvent(new FocusEvent("focusin", { bubbles: true, relatedTarget: before }));
+  };
+})();
 window.forgeFlow = async (body) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const $ = (s) => document.querySelector(s);
