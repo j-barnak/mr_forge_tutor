@@ -114,7 +114,7 @@ lane() {
   LANES="$LANES $!"
 }
 # Every item of every right-click menu, each change by command, every refusal.
-[ -z "${DEEP_ONLY:-}" ] && { lane m flow_menu.js ""; WD=$MAIN_WD; }
+[ -z "${DEEP_ONLY:-}" ] && { lane m flow_menu.js ""; lane look flow_look.js "" tutor; WD=$MAIN_WD; }
 # History that another computer wrote with a later version of the app: two records
 # of kinds this build has never heard of, in the old line format and the sealed one.
 # And one record that really is damaged, to tell the two apart.

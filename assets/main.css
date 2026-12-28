@@ -86,7 +86,7 @@ body.dragging { user-select: none; }
   font-size: 12px; line-height: 16px; color: var(--text-3); white-space: nowrap; overflow: hidden; }
 .pane.focused .pane-head { color: var(--text-1); font-weight: 500; }
 .pane-head .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.pane-head .n { color: var(--text-disabled); font-variant-numeric: tabular-nums; }
+.pane-head .n { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .pane-head .right { margin-left: auto; flex: 0 0 auto; color: var(--text-3); font-weight: 400; }
 .pane-body { flex: 1; min-height: 0; overflow: auto; outline: none; }
 .empty { padding: 24px 16px; color: var(--text-3); max-width: 60ch; }
@@ -159,11 +159,11 @@ body.dragging { user-select: none; }
 .slash div:not(.tabhint) { cursor: pointer; } .slash div:not(.tabhint):hover { background: var(--bg-selected); }
 .slash .cmd { font-family: var(--font-mono); color: var(--text-1); min-width: 22ch; }
 .slash .what { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
-.prompt { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; background: var(--bg-raised); border-top: 1px solid var(--border-strong); }
-.prompt .mark { color: var(--text-3); font-family: var(--font-mono); line-height: 20px; }
+.prompt { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 8px; padding: 6px 12px; background: var(--bg-raised); border-top: 1px solid var(--border-strong); }
+.prompt .mark { color: var(--text-3); font-family: var(--font-mono); line-height: 24px; }
 .prompt textarea, .prompt input { flex: 1; resize: none; border: 0; outline: 0; background: transparent; color: var(--text-1);
-  font: 14px/20px var(--font-ui); padding: 0; max-height: 160px; }
-.prompt textarea::placeholder, .prompt input::placeholder { color: var(--text-disabled); }
+  font: 14px/20px var(--font-ui); padding: 2px 0; max-height: 160px; }
+.prompt textarea::placeholder, .prompt input::placeholder { color: var(--text-3); }
 
 /* Lists in DOM panes */
 .pad { padding: 12px 16px; }

@@ -894,6 +894,15 @@ for name, most in (("a", 5), ("b", 3), ("c", 3)):
         n = -1
     check(f"editors: no stray Neovim processes in session {name}", 2 <= n <= most, n)
 
+# Every main view in both themes: nothing to click under 24 px, no text under the contrast minimum.
+look = session_steps("look")
+for theme in ("dark", "light"):
+    for view in ("study", "home", "chapters", "cards", "goals", "today", "todo", "help", "tags", "settings", "palette", "which"):
+        r = look(f"inv-{theme}-{view}")
+        if r:
+            check(f"look: {view} in {theme}: every click target is at least 24 px", not r["inv"]["small"], r["inv"]["small"])
+            check(f"look: {view} in {theme}: all text meets the contrast minimum", not r["inv"]["faint"], r["inv"]["faint"])
+
 # Every item of every right-click menu, each change by command, every refusal.
 sm = session_steps("m")
 if sm("m-end"):

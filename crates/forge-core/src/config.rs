@@ -160,6 +160,19 @@ impl Workspace {
     pub fn excerpt(&self, slug: &str) -> PathBuf {
         self.chapter_dir(slug).join("EXCERPT.md")
     }
+    pub fn confusions(&self, slug: &str) -> PathBuf {
+        self.chapter_dir(slug).join(crate::confusions::NAME)
+    }
+    /// How many confusions each chapter still has open; chapters with none are left out.
+    pub fn confused(&self) -> std::collections::BTreeMap<String, usize> {
+        self.chapters()
+            .into_iter()
+            .filter_map(|c| {
+                let open = std::fs::read_to_string(self.confusions(&c)).map_or(0, |t| crate::confusions::counts(&t).0);
+                (open > 0).then_some((c, open))
+            })
+            .collect()
+    }
 
     pub fn config(&self) -> Config {
         fs::read_to_string(self.config_path()).ok().and_then(|s| Config::read(&s)).map_or_default(|(cfg, _)| cfg)

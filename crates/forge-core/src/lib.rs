@@ -5,6 +5,7 @@ pub mod anki;
 pub mod answer;
 pub mod cards;
 pub mod config;
+pub mod confusions;
 pub mod drill;
 pub mod events;
 pub mod export;

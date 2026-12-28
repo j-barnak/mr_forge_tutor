@@ -3469,7 +3469,9 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 let Some(tutor) = app.tutor() else {
                     return app.note("Hints come from the tutor (`/key`). Without it, `/excerpt` lets you look, which also marks the attempt as aided.");
                 };
-                let Some(card) = app.state.peek().cards.get(&q.key).cloned() else { return };
+                let Some(card) = app.state.peek().cards.get(&q.key).cloned() else {
+                    return app.note("No hint: this question's topic is no longer among the chapter's topics. `/skip` moves on; `/history` has the earlier versions.");
+                };
                 q.aided = true;
                 app.set_phase(Phase::Awaiting(q.clone()));
                 let so_far = answer::parse(&read_sheet(app).await).answer;
