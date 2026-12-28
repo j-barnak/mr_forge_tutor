@@ -123,6 +123,13 @@ run() {
   if [ "$(uname -s)" = Darwin ]; then screencapture -x "$W/$1.png" 2>/dev/null
   elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v grim >/dev/null; then grim "$W/$1.png" 2>/dev/null
   elif command -v import >/dev/null; then import -window root "$W/$1.png" 2>/dev/null; fi
+  # On Windows the app is stopped with its web view and editors (they are its children and
+  # would otherwise outlive it for a moment, holding the web view's folder the next start needs).
+  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+    local winpid; winpid=$(cat "/proc/$app/winpid" 2>/dev/null)
+    [ -n "$winpid" ] && taskkill //PID "$winpid" //T //F >/dev/null 2>&1
+    sleep 5 ;;
+  esac
   kill $app 2>/dev/null; sleep 0.6
   kill -9 $app 2>/dev/null
 }

@@ -37,7 +37,7 @@ for run in (first, second):
 if (r := at(first, "s-new")):
     check("a new chapter opens on its topics, with the keyboard in the editor", r["focus"] == "ed-mastery" and r["shown"] == ["Topics", "Tutor"] and r["app"]["chapter"] == "smoke-chapter", (r["focus"], r["shown"]))
     ed = r["editors"].get("topics", {})
-    check("the editor shows that chapter's topics as one ordinary window", ed.get("file", "").endswith("smoke-chapter/MASTERY.md") and ed.get("wins") == 1 and ed.get("buftype") == "", ed)
+    check("the editor shows that chapter's topics as one ordinary window", ed.get("file", "").replace("\\", "/").endswith("smoke-chapter/MASTERY.md") and ed.get("wins") == 1 and ed.get("buftype") == "", ed)
 if at(first, "s-topics"):
     m = read("chapters", "smoke-chapter", "MASTERY.md")
     check("topics typed in the editor are on disk", "- What does a smoke test check?" in m and "- Why is it run first?" in m, m[-200:])
@@ -70,7 +70,7 @@ if (r := at(first, "s-home")):
     check("both chapters are listed", any("Smoke Chapter" in t for t in r["tree"]) and any("Second Chapter" in t for t in r["tree"]), r["tree"])
 if (r := at(first, "s-clicked")):
     check("one click on a chapter opens its topics, keyboard in the editor", r["app"]["chapter"] == "smoke-chapter" and not r["app"]["home"] and r["shown"] == ["Topics", "Tutor"] and r["focus"] == "ed-mastery", (r["app"]["chapter"], r["shown"], r["focus"]))
-    check("the editor shows the clicked chapter", r["editors"].get("topics", {}).get("file", "").endswith("smoke-chapter/MASTERY.md"), r["editors"].get("topics"))
+    check("the editor shows the clicked chapter", r["editors"].get("topics", {}).get("file", "").replace("\\", "/").endswith("smoke-chapter/MASTERY.md"), r["editors"].get("topics"))
 if at(first, "s-click-typed"):
     check("what is typed after the click lands in that chapter and no other", "Typed after one click?" in read("chapters", "smoke-chapter", "MASTERY.md") and "Typed after one click?" not in read("chapters", "second-chapter", "MASTERY.md"))
     check("the chapter left behind kept what was typed in it", "- What is the second chapter for?" in read("chapters", "second-chapter", "MASTERY.md"), read("chapters", "second-chapter", "MASTERY.md")[-120:])
