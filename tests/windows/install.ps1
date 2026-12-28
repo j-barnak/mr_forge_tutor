@@ -15,7 +15,7 @@ New-Item -ItemType Directory -Path $Work | Out-Null
 $env:FORGE_DATA = Join-Path $Work 'data'
 $env:FORGE_LOCAL = Join-Path $Work 'local'
 $env:FORGE_KEYRING_SERVICE = 'mr_forge_fire_e2e'
-$Dest = Join-Path $env:LOCALAPPDATA 'mr-forge-fire-app'
+$Dest = Join-Path $env:LOCALAPPDATA 'Programs\mr-forge-fire-app'
 $Exe = Join-Path $Dest 'mr_forge_fire.exe'
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Mr. Forge Fire.lnk'
 $script:failed = 0

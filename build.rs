@@ -18,4 +18,18 @@ fn main() {
     let dirty = run("git", &["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
     let when = run("date", &["+%m-%d %H:%M"]).unwrap_or_default();
     println!("cargo:rustc-env=FORGE_BUILD={hash}{} {when}", if dirty { "+" } else { "" });
+    // On Windows the program carries its icon, its name and version as Windows shows them
+    // (Explorer, the taskbar, installed apps), and its manifest.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/logo.ico");
+        res.set("ProductName", "Mr. Forge Fire");
+        res.set("FileDescription", "Mr. Forge Fire");
+        res.set("CompanyName", "Mr. Forge Fire");
+        res.set("LegalCopyright", "The Mr. Forge Fire authors");
+        res.set_manifest_file("assets/windows.manifest");
+        if let Err(e) = res.compile() {
+            println!("cargo:warning=the Windows icon and manifest were not built in: {e}");
+        }
+    }
 }

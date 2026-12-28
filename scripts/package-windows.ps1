@@ -44,14 +44,14 @@ $Version = ([regex]'(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"').Match((Get-Content -R
 if (-not $Version) { throw 'the version could not be read from Cargo.toml' }
 $Msi = Join-Path $Dist 'MrForgeFire.msi'
 if (Test-Path -LiteralPath $Msi) { Remove-Item -LiteralPath $Msi -Force }
-wix build (Join-Path $Root 'install\windows.wxs') -arch x64 -d "Version=$Version" -d "Source=$Out" -pdbtype none -o $Msi
+wix build (Join-Path $Root 'install\windows.wxs') -arch x64 -d "Version=$Version" -d "Source=$Out" -d "Assets=$(Join-Path $Root 'assets')" -pdbtype none -o $Msi
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Msi)) { throw 'the installer could not be built' }
 # An installer with nothing in it builds without complaint: it has to hold the app and its editor.
 if ((Get-Item -LiteralPath $Msi).Length -lt 10MB) { throw "the installer is only $((Get-Item -LiteralPath $Msi).Length) bytes: the app's files are not in it" }
 # For the tests: the same app as a later version, to update to.
 if ($env:FORGE_TEST_NEXT) {
   $Next = Join-Path $Dist 'MrForgeFire-next.msi'
-  wix build (Join-Path $Root 'install\windows.wxs') -arch x64 -d "Version=99.0.0" -d "Source=$Out" -pdbtype none -o $Next
+  wix build (Join-Path $Root 'install\windows.wxs') -arch x64 -d "Version=99.0.0" -d "Source=$Out" -d "Assets=$(Join-Path $Root 'assets')" -pdbtype none -o $Next
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Next)) { throw 'the later installer could not be built' }
 }
 Write-Output $Msi

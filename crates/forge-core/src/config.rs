@@ -285,6 +285,12 @@ impl Local {
         if let Some(dir) = std::env::var_os("FORGE_LOCAL").filter(|d| !d.is_empty()) {
             return PathBuf::from(dir);
         }
+        // On Windows what belongs to this computer alone goes in the local app data, which
+        // does not follow the person from computer to computer as the roaming one can.
+        #[cfg(windows)]
+        if let Some(local) = dirs::data_local_dir() {
+            return local.join("mr_forge_fire-local");
+        }
         let config = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
         // On macOS the config and data directories are the same
         // (~/Library/Application Support), so per-machine state would land in

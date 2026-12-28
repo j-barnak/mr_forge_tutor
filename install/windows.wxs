@@ -29,8 +29,18 @@
     <Launch Condition="Installed OR WEBVIEWALL OR WEBVIEWALL64 OR WEBVIEWMINE"
             Message="Mr. Forge Fire needs the Microsoft Edge WebView2 Runtime, which this computer does not have yet. Install it from https://developer.microsoft.com/microsoft-edge/webview2 and open this installer again." />
 
+    <!-- As Windows lists it under installed apps: its icon, where it comes from, and no "Modify". -->
+    <Icon Id="AppIcon.ico" SourceFile="$(Assets)\logo.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/j-barnak/mr_forge_tutor" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/j-barnak/mr_forge_tutor" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Where programs installed for one user go: %LOCALAPPDATA%\Programs. -->
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="INSTALLFOLDER" Name="mr-forge-fire-app" />
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="mr-forge-fire-app" />
+      </Directory>
     </StandardDirectory>
 
     <Feature Id="Main" Title="Mr. Forge Fire">

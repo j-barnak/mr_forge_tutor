@@ -178,8 +178,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # The toolchain the code is linted against, as in the lint job: the same rules for Windows.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:

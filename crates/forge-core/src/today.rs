@@ -192,10 +192,10 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
 
     // Wait for a meaningful sample before showing a rate.
     t.retention_sample = ret_n;
-    t.true_retention = (ret_n >= 30).then(|| ret_pass as f32 / ret_n as f32);
+    t.true_retention = (ret_n >= 30).then_some(ret_pass as f32 / ret_n as f32);
     t.elaboration_rate = (passed_7d > 0).then(|| (elaborated_7d as f32 / passed_7d as f32).min(1.0));
-    t.interleave_mix = (pairs >= 5).then(|| switches as f32 / pairs as f32);
-    t.unaided_share = (passes_30d > 0).then(|| unaided_30d as f32 / passes_30d as f32);
+    t.interleave_mix = (pairs >= 5).then_some(switches as f32 / pairs as f32);
+    t.unaided_share = (passes_30d > 0).then_some(unaided_30d as f32 / passes_30d as f32);
     let recent: Vec<&(u8, bool)> = rated.iter().rev().take(50).collect();
     if recent.len() >= 10 {
         let conf = recent.iter().map(|(c, _)| f32::from(*c)).sum::<f32>() / recent.len() as f32;

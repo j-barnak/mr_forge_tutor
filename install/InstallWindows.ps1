@@ -14,7 +14,7 @@
 param([string]$From = '', [switch]$Check, [switch]$Uninstall, [switch]$Build, [switch]$Help)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$Dest = Join-Path $env:LOCALAPPDATA 'mr-forge-fire-app'
+$Dest = Join-Path $env:LOCALAPPDATA 'Programs\mr-forge-fire-app'
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Mr. Forge Fire.lnk'
 $Exe = Join-Path $Dest 'mr_forge_fire.exe'
 

@@ -66,9 +66,23 @@ impl SyncReport {
 
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// git, set so that what is written is what syncs, byte for byte, on every system: on
+/// Windows it would otherwise turn line endings round on the way in and out, from the
+/// first checkout of a clone on. No prompt is ever put up.
+fn git_command() -> Command {
+    let mut git = Command::new("git");
+    git.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "core.autocrlf")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .env("GIT_CONFIG_KEY_1", "core.safecrlf")
+        .env("GIT_CONFIG_VALUE_1", "false");
+    git
+}
+
 pub(crate) async fn git(root: &Path, args: &[&str]) -> Result<(bool, String)> {
     // A remote that never answers must not hold the app up for ever.
-    let run = Command::new("git").args(args).current_dir(root).env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true).output();
+    let run = git_command().args(args).current_dir(root).kill_on_drop(true).output();
     let Ok(out) = tokio::time::timeout(TIMEOUT, run).await else {
         return Ok((false, "the other end did not answer in time".to_string()));
     };
@@ -79,7 +93,7 @@ pub(crate) async fn git(root: &Path, args: &[&str]) -> Result<(bool, String)> {
 
 /// Like `git`, but stdout only and byte-for-byte (for file contents).
 async fn git_raw(root: &Path, args: &[&str]) -> Result<(bool, String)> {
-    let out = Command::new("git").args(args).current_dir(root).env("GIT_TERMINAL_PROMPT", "0").output().await.context("git is not installed or not on PATH")?;
+    let out = git_command().args(args).current_dir(root).output().await.context("git is not installed or not on PATH")?;
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).to_string()))
 }
 
@@ -189,9 +203,8 @@ pub async fn clone(url: &str, root: &Path) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let target = root.to_string_lossy().to_string();
-    let out = Command::new("git")
+    let out = git_command()
         .args(["clone", url, &target])
-        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .await
         .context("git is not installed or not on PATH")?;

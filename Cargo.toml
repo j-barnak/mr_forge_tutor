@@ -63,5 +63,9 @@ chrono = "0.4.46"
 rfd = "0.17"
 base64 = "0.22"
 
+[build-dependencies]
+# Puts the icon, version details and manifest into the Windows program.
+winresource = "0.1"
+
 [lints]
 workspace = true

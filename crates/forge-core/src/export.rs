@@ -219,6 +219,22 @@ mod tests {
                 fs::write(root.join(name), text).unwrap();
                 written.insert(PathBuf::from(name), text.clone().into_bytes());
             }
+            // What is there is what counts: a system may keep a name differently from how it
+            // was asked for (Windows drops a trailing space, and folds upper and lower case).
+            let listing = |base: &Path| {
+                let mut all = std::collections::BTreeMap::new();
+                for name in PARTS {
+                    let at = base.join(name);
+                    if at.is_dir() {
+                        for f in walk(&at).unwrap() { all.insert(f.strip_prefix(base).unwrap().to_path_buf(), fs::read(&f).unwrap()); }
+                    } else if at.is_file() {
+                        all.insert(PathBuf::from(name), fs::read(&at).unwrap());
+                    }
+                }
+                all
+            };
+            drop(written);
+            let written = listing(&root);
             // Scratch files beside the work are not part of it.
             // (In a folder no generated name can be: those have no `+`.)
             fs::create_dir_all(root.join("chapters/x+y")).unwrap();
@@ -228,16 +244,7 @@ mod tests {
             proptest::prop_assert_eq!(read_back(&archive, &root).unwrap(), n);
             let back = dir.path().join("back");
             proptest::prop_assert_eq!(restore(&archive, &back).unwrap(), n);
-            let mut found = std::collections::BTreeMap::new();
-            for name in PARTS {
-                let at = back.join(name);
-                if at.is_dir() {
-                    for f in walk(&at).unwrap() { found.insert(f.strip_prefix(&back).unwrap().to_path_buf(), fs::read(&f).unwrap()); }
-                } else if at.is_file() {
-                    found.insert(PathBuf::from(name), fs::read(&at).unwrap());
-                }
-            }
-            proptest::prop_assert_eq!(found, written);
+            proptest::prop_assert_eq!(listing(&back), written);
             // Nothing that exists is overwritten by a second restore.
             if back.join("chapters").is_dir() || back.join("log").is_dir() {
                 proptest::prop_assert!(restore(&archive, &back).is_err());
