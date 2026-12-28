@@ -3,6 +3,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -67,7 +68,7 @@ pub fn lock(root: &Path) -> Result<Option<Lock>> {
 }
 
 /// One earlier version of a text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Version {
     pub at: DateTime<Utc>,
     /// Where it came from: `saved`, `before restore`, `other computer`.
@@ -89,7 +90,7 @@ struct Kept {
 }
 
 /// What a check of the history found.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Checked {
     /// Versions on record.
     pub versions: usize,
@@ -113,12 +114,15 @@ pub struct History {
 
 pub fn checksum(text: &str) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(text.as_bytes()).iter().fold(String::new(), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    })
 }
 
 impl History {
-    pub fn new(dir: PathBuf, device: &str) -> History {
-        History { dir, device: device.to_string() }
+    pub fn new(dir: PathBuf, device: &str) -> Self {
+        Self { dir, device: device.to_string() }
     }
 
     fn object(&self, hash: &str) -> PathBuf {
@@ -131,7 +135,7 @@ impl History {
         let mut files: Vec<PathBuf> = fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect();
         files.sort();
         for file in files {
-            let device = file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let device = file.file_stem().map_or_default(|s| s.to_string_lossy().to_string());
             let bytes = fs::read(&file).unwrap_or_default();
             for line in String::from_utf8_lossy(&bytes).lines() {
                 if let Ok(k) = serde_json::from_str::<Kept>(line) {
@@ -190,7 +194,7 @@ impl History {
     /// Read every kept text back and compare it with its checksum.
     pub fn check(&self) -> Checked {
         let records = self.records();
-        let mut seen: std::collections::BTreeMap<String, bool> = Default::default();
+        let mut seen: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::default();
         let mut out = Checked { versions: records.len(), damaged: vec![] };
         for (k, _) in records {
             let ok = *seen.entry(k.hash.clone()).or_insert_with(|| fs::read_to_string(self.object(&k.hash)).is_ok_and(|t| checksum(&t) == k.hash));
@@ -220,7 +224,7 @@ impl History {
                 if self.list(&name).iter().any(|v| v.hash == hash) {
                     continue;
                 }
-                n += self.keep(&name, &text, &note.replace('-', " "), at.with_timezone(&Utc)).is_ok_and(|kept| kept) as usize;
+                n += usize::from(self.keep(&name, &text, &note.replace('-', " "), at.with_timezone(&Utc)).is_ok_and(|kept| kept));
             }
         }
         n
@@ -327,7 +331,7 @@ mod tests {
         assert_eq!(list[1].note, "other computer");
         assert_eq!(h.read(&list[40]).unwrap(), "v1");
         assert_eq!(fs::read_dir(dir.path().join("texts")).unwrap().count(), 40);
-        assert!(h.list("other").is_empty());
+        assert_eq!(h.list("other").len(), 0);
         assert_eq!(h.check(), Checked { versions: 41, damaged: vec![] });
     }
 
@@ -346,7 +350,7 @@ mod tests {
         assert_eq!(h.latest("ch").unwrap().1, "the good older text", "the newest version that is whole");
         // Saving that text again repairs the store.
         assert!(h.keep("ch", "the newest text", "saved", t0 + Duration::seconds(2)).unwrap());
-        assert!(h.check().damaged.is_empty());
+        assert_eq!(h.check().damaged.len(), 0);
     }
 
     #[test]

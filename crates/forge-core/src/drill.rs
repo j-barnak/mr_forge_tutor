@@ -11,7 +11,7 @@ use crate::method::Graph;
 use crate::state::{tag_matches, Card, Scheduler, State};
 
 /// Which cards a drill draws from.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     /// One chapter's topics.
     Chapter(String),
@@ -26,10 +26,10 @@ pub enum Scope {
 impl Scope {
     pub fn label(&self) -> String {
         match self {
-            Scope::Chapter(c) => c.clone(),
-            Scope::All => "all chapters".to_string(),
-            Scope::Tag(t) => format!("#{t}"),
-            Scope::Keys(k) => format!("{} goal cards", k.len()),
+            Self::Chapter(c) => c.clone(),
+            Self::All => "all chapters".to_string(),
+            Self::Tag(t) => format!("#{t}"),
+            Self::Keys(k) => format!("{} goal cards", k.len()),
         }
     }
 }
@@ -199,7 +199,7 @@ mod tests {
                     key: key.to_string(),
                     kind: "drill".into(),
                     item: format!("q {key}"),
-                    tags: tags.iter().map(|t| t.to_string()).collect(),
+                    tags: tags.iter().map(ToString::to_string).collect(),
                     source: None,
                 },
                 Utc::now() - Duration::days(60),
@@ -235,7 +235,7 @@ mod tests {
         let mut d1 = 0;
         for i in 0..1000 {
             let c = pick(&state, &sched, &Scope::Chapter("a".into()), now, &[], i as f32 / 1000.0).unwrap();
-            d1 += (c.key == "a/D1") as u32;
+            d1 += u32::from(c.key == "a/D1");
         }
         assert!(d1 > 700, "overdue card picked {d1}/1000");
         assert!(d1 < 1000, "fresh card must stay reachable");
@@ -251,7 +251,7 @@ mod tests {
         for i in 0..1000 {
             let c = pick(&state, &sched, &Scope::All, now, &recent, i as f32 / 1000.0).unwrap();
             assert_ne!(c.key, "a/D1");
-            other_chapter += (c.chapter == "b") as u32;
+            other_chapter += u32::from(c.chapter == "b");
         }
         assert!(other_chapter > 600, "interleaving favoured the other chapter {other_chapter}/1000");
     }

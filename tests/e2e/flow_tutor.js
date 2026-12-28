@@ -138,4 +138,52 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   await prompt("/drill-code", 1800);
   snap("code-again");
   await prompt("/skip", 500);
+
+  // Out of one way of studying and into another, at any point, with nothing in the way.
+  await prompt("/drill", 2000);
+  snap("sw-drill");
+  await keys("iHalf an answer I had started.");
+  key("Escape");
+  await wait(200);
+  await prompt("/drill-code", 2000);
+  snap("sw-code");
+  await prompt("/review", 2000);
+  snap("sw-review");
+  await prompt("/next", 2000);
+  snap("sw-next");
+  await prompt("/drill", 2000);
+  snap("sw-drill-again");
+  await prompt("/stop", 900);
+  snap("sw-stopped");
+  await prompt("/stop", 600);
+  snap("sw-stop-idle");
+  // Once the tutor has read an answer, leaving takes its suggested grade; /undo takes that back.
+  await prompt("/drill", 2000);
+  await keys("iThe gate decides whether current flows.");
+  key("Escape");
+  await wait(200);
+  alt("Enter");
+  await wait(500);
+  key("3");
+  await wait(2000);
+  snap("sw-feedback");
+  await prompt("/drill-code", 2200);
+  snap("sw-graded-on-switch");
+  alt(".");
+  await wait(1000);
+  snap("sw-alt-dot");
+  await prompt("/exit", 600);
+  snap("sw-exit-idle");
+
+  // The tutor breaks the topic just missed or answered into smaller questions, and suggests links.
+  await prompt("/steps", 3000);
+  snap("steps-suggested");
+  await prompt("/steps take", 2000);
+  snap("steps-taken");
+  await prompt("/links", 3000);
+  snap("links-suggested");
+  await prompt("/links take", 2000);
+  snap("links-taken");
+  await prompt("/links take", 800);
+  snap("links-none");
 });

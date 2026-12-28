@@ -1,5 +1,8 @@
 //! The window: three columns of flush panes, a status line and a palette.
 
+// `#[component]` writes empty enums of its own for a component that takes props; no attribute on the component reaches them.
+#![allow(clippy::empty_enums)]
+
 use chrono::{DateTime, Datelike, Utc};
 use dioxus::prelude::*;
 use forge_core::events::{Event, Grade, Review};
@@ -66,12 +69,9 @@ fn LeftPane() -> Element {
             let topics: Vec<_> = state.live_cards().filter(|k| &k.chapter == c && k.kind == "drill").collect();
             let proven = topics.iter().filter(|k| k.spaced(rule)).count();
             if state.wip.contains(c) {
-                let written = std::fs::read_to_string(app.ws.peek().mastery(c)).map(|t| forge_core::mastery::parse(&t).topics.len()).unwrap_or(0);
-                let then = match app.needs(c) {
-                    Some(half) => half.to_string(),
-                    None => "Alt+f finishes".to_string(),
-                };
-                (format!("Topics · {}", app.title(c)), format!("work in progress · {written} topics · {then}"))
+                let written = std::fs::read_to_string(app.ws.peek().mastery(c)).map_or(0, |t| forge_core::mastery::parse(&t).topics.len());
+                let then = app.needs(c).unwrap_or("Alt+f finishes");
+                (format!("Topics · {} · WIP", app.title(c)), format!("work in progress · {written} topics · {then}"))
             } else if state.no_text.contains(c) {
                 (format!("Topics · {}", app.title(c)), "needs text · not asked until it is added".to_string())
             } else {
@@ -124,8 +124,10 @@ fn LeftPane() -> Element {
                             None if app.is_wip(&chapter) => app.say("Saved · work in progress"),
                             None => app.say("Saved"),
                         }
+                        // A save by hand is carried to the other computers at once, in the background.
+                        session::sync_after_save(app);
                     },
-                    on_recovered: move |_| app.note("Unsaved topics from last time were brought back. `:w` keeps them, `u` undoes."),
+                    on_recovered: move |()| app.note("Unsaved topics from last time were brought back. `:w` keeps them, `u` undoes."),
                     on_problem: move |text: String| editor_problem(app, &text),
                     on_mode: move |m: String| {
                         let mut mode = app.mode;
@@ -170,12 +172,56 @@ fn VimrcView() -> Element {
                     for c in app.editors() {
                         problem = c.apply_vimrc().await.or(problem);
                     }
-                    match problem {
-                        Some(p) => editor_problem(app, &format!("Your Vim settings have a mistake, so the editors run on the built-in defaults plus whatever loaded before it.\n\n`{}`", p.lines().last().unwrap_or(&p).trim())),
-                        None => app.say("Vim settings applied to every editor"),
+                    if let Some(p) = problem { editor_problem(app, &format!("Your Vim settings have a mistake, so the editors run on the built-in defaults plus whatever loaded before it.\n\n`{}`", p.lines().last().unwrap_or(&p).trim())) } else {
+                        app.say("Vim settings applied to every editor");
+                        // They sync like everything else.
+                        let mut dirty = app.dirty;
+                        *dirty.write() += 1;
+                        session::sync_after_save(app);
                     }
                 });
             },
+            on_mode: move |m: String| {
+                let mut mode = app.mode;
+                mode.set(m);
+            },
+            on_command: move |cmd: String| session::run(app, format!("/{}", cmd.trim_start_matches('/'))),
+        }
+    }
+}
+
+/// The to-do list: one item a line, ticked with Enter. Saving syncs it.
+#[component]
+fn TodoView() -> Element {
+    let app = use_context::<App>();
+    rsx! {
+        NvimPane {
+            id: "ed-todo",
+            file: app.ws.peek().todo(),
+            on_ready: move |c: NvimClient| {
+                let mut ed = app.ed_todo;
+                ed.set(Some(c.clone()));
+                let keys = c.clone();
+                spawn(async move {
+                    // Enter ticks or unticks the line; a new line under an item starts the next item.
+                    let _ = keys.lua(session::TODO_LUA, vec![]).await;
+                });
+                spawn(theme_editor(c, app.cfg.peek().theme.clone()));
+            },
+            on_text: move |text: String| {
+                let mut todo = app.todo_text;
+                todo.set(text);
+            },
+            on_saved: move |auto: bool| {
+                let mut dirty = app.dirty;
+                *dirty.write() += 1;
+                if !auto {
+                    let (open, done) = forge_core::todo::counts(&app.todo_text.peek());
+                    app.say(&format!("To-do list saved · {open} open, {done} done"));
+                    session::sync_after_save(app);
+                }
+            },
+            on_problem: move |text: String| editor_problem(app, &text),
             on_mode: move |m: String| {
                 let mut mode = app.mode;
                 mode.set(m);
@@ -264,7 +310,7 @@ fn GradeBar() -> Element {
         },
         Phase::Grading(p) => {
             // What each grade does to the schedule, so the choice is informed.
-            let next = app.state.read().cards.get(&p.q.key).map(|c| app.sched().preview(c, Utc::now())).unwrap_or_default();
+            let next = app.state.read().cards.get(&p.q.key).map_or_default(|c| app.sched().preview(c, Utc::now()));
             rsx! {
                 div { class: "bar grades",
                     for (i, (k, g)) in [("1", Grade::Fail), ("2", Grade::Partial), ("3", Grade::Pass), ("4", Grade::Easy)].into_iter().enumerate() {
@@ -274,10 +320,7 @@ fn GradeBar() -> Element {
                             span { class: "next", "{next[i]}" }
                         }
                     }
-                    match p.suggested {
-                        Some(g) => rsx! { span { "Tutor suggests {g.word()} · Enter accepts" } },
-                        None => rsx! { span { "Your call" } },
-                    }
+                    {p.suggested.map_or_else(|| rsx! { span { "Your call" } }, |g| rsx! { span { "Tutor suggests {g.word()} · Enter accepts" } })}
                 }
             }
         }
@@ -308,7 +351,7 @@ fn TutorDock() -> Element {
     let feed = app.feed.read().clone();
     let masked = *app.phase.read() == Phase::AwaitKey;
     let text = input();
-    let rows = text.lines().count().max(1).min(8) + text.ends_with('\n') as usize;
+    let rows = text.lines().count().clamp(1, 8) + usize::from(text.ends_with('\n'));
 
     // A new entry resets following; streamed text follows only if the reader has not scrolled away.
     use_effect(move || {
@@ -326,7 +369,7 @@ fn TutorDock() -> Element {
     let offers: Vec<(String, String, String)> = if masked {
         Vec::new()
     } else {
-        session::complete(app, cycling.as_ref().map(|c| c.0.as_str()).unwrap_or(&text))
+        session::complete(app, cycling.as_ref().map_or(text.as_str(), |c| c.0.as_str()))
     };
     let chosen = cycling.as_ref().map(|c| c.1);
     // Seven rows around the chosen one.
@@ -369,7 +412,7 @@ fn TutorDock() -> Element {
             // While choosing from the list, Esc puts back what was typed.
             Key::Escape if cycle.peek().is_some() => {
                 e.prevent_default();
-                let base = cycle.peek().clone().map(|c| c.0).unwrap_or_default();
+                let base = cycle.peek().clone().map_or_default(|c| c.0);
                 cycle.set(None);
                 input.set(base);
             }
@@ -419,7 +462,7 @@ fn TutorDock() -> Element {
                 e.prevent_default();
                 let now = input.peek().clone();
                 let kept = now.trim_end();
-                input.set(kept[..kept.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0)].to_string());
+                input.set(kept[..kept.rfind(char::is_whitespace).map_or(0, |i| i + 1)].to_string());
             }
             // Earlier commands: Up and Down, or Ctrl+p and Ctrl+n.
             key if matches!(key, Key::ArrowUp | Key::ArrowDown) || (e.modifiers().contains(Modifiers::CONTROL) && matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case("p") || c.eq_ignore_ascii_case("n"))) => {
@@ -437,7 +480,7 @@ fn TutorDock() -> Element {
                     _ => None,
                 };
                 hist_at.set(next);
-                input.set(next.map(|i| past[i].clone()).unwrap_or_default());
+                input.set(next.map_or_default(|i| past[i].clone()));
             }
             _ => {}
         }
@@ -525,7 +568,7 @@ fn ExcerptView() -> Element {
     let _ = (app.version)();
     let chapter = (app.chapter)();
     let mut editing = app.excerpt_edit;
-    let text = chapter.as_ref().map(|c| std::fs::read_to_string(app.ws.peek().excerpt(c)).unwrap_or_default()).unwrap_or_default();
+    let text = chapter.as_ref().map_or_default(|c| std::fs::read_to_string(app.ws.peek().excerpt(c)).unwrap_or_default());
     let html = use_memo(use_reactive!(|text| forge_core::cards::render_untrusted(&text)));
     let blank = forge_core::config::excerpt_is_blank(&text);
     let Some(slug) = chapter else {
@@ -553,7 +596,7 @@ fn ExcerptView() -> Element {
                         // A finished chapter is never left without its text: what was there comes back.
                         if had && !has && !app.is_wip(&slug) {
                             let last = app.history().latest(&crate::app::text_name(&slug)).map(|(_, text)| text);
-                            if let (Some(text), Some(c)) = (last, app.live(app.ed_excerpt)) {
+                            if let (Some(text), Some(c)) = (last, App::live(app.ed_excerpt)) {
                                 spawn(async move {
                                     if c.set_text(&text).await.is_ok() {
                                         app.note("A chapter needs its text: its topics are checked against it. The text was put back. `/wip` first if you mean to replace it.");
@@ -566,6 +609,7 @@ fn ExcerptView() -> Element {
                         app.refresh_text();
                         if !auto {
                             session::touched(app, &slug);
+                            session::sync_after_save(app);
                         }
                         if has {
                             if !auto || !had {
@@ -582,7 +626,7 @@ fn ExcerptView() -> Element {
                     }
                 },
                 on_problem: move |text: String| editor_problem(app, &text),
-                on_recovered: move |_| app.note("Unsaved excerpt text from last time was brought back. `:w` keeps it, `u` undoes."),
+                on_recovered: move |()| app.note("Unsaved excerpt text from last time was brought back. `:w` keeps it, `u` undoes."),
                 on_mode: move |m: String| {
                     let mut mode = app.mode;
                     mode.set(m);
@@ -627,16 +671,17 @@ fn CardsView() -> Element {
     let all = cards::parse(&text);
     let order = session::card_order(app, &all, &filter, walk);
     let at = pick.and_then(|i| order.iter().position(|&j| j == i)).unwrap_or(0);
-    let current = if list { order.get(at).copied() } else { all.iter().position(|c| line < c.end_line).or(all.len().checked_sub(1)) };
+    let current = if list { order.get(at).copied() } else { all.iter().position(|c| line < c.end_line).or_else(|| all.len().checked_sub(1)) };
     let shown = suggestion.as_ref().map(|s| s.card).or(current).and_then(|i| all.get(i).cloned());
     let count = |state: CardState| all.iter().filter(|c| c.state() == state && !(c.front.trim().is_empty() && c.back.trim().is_empty())).count();
     let (to_vet, ready) = (count(CardState::ToVet), count(CardState::Vetted));
-    let open_title = app.chapter.read().as_ref().map(|c| app.title(c)).unwrap_or_default();
+    let open_title = app.chapter.read().as_ref().map_or_default(|c| app.title(c));
 
     // Whether Anki is there, asked while the pane is open.
     use_future(move || async move {
         loop {
-            let up = forge_core::anki::Anki::new(&app.cfg.peek().anki_url).available().await;
+            let url = app.cfg.peek().anki_url.clone();
+            let up = forge_core::anki::Anki::new(&url).available().await;
             let mut known = app.anki_up;
             if *known.peek() != Some(up) {
                 known.set(Some(up));
@@ -679,13 +724,13 @@ fn CardsView() -> Element {
         list.set(false);
         vetting.set(false);
         app.focus(Pane::Cards);
-        if let (Some(c), Some(card)) = (app.live(app.ed_cards), card.and_then(|i| all.get(i).cloned())) {
+        if let (Some(c), Some(card)) = (App::live(app.ed_cards), card.and_then(|i| all.get(i).cloned())) {
             spawn(async move {
                 let _ = c.command(&format!("normal! {}Gzz", card.front_line + 2)).await;
             });
         }
     };
-    let rows: Vec<(usize, usize, cards::Card, CardState, Option<(String, usize)>)> = order
+    let rows: Vec<_> = order
         .iter()
         .enumerate()
         .map(|(n, &i)| {
@@ -734,7 +779,7 @@ fn CardsView() -> Element {
                             // Only the open chapter's cards, and back.
                             "c" => {
                                 let mut filter = app.cards_filter;
-                                let here = app.chapter.peek().as_ref().map(|c| app.title(c)).unwrap_or_default();
+                                let here = app.chapter.peek().as_ref().map_or_default(|c| app.title(c));
                                 let now = if *filter.peek() == here { String::new() } else { here };
                                 filter.set(now);
                             }
@@ -955,18 +1000,18 @@ fn goal_rows(app: App) -> Vec<Row> {
         rows.push(Row {
             search: format!("{} {} {}", s.title, s.outcome, g.scope.clone().unwrap_or_default()).to_lowercase(),
             cmd: format!("/drill goals {}", g.id),
-            id: g.id.clone(),
+            id: g.id,
             kind: 0,
             title: s.title.clone(),
             sub: s.outcome.clone(),
             mastered: s.mastered,
-            when: s.mastered_on.map(|d| d.to_string()).unwrap_or_default(),
+            when: s.mastered_on.map_or_default(|d| d.to_string()),
             cards: s.cards,
         });
     }
     for s in goals::outcome_statuses(&state, &sched, rule, now) {
         let GoalKind::Outcome { chapter } = &s.kind else { continue };
-        let tags = state.cards.get(&s.id).map(|c| c.tags.join(" ")).unwrap_or_default();
+        let tags = state.cards.get(&s.id).map_or_default(|c| c.tags.join(" "));
         rows.push(Row {
             search: format!("{} {chapter} {tags}", s.title).to_lowercase(),
             cmd: String::new(),
@@ -975,7 +1020,7 @@ fn goal_rows(app: App) -> Vec<Row> {
             title: s.title.lines().next().unwrap_or("").to_string(),
             sub: chapter.clone(),
             mastered: s.mastered,
-            when: s.mastered_on.map(|d| d.to_string()).unwrap_or_default(),
+            when: s.mastered_on.map_or_default(|d| d.to_string()),
             cards: s.cards,
         });
     }
@@ -1004,17 +1049,17 @@ fn goal_rows(app: App) -> Vec<Row> {
 }
 
 fn rel_due(due: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
-    match due {
-        None => "never asked".to_string(),
-        Some(d) => match (local_date(d) - local_date(now)).num_days() {
+    due.map_or_else(
+        || "never asked".to_string(),
+        |d| match (local_date(d) - local_date(now)).num_days() {
             n if n < 0 => format!("overdue {} d", -n),
             0 => "due today".to_string(),
             n => format!("in {n} d"),
         },
-    }
+    )
 }
 
-fn mastery_word(m: Mastery) -> &'static str {
+const fn mastery_word(m: Mastery) -> &'static str {
     match m {
         Mastery::New => "new",
         Mastery::Shaky => "shaky",
@@ -1032,6 +1077,12 @@ fn GoalsView() -> Element {
     let mut open = app.goal_open;
     let mut typing = use_signal(|| false);
     let rows = goal_rows(app);
+    // Predicted recall against what happened, so the schedule's numbers can be trusted or doubted.
+    let honest = use_memo(move || {
+        let c = forge_core::fit::calibration(&app.state.read(), &app.cfg.read().fsrs_parameters);
+        (c.reviews, (c.predicted * 100.0).round() as u32, (c.recalled * 100.0).round() as u32)
+    });
+    let (cal_n, cal_expected, cal_recalled) = honest();
     let q = query().to_lowercase();
     let counts = [rows.iter().filter(|r| !r.mastered).count(), rows.iter().filter(|r| r.mastered).count(), rows.len()];
     let shown: Vec<Row> = rows
@@ -1096,7 +1147,7 @@ fn GoalsView() -> Element {
                 // A chapter outcome is shown by doing it; the learner reports that.
                 if let Some(r) = row.filter(|r| r.kind == 1) {
                     app.record(Event::Review(Review {
-                        key: r.id.clone(),
+                        key: r.id,
                         grade: Some(Grade::Pass),
                         mode: "goal".into(),
                         form: Some("demonstrated".into()),
@@ -1207,6 +1258,13 @@ fn GoalsView() -> Element {
                         }
                     }
                 }
+                div { id: "calibration", class: "dim", style: "margin-top: 10px; font-size: 12px",
+                    if cal_n == 0 {
+                        "Schedule: no review a day or more after the one before yet, so its predictions are untested"
+                    } else {
+                        "Schedule: expected {cal_expected}% recall, you recalled {cal_recalled}% over {cal_n} reviews · " code { "/fit check" } " for more, " code { "/fit" } " fits it to you"
+                    }
+                }
                 div { class: "hints",
                     span { kbd { "j" } kbd { "k" } " move" }
                     span { kbd { "Enter" } " open" }
@@ -1221,7 +1279,7 @@ fn GoalsView() -> Element {
 }
 
 fn pct(v: Option<f32>) -> String {
-    v.map_or("—".to_string(), |p| format!("{:.0}%", p * 100.0))
+    v.map_or_else(|| "—".to_string(), |p| format!("{:.0}%", p * 100.0))
 }
 
 #[component]
@@ -1245,10 +1303,10 @@ fn TodayView() -> Element {
     for d in &t.due {
         let e = by_chapter.entry(d.chapter.clone()).or_default();
         e.0 += 1;
-        e.1 += (d.overdue_days > 0) as usize;
+        e.1 += usize::from(d.overdue_days > 0);
     }
     let mut chapters: Vec<(String, (usize, usize))> = by_chapter.into_iter().collect();
-    chapters.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    chapters.sort_by_key(|c| std::cmp::Reverse(c.1 .0));
     let heat = |n: u32| match n {
         0 => "",
         1..=9 => "h1",
@@ -1354,8 +1412,11 @@ fn TodayView() -> Element {
 /// One line of Home: the row to continue with, a book, a section or a chapter.
 #[derive(Clone, PartialEq)]
 struct HomeRow {
-    /// 0 continue, 1 book, 2 section, 3 chapter, 4 the heading over chapters in no book.
+    /// 0 continue, 1 book, 2 section, 3 chapter, 4 the heading over chapters in no book,
+    /// 5 the heading over chapters in progress, 6 a chapter listed under it.
     kind: u8,
+    /// Still being written: its topics are not asked yet.
+    wip: bool,
     /// `c:<chapter>` or `s:<path>`: how a move names it. Empty for rows that cannot move.
     item: String,
     /// A book or section: its path. A chapter: what it sits under.
@@ -1401,7 +1462,7 @@ fn home_menu(row: Option<&HomeRow>) -> Vec<(&'static str, &'static str, &'static
             ("Delete", "d", "delete"),
             ("New book", "B", "book"),
         ],
-        Some(1) | Some(2) => vec![
+        Some(1 | 2) => vec![
             ("New chapter here", "a", "chapter"),
             ("New section", "s", "section"),
             ("Quiz", "q", "quiz"),
@@ -1410,7 +1471,7 @@ fn home_menu(row: Option<&HomeRow>) -> Vec<(&'static str, &'static str, &'static
             ("Delete", "d", "delete"),
             ("New book", "B", "book"),
         ],
-        Some(3) => vec![
+        Some(3 | 6) => vec![
             // Opening a chapter is opening its topics, so there is no separate "Edit".
             ("Open", "Enter", "open"),
             ("Quiz", "q", "quiz"),
@@ -1445,27 +1506,32 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
             let _ = r;
             session::go(app, session::resume(app));
         }
-        ("open", Some(r)) if kind == 3 => {
+        ("open", Some(r)) if kind == 3 || kind == 6 => {
             let slug = r.slug.clone();
             // Opening a chapter shows its topics (the Mastery pane), not the study view.
             session::go(app, async move { session::open_from_home(app, &slug, true).await });
         }
-        ("edit", Some(r)) if kind == 3 || kind == 0 => {
+        ("edit", Some(r)) if matches!(kind, 0 | 3 | 6) => {
             let slug = r.slug.clone();
             session::go(app, async move { session::open_from_home(app, &slug, true).await });
         }
         ("book", _) => name_it(Ask::Book, ""),
         ("section", Some(r)) if matches!(kind, 1..=3) && !r.path.is_empty() => name_it(Ask::Section(r.path.clone()), ""),
         ("section", _) => app.say("A section goes in a book: pick a book first, or B makes one"),
-        ("chapter", r) => name_it(Ask::Chapter(r.filter(|r| matches!(r.kind, 1..=3)).map(|r| r.path.clone()).unwrap_or_default()), ""),
+        ("chapter", r) => name_it(Ask::Chapter(r.filter(|r| matches!(r.kind, 1..=3)).map_or_default(|r| r.path.clone())), ""),
         ("rename", Some(r)) if kind == 1 || kind == 2 => name_it(Ask::RenameShelf(r.path.clone()), &r.name),
         // The chapter you were in, shown first, is that chapter: everything works on it there too.
-        ("rename", Some(r)) if kind == 3 || kind == 0 => name_it(Ask::RenameChapter(r.slug.clone()), &r.name),
-        ("move", Some(r)) if matches!(kind, 0..=3) => {
-            carry.set(Some(if kind == 0 { format!("c:{}", r.slug) } else { r.item.clone() }));
+        ("rename", Some(r)) if matches!(kind, 0 | 3 | 6) => name_it(Ask::RenameChapter(r.slug.clone()), &r.name),
+        ("move", Some(r)) if matches!(kind, 0..=3 | 6) => {
+            carry.set(Some(if kind == 0 || kind == 6 { format!("c:{}", r.slug) } else { r.item.clone() }));
             app.say(&format!("Moving {} · j k choose a book or section · Enter puts it there · Esc cancels", r.name));
         }
-        ("delete", Some(r)) if kind == 3 || kind == 0 => confirm.set(Some(r.slug.clone())),
+        ("delete", Some(r)) if matches!(kind, 0 | 3 | 6) => {
+            // At once, and one key takes it back: no "are you sure?" to answer every time.
+            let _ = &mut confirm;
+            let slug = r.slug.clone();
+            session::go(app, async move { session::remove_chapter(app, &slug).await });
+        }
         ("delete", Some(r)) if kind == 1 || kind == 2 => {
             let path = r.path.clone();
             session::go(app, async move { session::remove_shelf(app, &path).await });
@@ -1474,7 +1540,7 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
             let path = r.path.clone();
             session::go(app, async move { session::quiz(app, &path).await });
         }
-        ("quiz", Some(r)) if kind == 3 || kind == 0 => {
+        ("quiz", Some(r)) if matches!(kind, 0 | 3 | 6) => {
             let slug = r.slug.clone();
             session::go(app, async move {
                 if session::open_chapter(app, &slug).await {
@@ -1484,11 +1550,11 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
             });
         }
         ("undo", _) => session::go(app, session::undo_tree(app)),
-        ("up" | "down", Some(r)) if matches!(kind, 0..=3) => {
-            let (item, by) = (if kind == 0 { format!("c:{}", r.slug) } else { r.item.clone() }, if what == "up" { -1 } else { 1 });
+        ("up" | "down", Some(r)) if matches!(kind, 0..=3 | 6) => {
+            let (item, by) = (if kind == 0 || kind == 6 { format!("c:{}", r.slug) } else { r.item.clone() }, if what == "up" { -1 } else { 1 });
             session::go(app, async move { session::nudge(app, &item, by).await });
         }
-        ("cards", Some(r)) if kind == 3 || kind == 0 => {
+        ("cards", Some(r)) if matches!(kind, 0 | 3 | 6) => {
             let (mut filter, mut list, mut pick) = (app.cards_filter, app.cards_list, app.cards_pick);
             filter.set(r.name.clone());
             list.set(true);
@@ -1549,6 +1615,7 @@ fn HomeView() -> Element {
             HomeRow {
                 kind: match r.kind { Kind::Book => 1, Kind::Section => 2, Kind::Chapter => 3, Kind::Unfiled => 4 },
                 item: if r.kind == Kind::Unfiled { String::new() } else { r.item() },
+                wip: r.kind == Kind::Chapter && state.wip.contains(&r.slug),
                 path: r.path,
                 slug: r.slug,
                 name: r.name,
@@ -1578,27 +1645,40 @@ fn HomeView() -> Element {
                 _ => rows.iter().enumerate().any(|(j, c)| hit[j] && c.kind == 3 && c.path.is_empty()),
             })
             .collect();
-        let mut keep = keep.into_iter();
-        rows.retain(|_| keep.next().unwrap_or(false));
+        let mut at = 0;
+        rows.retain(|_| {
+            at += 1;
+            keep[at - 1]
+        });
     } else if let Some(c) = current.as_ref().filter(|c| titled.iter().any(|(s, _)| s == *c)) {
         // The chapter you were in, first: one Enter picks it up.
         let (n, proven, due, made, badge) = stat(c);
-        rows.insert(0, HomeRow { kind: 0, item: String::new(), path: state.place_of(c).to_string(), slug: c.clone(), name: app.title(c), depth: 0, n, proven, due, made, badge });
+        rows.insert(0, HomeRow { kind: 0, wip: state.wip.contains(c), item: String::new(), path: state.place_of(c).to_string(), slug: c.clone(), name: app.title(c), depth: 0, n, proven, due, made, badge });
+    }
+    if needle.is_empty() {
+        // Chapters still being written, together in one place near the top: each is also where it belongs in its book.
+        let mut writing: Vec<HomeRow> = rows.iter().filter(|r| r.kind == 3 && r.wip).cloned().map(|r| HomeRow { kind: 6, item: String::new(), depth: 1, ..r }).collect();
+        if !writing.is_empty() {
+            let at = usize::from(rows.first().is_some_and(|r| r.kind == 0));
+            let head = HomeRow { kind: 5, wip: false, item: String::new(), path: String::new(), slug: String::new(), name: "In progress".to_string(), depth: 0, n: writing.len(), proven: 0, due: 0, made: 0, badge: String::new() };
+            writing.insert(0, head);
+            rows.splice(at..at, writing);
+        }
     }
     let count = rows.iter().filter(|r| r.kind == 3).count();
     // A filter lands on its first chapter, so Enter opens what was searched for.
     let first = if needle.is_empty() { 0 } else { rows.iter().position(|r| r.kind == 3).unwrap_or(0) };
     let at = sel().unwrap_or(first).min(rows.len().saturating_sub(1));
     let picked = rows.get(at).cloned();
-    let chapter_picked = picked.clone().filter(|r| r.kind == 0 || r.kind == 3);
-    let mut topics: Vec<(u32, String, Mastery)> = chapter_picked.as_ref().map(|r| {
+    let chapter_picked = picked.filter(|r| matches!(r.kind, 0 | 3 | 6));
+    let mut topics: Vec<(u32, String, Mastery)> = chapter_picked.as_ref().map_or_default(|r| {
         if state.wip.contains(&r.slug) {
             return written(&r.slug).iter().enumerate().map(|(i, t)| (i as u32, t.text.lines().next().unwrap_or("").to_string(), Mastery::New)).collect();
         }
         state.live_cards().filter(|c| c.chapter == r.slug && c.kind == "drill")
             .map(|c| (c.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0), c.item.lines().next().unwrap_or("").to_string(), c.mastery(rule)))
             .collect()
-    }).unwrap_or_default();
+    });
     topics.sort_by_key(|t| t.0);
     let picked_wip = chapter_picked.as_ref().is_some_and(|r| state.wip.contains(&r.slug));
     drop(state);
@@ -1697,7 +1777,7 @@ fn HomeView() -> Element {
                     },
                 }
             }
-            if let Some(what) = asking.clone() {
+            if let Some(what) = asking {
                 div { class: "home-ask",
                     span { class: "dim", "{ask_label}" }
                     input { id: "home-ask", value: "{ask_text}", spellcheck: "false",
@@ -1762,6 +1842,8 @@ fn HomeView() -> Element {
                             (1, true) => "row sel shelf book", (1, false) => "row shelf book",
                             (2, true) => "row sel shelf", (2, false) => "row shelf",
                             (4, true) => "row sel shelf loose", (4, false) => "row shelf loose",
+                            (5, true) => "row sel shelf loose wip-sec", (5, false) => "row shelf loose wip-sec",
+                            (6, true) => "row sel leaf wip-sec", (6, false) => "row leaf wip-sec",
                             (_, true) => "row sel leaf", (_, false) => "row leaf",
                         },
                         "data-item": if row.kind == 0 { "" } else { "{row.item}" },
@@ -1771,7 +1853,7 @@ fn HomeView() -> Element {
                             menu.set(None);
                             sel.set(Some(i));
                             // One click opens a chapter (or the Continue row); a book or section just gets selected.
-                            if carry.peek().is_none() && matches!(row.kind, 0 | 3) {
+                            if carry.peek().is_none() && matches!(row.kind, 0 | 3 | 6) {
                                 home_act(app, ui, "open", Some(&row));
                             }
                         } },
@@ -1784,16 +1866,18 @@ fn HomeView() -> Element {
                             document::eval("window.forgeFocus('side-home')");
                         },
                         if row.kind == 0 { span { class: "w", "Continue" } }
+                        if row.wip { span { class: "emblem", title: "Work in progress: its topics are not asked yet", "WIP" } }
                         span { class: "t", "{row.name}" }
+                        if row.kind == 5 { span { class: "w", "{row.n}" } }
                         if row.kind == 3 && Some(&row.slug) == current.as_ref() { span { class: "w", "open" } }
                         if !row.badge.is_empty() {
                             span { class: "w wip", "{row.badge}" }
-                        } else if row.kind == 0 || row.kind == 3 {
+                        } else if matches!(row.kind, 0 | 3 | 6) {
                             if row.made > 0 { span { class: "w", if row.made == 1 { "1 card" } else { "{row.made} cards" } } }
                             if row.due > 0 { span { class: "w", "{row.due} due" } }
                             span { class: "w", "{row.proven}/{row.n}" }
                             span { class: "meter", i { width: "{(row.proven * 100).checked_div(row.n).unwrap_or(0)}%" } }
-                        } else if row.n > 0 {
+                        } else if row.n > 0 && row.kind != 5 {
                             if row.due > 0 { span { class: "w", "{row.due} due" } }
                             span { class: "w", "{row.proven}/{row.n}" }
                         }
@@ -1857,6 +1941,7 @@ fn SidePane(pane: Pane) -> Element {
         Pane::Goals => 6,
         Pane::Home => 0,
         Pane::Vimrc => 8,
+        Pane::Todo => 9,
         _ => 7,
     };
     let right = match pane {
@@ -1871,11 +1956,13 @@ fn SidePane(pane: Pane) -> Element {
         Pane::Excerpt if (app.excerpt_edit)() => "editing · :w saves · /excerpt shows it".to_string(),
         Pane::Excerpt => "e edits".to_string(),
         Pane::Vimrc => ":w applies to every editor".to_string(),
+        Pane::Todo => {
+            let (open, done) = forge_core::todo::counts(&app.todo_text.read());
+            format!("{open} open · {done} done · Enter ticks · :w saves")
+        }
         _ => String::new(),
     };
-    let title = match pane {
-        p => p.name().to_string(),
-    };
+    let title = pane.name().to_string();
     rsx! {
         PaneBox { pane, n, title, right,
             match pane {
@@ -1884,6 +1971,7 @@ fn SidePane(pane: Pane) -> Element {
                 Pane::Goals => rsx! { GoalsView {} },
                 Pane::Home => rsx! { HomeView {} },
                 Pane::Vimrc => rsx! { VimrcView {} },
+                Pane::Todo => rsx! { TodoView {} },
                 _ => rsx! { TodayView {} },
             }
         }
@@ -1895,7 +1983,7 @@ fn StatusLine() -> Element {
     let app = use_context::<App>();
     let focus = (app.focus)();
     let editing_excerpt = focus == Pane::Excerpt && (app.excerpt_edit)();
-    let mode = if editing_excerpt || matches!(focus, Pane::Mastery | Pane::Answer | Pane::Cards | Pane::Vimrc) {
+    let mode = if editing_excerpt || matches!(focus, Pane::Mastery | Pane::Answer | Pane::Cards | Pane::Vimrc | Pane::Todo) {
         match (app.mode)().as_str() {
             "insert" => "INSERT".to_string(),
             "visual" => "VISUAL".to_string(),
@@ -1917,7 +2005,7 @@ fn StatusLine() -> Element {
     };
     let (due, done) = app.today_done();
     let sync = (app.sync_state)();
-    let chapter = (app.chapter)().map_or("no chapter".to_string(), |c| app.title(&c));
+    let chapter = (app.chapter)().map_or_else(|| "no chapter".to_string(), |c| app.title(&c));
     rsx! {
         footer { class: "status",
             span { class: "mode", "{mode}" }

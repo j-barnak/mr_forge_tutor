@@ -1,5 +1,8 @@
 //! The editor pane component: a real Neovim drawn into a webview element.
 
+// `#[component]` writes empty enums of its own for a component that takes props; no attribute on the component reaches them.
+#![allow(clippy::empty_enums)]
+
 use std::path::PathBuf;
 
 use dioxus::prelude::*;
@@ -62,12 +65,11 @@ pub fn NvimPane(
         spawn(async move {
             // The renderer lives as long as the pane; Neovim may be restarted under it.
             let js = format!(
-                r#"{RENDERER_JS}
+                r"{RENDERER_JS}
                 let el = null;
-                while (!(el = document.getElementById({id:?}))) await new Promise(r => setTimeout(r, 15));
+                while (!(el = document.getElementById({dom_id:?}))) await new Promise(r => setTimeout(r, 15));
                 const pane = window.ForgeNvim.create(el, (m) => dioxus.send(m));
-                while (true) pane.handle(await dioxus.recv());"#,
-                id = dom_id
+                while (true) pane.handle(await dioxus.recv());"
             );
             let mut eval = document::eval(&js);
             let (mut cols, mut rows) = (80i64, 24i64);
@@ -118,7 +120,7 @@ pub fn NvimPane(
                             Some(NvimEvent::VimrcError(problem)) => {
                                 let line = problem.lines().last().unwrap_or(&problem).trim().to_string();
                                 if let Some(h) = on_problem {
-                                    h.call(format!("Your Vim settings have a mistake, so the editors run on the built-in defaults plus whatever loaded before it. `/vimrc` opens them.\n\n`{line}`"))
+                                    h.call(format!("Your Vim settings have a mistake, so the editors run on the built-in defaults plus whatever loaded before it. `/vimrc` opens them.\n\n`{line}`"));
                                 }
                             }
                             Some(NvimEvent::SaveFailed(why)) => {
@@ -126,7 +128,7 @@ pub fn NvimPane(
                                 if client.save_checked().await.is_err() {
                                     let line = why.lines().last().unwrap_or(&why).trim().to_string();
                                     if let Some(h) = on_problem {
-                                        h.call(format!("Could not save what you are typing. It is still in the editor, and nothing saved earlier was lost. Free some disk space, then `:w`.\n\n`{line}`"))
+                                        h.call(format!("Could not save what you are typing. It is still in the editor, and nothing saved earlier was lost. Free some disk space, then `:w`.\n\n`{line}`"));
                                     }
                                 }
                             }
@@ -139,7 +141,7 @@ pub fn NvimPane(
                             Some(NvimEvent::Say(text)) => app.say(&text),
                             Some(NvimEvent::Stray(text)) => {
                                 if let Some(h) = on_problem {
-                                    h.call(format!("Something was typed outside this pane's text, so it was not saved anywhere. Here it is:\n\n```\n{text}\n```"))
+                                    h.call(format!("Something was typed outside this pane's text, so it was not saved anywhere. Here it is:\n\n```\n{text}\n```"));
                                 }
                             }
                             Some(NvimEvent::Exited) | None => {

@@ -82,7 +82,7 @@ window.forgeFlow(async ({ wait, $, snap, shot, key, alt, keys, prompt, pick, nam
     rename: async (i) => { await prompt(`/rename Zeta Work ${shard} v${i}`, 1000); },
     move: async () => { await prompt(`/move ${BOOK}`, 1000); },
     tag: async (i) => { await prompt(`/tag Zeta::Tag${i % 3}`, 900); },
-    delete_restore: async () => { await prompt("/delete", 600); await prompt("/delete yes", 1000); await prompt("/removed 1", 1200); await prompt(`/open zeta-work-${shard}`, 900); },
+    delete_restore: async () => { await prompt("/delete", 1200); await prompt("/removed 1", 1200); await prompt(`/open zeta-work-${shard}`, 900); },
     // From the list, on the row the open chapter is shown on first.
     delete_from_home: async () => { alt("0"); await wait(600); for (let k = 0; k < 40; k++) { key("k"); await wait(10); } key("d"); await wait(500); key("y"); await wait(1000); await prompt("/removed 1", 1200); await prompt(`/open zeta-work-${shard}`, 900); },
     rename_from_home: async (i) => { alt("0"); await wait(600); for (let k = 0; k < 40; k++) { key("k"); await wait(10); } key("r"); await name(`Zeta Work ${shard} h${i}`, 1000); },
@@ -105,6 +105,20 @@ window.forgeFlow(async ({ wait, $, snap, shot, key, alt, keys, prompt, pick, nam
     colon_q: async () => { await esc(); await ex("q", 700); },
     colon_wq: async () => { await esc(); await ex("wq", 700); },
     zz: async () => { await esc(); await keys("ZZ"); await wait(700); },
+    // Every other way a pane might be closed by habit: none may leave the app in a state that needs a restart.
+    colon_q_bang: async () => { await esc(); await ex("q!", 700); },
+    colon_qa: async () => { await esc(); await ex("qa", 700); },
+    colon_wqa: async () => { await esc(); await ex("wqa", 700); },
+    colon_xa: async () => { await esc(); await ex("xa", 700); },
+    colon_x: async () => { await esc(); await ex("x", 700); },
+    colon_close: async () => { await esc(); await ex("close", 700); },
+    colon_only: async () => { await esc(); await ex("only", 700); },
+    colon_hide: async () => { await esc(); await ex("hide", 700); },
+    colon_cq: async () => { await esc(); await ex("cq", 1200); },
+    zq: async () => { await esc(); await keys("ZQ"); await wait(700); },
+    ctrl_w_c: async () => { await esc(); ctrl("w"); await wait(60); await keys("c"); await wait(700); },
+    ctrl_w_q: async () => { await esc(); ctrl("w"); await wait(60); await keys("q"); await wait(700); },
+    ctrl_w_o: async () => { await esc(); ctrl("w"); await wait(60); await keys("o"); await wait(700); },
     colon_w: async () => { await esc(); await ex("w", 600); },
     pane_down: async () => { await esc(); ctrl("j"); await wait(400); },
     pane_up: async () => { await esc(); ctrl("k"); await wait(400); },
@@ -112,8 +126,8 @@ window.forgeFlow(async ({ wait, $, snap, shot, key, alt, keys, prompt, pick, nam
     pane_right: async () => { await esc(); ctrl("l"); await wait(400); },
   };
   // In the chapter text and on the answer sheet a shorter list is enough: the editor is the same one.
-  const TEXT_OPS = ["open_by_command", "new_by_command", "open_from_home", "leave_editing", "study", "done", "paste", "history", "colon_q", "pane_down"];
-  const ANSWER_OPS = ["drill", "submit", "open_by_command", "text_half", "home_and_back", "colon_q"];
+  const TEXT_OPS = ["open_by_command", "new_by_command", "open_from_home", "leave_editing", "study", "done", "paste", "history", "colon_q", "colon_wq", "colon_q_bang", "colon_qa", "colon_cq", "zq", "ctrl_w_c", "pane_down"];
+  const ANSWER_OPS = ["drill", "submit", "open_by_command", "text_half", "home_and_back", "colon_q", "colon_wq", "colon_q_bang", "colon_qa", "colon_cq", "zz", "ctrl_w_q"];
   OPS.submit = async () => { await esc(); alt("Enter"); await wait(700); key("3"); await wait(500); key("3"); await wait(700); };
 
   const cases = [];

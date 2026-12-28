@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
     put(&mut log, Event::Time { mode: "drill".into(), seconds: 300 })?;
     put(&mut log, Event::GoalMastered { goal: "g1".into() })?;
     put(&mut log, Event::ChapterStatus { chapter: "io".into(), wip: true })?;
-    put(&mut log, Event::AnkiSent { note_id: 1700000000000, deck: "Forge".into(), front: "Front".into(), card_key: Some("io/D1".into()) })?;
+    put(&mut log, Event::AnkiSent { note_id: 1_700_000_000_000, deck: "Forge".into(), front: "Front".into(), card_key: Some("io/D1".into()) })?;
     put(&mut log, Event::CardRetired { key: "io/D2".into() })?;
     // TREE: the kinds that arrived in 0.1.5
     put(&mut log, Event::Shelf { path: "OS".into(), gone: false })?;

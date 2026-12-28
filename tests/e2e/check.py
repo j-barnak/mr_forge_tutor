@@ -14,6 +14,13 @@ failed = []
 count = 0
 
 
+def read(*parts):
+    try:
+        return open(os.path.join(ROOT, *parts), errors="replace").read()
+    except FileNotFoundError:
+        return ""
+
+
 def jl(path):
     """Records of a log file. A torn record (one check tears one on purpose) is skipped, as the app does."""
     out = []
@@ -139,7 +146,7 @@ if (r := step("undo-twice")):
 if (r := step("asked2")) and (a := step("asked")):
     check("empty Enter asks the next one", r["question"] and r["question"] != a["question"], r["question"])
 if (r := step("blocked")):
-    check("an open question is not silently replaced", "A question is still open" in log(r))
+    check("asking for another question sets the open one aside, and says so", "set aside without a grade" in log(r) and not any(e.startswith("error") for e in r["log"]), r["log"][-2:])
 if (r := step("skipped")):
     check("skip drops the question", "Dropped without a grade" in r["status"] and r["bar"] == "", r["status"])
 if (r := step("excerpt")):
@@ -417,6 +424,36 @@ for path in glob.glob(os.path.join(W, "data2", "log", "*.jsonl")):
 check("second computer has all progress", len(events2) >= len(events) - 1 and len(events) > 800, (len(events2), len(events)))
 check("second computer has chapters and cards file", os.path.exists(os.path.join(W, "data2", "chapters", "e2e-chapter", "MASTERY.md")) and os.path.exists(os.path.join(W, "data2", "CARDS.md")))
 check("scratch answer sheet is not synced", not os.path.exists(os.path.join(W, "data2", "ANSWER.md")) or open(os.path.join(W, "data2", "ANSWER.md")).read() == "")
+# Vim settings written in the app travel with the study data.
+def settings(data):
+    try:
+        return open(os.path.join(W, data, "vimrc.vim")).read()
+    except FileNotFoundError:
+        return ""
+check("the second computer has the first's Vim settings as last saved, or none if they were never changed", settings("data2") in ("", settings("data")) and "Your Vim settings" in settings("data"), (settings("data2")[:80], settings("data")[:80]))
+with open(os.path.join(W, "data", "vimrc.vim"), "w") as f:
+    f.write("set number\n")
+for env in (env1, env2):
+    subprocess.run([binary, "sync"], env=env, capture_output=True, text=True)
+check("Vim settings written on one computer arrive on the other", settings("data2") == "set number\n", settings("data2")[-200:])
+# Changed on both computers before either syncs: each keeps its own in use, and the other's is not lost.
+before1 = settings("data")
+with open(os.path.join(W, "data", "vimrc.vim"), "a") as f:
+    f.write("set scrolloff=4\n")
+with open(os.path.join(W, "data2", "vimrc.vim"), "w") as f:
+    f.write("set relativenumber\n")
+for env in (env1, env2, env2, env1):
+    out = subprocess.run([binary, "sync"], env=env, capture_output=True, text=True)
+    check("sync with changed Vim settings", out.returncode == 0, out.stdout + out.stderr)
+two = settings("data2")
+check("Vim settings changed on both: this computer's stay in use", two.startswith("set relativenumber\n"), two[:120])
+check("Vim settings changed on both: the other computer's are underneath, commented out", '" set scrolloff=4' in two and '" set number' in two and "From another computer" in two, two[-300:])
+check("Vim settings changed on both: nothing but this computer's lines takes effect", [l for l in two.splitlines() if l.strip() and not l.lstrip().startswith('"')] == ["set relativenumber"], two)
+check("Vim settings: both computers end with the same file", settings("data") == two, (len(settings("data")), len(two)))
+# Put back, so the later sessions run on the settings they expect.
+with open(os.path.join(W, "data", "vimrc.vim"), "w") as f:
+    f.write(before1)
+subprocess.run([binary, "sync"], env=env1, capture_output=True, text=True)
 
 
 # ---- Session b: tutor and Anki connected (local stand-ins) ----
@@ -500,7 +537,7 @@ ev = []
 for path in glob.glob(os.path.join(T, "data", "log", "*.jsonl")):
     ev += jl(path)
 rv = sorted([e for e in ev if e.get("type") == "review" and not e.get("imported")], key=lambda e: e["at"])
-check("tutor: reviews logged (pass, elaboration, partial, coded pass)", [(e["grade"], e.get("elaboration", False)) for e in rv] == [("pass", False), ("pass", True), ("partial", False), ("pass", False)] and rv[-1].get("form") == "code", [(e["grade"], e.get("elaboration")) for e in rv])
+check("tutor: reviews logged (pass, elaboration, partial, coded pass)", [(e["grade"], e.get("elaboration", False)) for e in rv][:4] == [("pass", False), ("pass", True), ("partial", False), ("pass", False)] and rv[3].get("form") == "code", [(e["grade"], e.get("elaboration")) for e in rv])
 if len(rv) == 3:
     check("tutor: pass is tutor-graded with confidence and feedback", not rv[0]["self_reported"] and rv[0].get("confidence") == 95 and "MOCK FEEDBACK" in rv[0]["feedback"], rv[0])
     check("tutor: elaboration stored with its form and text", rv[1].get("form") == "why" and "build logic" in rv[1]["answer"], rv[1])
@@ -519,7 +556,8 @@ check("tutor: goal written to GOALS.md", "## Goal g5 · Mock goal" in goals_md a
 reqs = [json.loads(l) for l in open(os.path.join(ROOT, "mock.jsonl"))]
 api = [r for r in reqs if r["kind"] == "api"]
 anki = [r["body"] for r in reqs if r["kind"] == "anki"]
-check("api: every tutor feature made a request", len(api) == 15, len(api))
+check("api: every tutor feature made a request", len(api) == 25, len(api))
+check("tutor: switching and leaving added exactly one grade to the history, the one the tutor suggested", len(rv) == 5 and rv[4]["grade"] == "pass", [(e["grade"], e.get("key")) for e in rv[4:]])
 check("api: three card suggestions asked (both sides, uncovered, Front only)", sum('"card_suggestion"' in json.dumps(r["body"].get("tools", [])) for r in api) == 3)
 if (r := step("code-asked")):
     check("coded drill: the unit has a section to read, a concept and a program to write", all(w in r["question"] for w in ("Read:", "MOCK CODED UNIT", "Code:", "How it felt:")), r["question"])
@@ -548,6 +586,51 @@ if adds:
     note = adds[0]["params"]["note"]
     check("anki: note carries deck, tags and highlighted code", note["deckName"] == "Forge" and "forge" in note["tags"] and "forge::" + last_key.replace("/", "::") in note["tags"] and "<pre" in note["fields"]["Back"] and "?" in note["fields"]["Front"], note)
 check("anki: resend updates fields", any(a["action"] == "updateNoteFields" and a["params"]["note"]["id"] == 1001 for a in anki), [a["action"] for a in anki])
+
+# Out of one way of studying and into another, at any point.
+def fresh(r, before):
+    return r["log"][len(before["log"]):] if before else r["log"]
+modes = [("sw-drill", "code-again", "drill"), ("sw-code", "sw-drill", "Code:"), ("sw-review", "sw-code", "review"), ("sw-next", "sw-review", "tutor"), ("sw-drill-again", "sw-next", "drill")]
+for name, before, word in modes:
+    if (r := step(name)):
+        new = fresh(r, steps.get(before))
+        asked = [e for e in new if e.startswith("question")]
+        check(f"tutor: switching · {name}: the new way of studying has its question open, in the answer pane", r["app"]["asking"] and r["question"] and r["focus"] == "ed-answer" and len(asked) == 1 and word in asked[0] and "submits" in r["bar"], (r["question"][:50], r["focus"], [e[:60] for e in new]))
+        check(f"tutor: switching · {name}: nothing refused, no error", not any("still open" in e or e.startswith("error") for e in new), [e[:80] for e in new])
+        if before != "code-again":
+            check(f"tutor: switching · {name}: the question left behind is said to be set aside, ungraded", sum("set aside without a grade" in e for e in new) == 1 and steps[before]["question"] != r["question"], [e[:80] for e in new])
+if (r := step("sw-code")):
+    check("tutor: switching · what had been written is shown once more, not lost", any("Half an answer I had started." in e for e in fresh(r, steps.get("sw-drill"))), fresh(r, steps.get("sw-drill"))[:1])
+if (r := step("sw-stopped")):
+    check("tutor: /stop leaves the question: nothing open, no bar, said so", not r["app"]["asking"] and r["question"] == "" and r["bar"] == "" and "Left" in r["status"], (r["status"].replace("\n", " / "), r["bar"]))
+if (r := step("sw-stop-idle")):
+    check("tutor: /stop with nothing open says so and changes nothing", "Nothing is open" in r["status"] and not r["app"]["asking"], r["status"].replace("\n", " / "))
+if (r := step("sw-graded-on-switch")) and (f := step("sw-feedback")):
+    new = fresh(r, f)
+    check("tutor: switching after the tutor read an answer takes its suggested grade and says how to take it back", any(e.startswith("grade") and "Good" in e for e in new) and any("as the tutor suggested" in e and "/undo" in e for e in new), [e[:90] for e in new])
+    check("tutor: switching · and the new question is open", r["app"]["asking"] and r["question"] and r["question"] != f["question"] and "submits" in r["bar"], r["question"][:60])
+if (r := step("sw-alt-dot")):
+    check("tutor: Alt+. leaves the question too", not r["app"]["asking"] and r["question"] == "" and "Left" in r["status"], r["status"].replace("\n", " / "))
+if (r := step("sw-exit-idle")):
+    check("tutor: /exit is the same as /stop", "Nothing is open" in r["status"], r["status"].replace("\n", " / "))
+switch_log = [l for f in glob.glob(os.path.join(T, "data", "log", "*.jsonl")) for l in open(f) if '"type":"review"' in l]
+if (r := step("steps-suggested")):
+    check("tutor: /steps shows smaller questions and writes nothing yet", "Smaller questions leading up to" in r["log"][-1] and "MOCK STEP: what is the first part?" in r["log"][-1] and "nothing is written yet" in r["log"][-1] and "Steps suggested" in r["status"], r["log"][-1][:200])
+    check("tutor: /steps keeps out what is not a question", "MOCK ANSWER" not in r["log"][-1] and "```" not in r["log"][-1], r["log"][-1][:300])
+topics_b = read("b", "data", "chapters", "comparch-14-2-transistors", "MASTERY.md")
+if (r := step("steps-taken")):
+    lines = [l for l in topics_b.split("\n") if l.startswith("- ")]
+    at = next((i for i, l in enumerate(lines) if l.startswith("- MOCK STEP: what is the first part?")), -1)
+    whose = (steps.get("steps-suggested") or {"log": [""]})["log"][-1].split("“")[-1].split("”")[0] if at >= 0 else ""
+    check("tutor: /steps take puts the smaller questions in front of the topic, which now comes after them", at >= 0 and lines[at + 1].startswith("- MOCK STEP: what is the second part?") and lines[at + 2].startswith("- " + whose) and whose and "#after::" in lines[at + 2] and "#name::" in lines[at] and "smaller questions added" in r["status"], (lines[max(0, at):at + 3], whose, r["status"].replace("\n", " / ")))
+if (r := step("links-suggested")):
+    check("tutor: /links shows what builds on what and what is easily confused, and writes nothing yet", "comes after" in r["log"][-1] and "easily confused" in r["log"][-1] and "nothing is written yet" in r["log"][-1], r["log"][-1][:200])
+if (r := step("links-taken")):
+    check("tutor: /links take writes the links as tags on the topics", "#after::" in topics_b and "#like::" in topics_b and "links written" in r["status"], r["status"].replace("\n", " / "))
+    kept = [l.split(" #")[0] for l in topics_b.split("\n") if l.startswith("- ")]
+    check("tutor: after steps and links every topic that was there is still there, worded as it was", len(kept) >= 26 and len(set(kept)) == len(kept), len(kept))
+if (r := step("links-none")):
+    check("tutor: /links take with nothing waiting says so", "No links are waiting" in r["log"][-1], r["log"][-1])
 
 
 # ---- Session c: a fresh install joins from inside the app ----
@@ -591,12 +674,6 @@ def session_steps(name):
         pass
     return lambda step_name: out.get(step_name) or (check(f"{name}: {step_name} reached", False, "the flow stopped before this step") or None)
 
-
-def read(*parts):
-    try:
-        return open(os.path.join(ROOT, *parts), errors="replace").read()
-    except FileNotFoundError:
-        return ""
 
 
 def git_show(repo, path):
@@ -744,11 +821,11 @@ if (r := sd("t-chapter-renamed")):
     check("a chapter renamed from the menu keeps its place", "Tree Chapter Renamed" in (under(r["tree"], "Part 1") or []) and r["menu"] == [], (under(r["tree"], "Part 1"), r["status"].replace("\n", " / ")))
 check("a renamed chapter is still the same chapter on disk", read("d", "data", "chapters", "tree-chapter-one", "EXCERPT.md").startswith("# Tree Chapter"), read("d", "data", "chapters", "tree-chapter-one", "EXCERPT.md")[:60])
 if (r := sd("t-delete-ask")):
-    check("delete asks first, naming the chapter and what it holds", "Delete “Tree Chapter Renamed”?" in r["homeConfirm"] and "1 topics, 1 reviews" in r["homeConfirm"] and "/removed" in r["homeConfirm"], r["homeConfirm"])
+    check("delete acts at once, names the chapter and what it holds, and says how to take it back", "“Tree Chapter Renamed” deleted" in r["status"] and "1 topics, 1 reviews" in r["status"] and "u or /undo takes it back" in r["status"] and "Tree Chapter Renamed" not in " ".join(r["tree"]) and r["homeConfirm"] == "", (r["status"].replace("\n", " / "), r["homeConfirm"]))
 if (r := sd("t-delete-kept")):
-    check("any key but y keeps the chapter", "Tree Chapter Renamed" in (under(r["tree"], "Part 1") or []) and r["homeConfirm"] == "", r["status"].replace("\n", " / "))
+    check("u takes the delete back: the chapter is where it was", "Tree Chapter Renamed" in (under(r["tree"], "Part 1") or []) and r["app"]["removed"] == [], (r["status"].replace("\n", " / "), r["app"]["removed"]))
 if (r := sd("t-deleted")):
-    check("y deletes: gone from the tree, said so", "Tree Chapter Renamed" not in " ".join(r["tree"]) and "deleted" in r["status"] and "/removed" in r["status"], (r["status"].replace("\n", " / "), r["tree"][:4]))
+    check("deleted again: gone from the tree, said so", "Tree Chapter Renamed" not in " ".join(r["tree"]) and "deleted" in r["status"] and "/removed" in r["status"], (r["status"].replace("\n", " / "), r["tree"][:4]))
     check("deleting the open chapter leaves Home with no chapter open", r["focus"] == "side-home" and "Tree Chapter" not in r["heads"][0], (r["focus"], r["heads"][0]))
 check("a deleted chapter's files are all still there", "What is a tree made of?" in read(*TREE_TOPICS) and "books, sections and chapters" in read("d", "data", "chapters", "tree-chapter-one", "EXCERPT.md"), "")
 if (r := sd("t-name-taken")):
@@ -764,7 +841,9 @@ if (r := sd("t-continue-row")):
 if (r := sd("t-continued")):
     check("Enter continues it: its next topic, or that all were passed today", r["focus"] == "ed-answer" and "mastery" not in r["layout"] and (r["question"].startswith("tree-chapter-one/") or "was passed today" in r["log"][-1]), (r["question"][:60], r["focus"], r["log"][-1][:120]))
 if (r := sd("t-delete-cmd")):
-    check("/delete asks before doing anything", "/delete yes" in r["log"][-1] and "Tree Chapter Renamed" in r["log"][-1], r["log"][-1])
+    check("/delete acts at once and says how to take it back", "Tree Chapter Renamed" in r["log"][-1] and "/undo takes it back" in r["log"][-1] and "nothing is erased" in r["log"][-1], r["log"][-1])
+if (r := sd("t-delete-cmd-undone")):
+    check("/undo takes the delete back and the chapter is open again", "Tree Chapter Renamed" in r["heads"][0] and r["app"]["removed"] == [] and "open again" in r["status"], (r["heads"][0], r["status"].replace("\n", " / ")))
 if (r := sd("t-commands")):
     t = clean(r["tree"])
     check("/move, /rename, /section and /book do the same from the prompt", "Tree Chapter Final" in (under(r["tree"], "Test Book") or []) and "Wing" in (under(r["tree"], "Test Book") or []) and "Shelf Two" in t, (under(r["tree"], "Test Book"), [l for l in t if not l.startswith(" ")]))
@@ -780,7 +859,7 @@ except FileNotFoundError:
 kinds = [e.get("type") for e in tree_log]
 check("every change to the tree is one line in the log", all(k in kinds for k in ("shelf", "shelf_moved", "chapter_placed", "chapter_removed", "ordered")), sorted(set(kinds)))
 gone = [e["removed"] for e in tree_log if e.get("type") == "chapter_removed" and e.get("chapter") == "tree-chapter-one"]
-check("delete and restore are both in the log", gone == [True, False], gone)
+check("every delete and every taking back is in the log, and the chapter ends up there", gone == [True, False] * (len(gone) // 2) and len(gone) >= 4, gone)
 revs = [e for e in tree_log if e.get("type") == "review" and e.get("key", "").startswith("tree-chapter-one/")]
 check("a restored chapter still has its reviews", len(revs) >= 1, len(revs))
 pushed = subprocess.run(["git", "--git-dir", os.path.join(ROOT, "d", "remote.git"), "show", "main:chapters/tree-chapter-one/MASTERY.md"], capture_output=True, text=True).stdout
@@ -792,7 +871,7 @@ if (r := sd("t-continue-renamed")):
 if (r := sd("t-continue-moved")):
     check("move works on the row of the chapter you were in", any(t.startswith("test two") for t in (under(r["tree"], "Test Book") or [])), (under(r["tree"], "Test Book"), r["status"]))
 if (r := sd("t-continue-delete-ask")):
-    check("delete on that row asks first", "test two" in r["homeConfirm"], (r["homeConfirm"], r["status"]))
+    check("delete on that row names what went and how to take it back", "test two" in r["status"] and "takes it back" in r["status"], r["status"])
 if (r := sd("t-continue-deleted")):
     check("and deletes it: gone from the list, kept in /removed", not any("test two" in t for t in r["tree"]) and "deleted" in r["status"], (r["tree"][:3], r["status"]))
     check("a deleted chapter's files are still on disk", os.path.exists(os.path.join(ROOT, "d", "data", "chapters", "test", "MASTERY.md")), "")
@@ -840,12 +919,12 @@ if sm("m-end"):
         ("m-book-back", "u brings the book back", lambda r: "Menu Book" in bare(r)),
         ("m-continue-rename", "menu, the chapter you were in: Rename", lambda r: r["tree"][0].lstrip("> ").startswith("Continue: Menu Sibling Two") and "Menu Sibling Two" in kids(r, "Menu Shelf")),
         ("m-continue-move", "menu, the chapter you were in: Move to", lambda r: "Menu Sibling Two" in kids(r, "Menu Book")),
-        ("m-continue-delete-ask", "menu, the chapter you were in: Delete asks first", lambda r: "Menu Sibling Two" in r["homeConfirm"]),
+        ("m-continue-delete-ask", "menu, the chapter you were in: Delete says what went and how to take it back", lambda r: "Menu Sibling Two" in r["status"] and "takes it back" in r["status"]),
         ("m-continue-delete", "and deletes it, keeping it in /removed", lambda r: "Menu Sibling Two" not in bare(r) and r["app"]["removed"] == ["menu-sibling"] and r["app"]["chapter"] in (None, "None")),
         ("m-restored", "/removed brings it back where it was", lambda r: "Menu Sibling Two" in kids(r, "Menu Book") and r["app"]["removed"] == []),
         ("c-made", "by command: /book, /section, /move, /rename", lambda r: kids(r, "Command Book") == ["First"] and kids(r, "First") == ["Command Sibling"]),
         ("c-section-beside", "by command: /section with a bare name goes where the chapter is", lambda r: "Second" in kids(r, "First")),
-        ("c-deleted", "by command: /delete asks, /delete yes does it", lambda r: "Command Sibling" not in bare(r) and r["app"]["removed"] == ["menu-sibling"]),
+        ("c-deleted", "by command: /delete does it at once", lambda r: "Command Sibling" not in bare(r) and r["app"]["removed"] == ["menu-sibling"]),
         ("c-restored", "by command: /removed 1 brings it back", lambda r: "Command Sibling" in kids(r, "First") and r["app"]["removed"] == []),
         ("r-book-twice", "refused: a book name already there, whatever its case", lambda r: r["same"] and "already there" in said(r)),
         ("r-bad-name", "refused: a name with ::", lambda r: r["same"] and "cannot contain" in said(r)),
@@ -857,7 +936,7 @@ if sm("m-end"):
         ("r-book-not-empty", "refused: deleting a book that holds something", lambda r: r["same"] and "is not empty" in said(r)),
         ("r-rename-clash", "refused: renaming a book to a name already there", lambda r: r["same"] and "already there" in said(r)),
         ("r-move-cancel", "Esc cancels a move", lambda r: r["same"] and "cancelled" in said(r)),
-        ("r-delete-kept", "any key but y keeps the chapter", lambda r: r["same"] and "Kept" in said(r)),
+        ("r-delete-kept", "a delete taken back with u leaves everything as it was", lambda r: r["same"] and "Taken back" in said(r)),
         ("r-deleted-name", "refused: a new chapter under a deleted chapter's name", lambda r: "deleted chapter has that name" in said(r) and r["app"]["removed"] == ["menu-inner"]),
         ("m-end", "after all of it, everything is intact", lambda r: any("Everything is intact" in e for e in r["feed"][-3:]) and r["app"]["removed"] == [] and "Menu Inner" in kids(r, "Part B")),
     ]
@@ -1028,6 +1107,114 @@ if se("me-end"):
     check("method · /verify finds everything intact", any("Everything is intact" in e for e in se("me-verify")["feed"][-1:]), se("me-verify")["feed"][-1:])
 else:
     check("method · the session ran to its end", False)
+
+# ---- Session w: work in progress by default, saving that syncs, closing by habit, the to-do list ----
+sw = session_steps("w")
+if sw("w-verify"):
+    made = ["wip-by-key", "wip-by-mastery", "wip-by-new", "wip-by-text"]
+    for name, slug, how in [("w-new", "wip-by-new", "/new"), ("w-mastery", "wip-by-mastery", "/mastery <title>"), ("w-text", "wip-by-text", "/text <title>"), ("w-key", "wip-by-key", "a on the chapter list")]:
+        r = sw(name)
+        check(f"wip · a chapter made by {how} starts as work in progress, marked WIP in its pane", slug in r["app"]["wip"] and "WIP" in r["heads"][0] and r["app"]["chapter"] == slug, (r["app"]["wip"], r["heads"][0]))
+    r = sw("w-home")
+    check("wip · the chapter list has an In progress section holding each of them, with the WIP mark", sorted(r["wip"]) == sorted("WIP " + t for t in ["Wip By Key", "Wip By Mastery", "Wip By New", "Wip By Text"]), r["wip"])
+    check("wip · and each carries the mark in its own place in the list too", all(t in r["emblems"] for t in ["Wip By Key", "Wip By Mastery", "Wip By New", "Wip By Text"]), r["emblems"])
+    r = sw("w-saved")
+    topics = read("w", "data", "chapters", "wip-by-new", "MASTERY.md")
+    check("wip · :w saves the topics and says the chapter is still in progress", "What is a marker topic?" in topics and "Second topic that builds on it?" in topics and "work in progress" in r["status"], (r["status"].replace("\n", " / "), topics[-160:]))
+    sent = subprocess.run(["git", "--git-dir", os.path.join(ROOT, "w", "remote.git"), "show", "HEAD:chapters/wip-by-new/MASTERY.md"], capture_output=True, text=True).stdout
+    r = sw("w-saved-synced")
+    check("save · a few seconds after :w the saved text is on the other side, with no /sync typed", "What is a marker topic?" in sent and "synced" in r["status"] and not any("/sync" in e for e in r["log"]), (r["status"].replace("\n", " / "), sent[-120:]))
+    r = sw("w-wq-editing")
+    check("wip · :wq from editing goes back to studying, the chapter still in progress", r["app"]["layout"] == "Study" and "wip-by-new" in r["app"]["wip"] and r["shown"] == ["Answer", "Tutor"], (r["app"]["layout"], r["shown"]))
+    r = sw("w-still-wip")
+    check("wip · saving, :wq and going to another chapter and back never finish a chapter", r["app"]["wip"] == made, r["app"]["wip"])
+    r = sw("w-done-refused")
+    check("wip · /done without the chapter's text is refused, with the reason and what to do", "wip-by-new" in r["app"]["wip"] and "has no text" in r["log"][-1] and "/text" in r["log"][-1], r["log"][-1])
+    r = sw("w-done")
+    check("wip · /done with topics and text finishes it, and only that chapter", r["app"]["wip"] == [m for m in made if m != "wip-by-new"] and "WIP" not in r["heads"][0], (r["app"]["wip"], r["heads"][0], r["status"].replace("\n", " / ")))
+    r = sw("w-home-after-done")
+    check("wip · a finished chapter leaves the In progress section and loses the mark", "WIP Wip By New" not in r["wip"] and "Wip By New" not in r["emblems"] and len(r["wip"]) == 3, (r["wip"], r["emblems"]))
+    r = sw("w-tags")
+    check("method · the tags that link topics are not listed as subjects", "subject 1" in r["log"][-1] and "after::" not in r["log"][-1] and "name::" not in r["log"][-1], r["log"][-1][-200:])
+
+    whole_ed = lambda r: [f"{k}: {v.get('wins')} windows, type {v.get('buftype')!r}" for k, v in r["editors"].items() if v.get("wins") != 1 or v.get("buftype") or not v.get("own") or not v.get("current")]
+    r = sw("w-q-main")
+    check("close · :q in a study pane closes nothing, saves, and says what is going on", r["shown"] == ["Answer", "Tutor"] and "study panes stay open" in r["status"] and "An answer I was writing." in r["answer"], (r["shown"], r["status"].replace("\n", " / ")))
+    r = sw("w-q-zoom")
+    check("close · :q in a zoomed pane brings the other panes back", not r["app"]["zoom"] and r["shown"] == ["Answer", "Tutor"] and "All panes are back" in r["status"], (r["app"]["zoom"], r["shown"]))
+    ways = ["wq", "q!", "wq!", "qa", "qall", "wqa", "xa", "x", "close", "only", "hide", "cq", "exit", "bd", "qa!", "tabclose", "ZZ", "ZQ", "^Wc", "^Wq", "^Wo"]
+    closing = {"wq", "q!", "wq!", "qa", "qall", "wqa", "xa", "x", "close", "cq", "exit", "ZZ", "ZQ"}
+    bad = []
+    for w in ways:
+        r = sw(f"w-study-{w}")
+        if not r:
+            continue
+        why = []
+        if r["shown"] != ["Answer", "Tutor"] or r["app"]["layout"] != "Study": why.append(f"panes {r['shown']}")
+        if r["focusedPanes"] != ["Answer"] or r["focus"] != "ed-answer": why.append(f"focus {r['focus']} {r['focusedPanes']}")
+        if whole_ed(r): why.append("; ".join(whole_ed(r)))
+        if "An answer I was writing." not in r["answer"]: why.append("the answer being written is gone")
+        if any(e.startswith("error") or "No command" in e for e in r["log"]): why.append([e[:80] for e in r["log"] if e.startswith("error") or "No command" in e][-1])
+        if w in closing and "study panes stay open" not in r["status"]: why.append(f"said {r['status']!r}"[:120])
+        if why: bad.append((w, why))
+    check(f"close · {len(ways)} ways of leaving a study pane by habit: the panes, the focus, the editor and the answer are all as they were", not bad, bad[:3])
+    bad = []
+    for w in ways:
+        b, r = sw(f"w-editing-{w}"), sw(f"w-edit-{w}")
+        if not (b and r):
+            continue
+        why = []
+        if b["app"]["layout"] != "Mastery" or b["focus"] != "ed-mastery": why.append(f"did not start in editing: {b['app']['layout']} {b['focus']}")
+        if w in closing and (r["app"]["layout"] != "Study" or r["shown"] != ["Answer", "Tutor"] or r["focus"] != "ed-answer"): why.append(f"did not go back to studying: {r['app']['layout']} {r['shown']} {r['focus']}")
+        if w not in closing and r["app"]["layout"] not in ("Study", "Mastery"): why.append(r["app"]["layout"])
+        if len(r["focusedPanes"]) != 1 or not r["focusVisible"]: why.append(f"focus {r['focusedPanes']}")
+        if whole_ed(r): why.append("; ".join(whole_ed(r)))
+        if any(e.startswith("error") or "No command" in e for e in r["log"]): why.append("an error line")
+        if why: bad.append((w, why))
+    check(f"close · the same {len(ways)} ways while editing a chapter: closing goes back to studying, nothing is left half open", not bad, bad[:3])
+    check("close · the topics written before all that are still in the file", "What is a marker topic?" in read("w", "data", "chapters", "wip-by-new", "MASTERY.md") and "A marker is a known line of text" in read("w", "data", "chapters", "wip-by-new", "EXCERPT.md"))
+    r = sw("w-q-vimrc")
+    check("close · :q in the Vim settings pane closes that pane", r["app"]["side"] == "None" and r["shown"] == ["Answer", "Tutor"], (r["app"]["side"], r["shown"]))
+    r = sw("w-wq-cards")
+    check("close · :wq in the cards pane closes that pane", r["app"]["side"] == "None" and r["shown"] == ["Answer", "Tutor"], (r["app"]["side"], r["shown"]))
+    r = sw("w-after-quits")
+    check("close · after all of it the app is an ordinary study screen with every editor whole", r["shown"] == ["Answer", "Tutor"] and not whole_ed(r) and not any(e.startswith("error") for e in r["log"]), (r["shown"], whole_ed(r)))
+
+    r = sw("w-here")
+    check("here · /here says where you are and what works from there", "Here: Tutor · Wip By New" in r["log"][-1] and "/next" in r["log"][-1] and "At the prompt" in r["log"][-1], r["log"][-1][:200])
+    r2 = sw("w-here-key")
+    check("here · Alt+? does the same from an editor, and names that pane", sum("Here:" in e for e in r2["log"]) == sum("Here:" in e for e in r["log"]) + 1 and "Here: Answer" in r2["log"][-1] and "In this editor" in r2["log"][-1] and r2["focus"] == "ed-answer", (r2["log"][-1][:120], r2["status"][:30]))
+    r = sw("w-here-home")
+    check("here · on the chapter list it gives the list's keys", "Here: Tutor" in r["log"][-1] or "In the list" in r["log"][-1], r["log"][-1][:120])
+
+    r = sw("w-todo-added")
+    todo = read("w", "data", "TODO.md")
+    check("todo · /todo with words adds an item and opens the list in a pane of its own", r["app"]["side"] == "Some(Todo)" and r["focus"] == "ed-todo" and "- [ ] read chapter five" in r["todo"] and "To do" in r["shown"], (r["app"]["side"], r["focus"], r["todo"][:80]))
+    r = sw("w-todo-two")
+    check("todo · a second item goes under the first, and the pane counts them", "- [ ] write the topics" in r["todo"] and r["todo"].index("read chapter five") < r["todo"].index("write the topics") and any("2 open" in h for h in r["heads"]), ([h for h in r["heads"] if "To do" in h], r["todo"][:120]))
+    r = sw("w-todo-ticked")
+    check("todo · Enter ticks the line, o starts the next item, Enter in an item starts another, :w saves", todo.startswith("- [x] read chapter five\n- [ ] write the topics\n- [ ] typed in the pane\n- [ ] and the next one") and "To-do list saved · 3 open, 1 done" in r["status"], (todo, r["status"].replace("\n", " / ")))
+    r = sw("w-todo-closed")
+    check("todo · :q closes the pane and nothing else", r["app"]["side"] == "None" and r["shown"] == ["Answer", "Tutor"] and len(r["focusedPanes"]) == 1, (r["app"]["side"], r["shown"], r["focusedPanes"]))
+    r = sw("w-todo-again")
+    check("todo · Alt+9 opens it again as it was left", r["app"]["side"] == "Some(Todo)" and "- [x] read chapter five" in r["todo"] and "and the next one" in r["todo"], r["todo"][:160])
+    r = sw("w-todo-wq")
+    check("todo · :wq saves and closes it", r["app"]["side"] == "None" and r["shown"] == ["Answer", "Tutor"], (r["app"]["side"], r["shown"]))
+    sent = subprocess.run(["git", "--git-dir", os.path.join(ROOT, "w", "remote.git"), "show", "HEAD:TODO.md"], capture_output=True, text=True).stdout
+    check("todo · the list syncs with everything else", "read chapter five" in sent, sent[:120])
+
+    r = sw("w-fit")
+    check("fit · /fit with too little history says how much it takes and keeps the standard schedule", "takes 300" in r["log"][-1] and "standard schedule is used" in r["log"][-1], r["log"][-1][:200])
+    r = sw("w-fit-check")
+    check("fit · /fit check says there is nothing to compare yet, rather than a number from nothing", "How well the schedule predicts you" in r["log"][-1] and "nothing to compare" in r["log"][-1], r["log"][-1][:200])
+    r = sw("w-verify")
+    last = r["feed"][-1]
+    check("verify · everything is intact, chapter by chapter, with nothing changed by the check", "Everything is intact" in last and "Chapter by chapter" in last and "agrees" in last and "need a look" not in last and "Brought in line" not in last, last[:300])
+    check("verify · a chapter in progress is named as such", "Wip By Mastery (WIP)" in last, last[-400:])
+    errors = [e[:120] for k in ("w-home", "w-after-quits", "w-todo-wq", "w-verify") for e in sw(k)["feed"] if e.startswith("error")]
+    check("new · no error line anywhere in the session", not errors, errors[:2])
+else:
+    check("new · the session ran to its end", False)
 
 print(f"{count - len(failed)} of {count} end-to-end checks passed")
 for f in failed:

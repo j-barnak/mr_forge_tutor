@@ -5,6 +5,7 @@
 //! and is clean today. The learner owns the file; the app appends new goals and
 //! never rewrites existing blocks.
 
+use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -16,7 +17,7 @@ static GOAL_HEAD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^##\s+Goal\s+(\S+)\s*(?:[·:\-—]\s*(.*?))?\s*$").unwrap());
 static CARD_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[-*]\s+([\w.\-]+/[A-Za-z]+\d+)\b").unwrap());
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct DrillGoal {
     pub id: String,
     pub title: String,
@@ -74,11 +75,11 @@ pub fn parse(text: &str) -> Vec<DrillGoal> {
 pub fn render_block(id: &str, title: &str, outcome: &str, scope: Option<&str>, cards: &[&Card], today: NaiveDate) -> String {
     let mut s = format!("\n## Goal {id} · {title}\nOutcome: {outcome}\nDeclared: {today}\n");
     if let Some(scope) = scope {
-        s.push_str(&format!("Scope: {scope}\n"));
+        let _ = writeln!(s, "Scope: {scope}");
     }
     s.push_str("Cards:\n");
     for c in cards {
-        s.push_str(&format!("- {}  \"{}\"\n", c.key, c.item.replace('"', "'")));
+        let _ = writeln!(s, "- {}  \"{}\"", c.key, c.item.replace('"', "'"));
     }
     s
 }
@@ -100,6 +101,8 @@ pub fn next_goal_id(goals: &[DrillGoal]) -> String {
 }
 
 /// Progress of one card toward a goal.
+// Four separate facts about a card, each shown on its own.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardProgress {
     pub key: String,
@@ -150,7 +153,7 @@ pub fn card_progress(card: &Card, sched: &Scheduler, rule: MasteryRule, now: Dat
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GoalKind {
     /// From GOALS.md: proven by drilling its cards.
     Drill,
@@ -200,22 +203,24 @@ pub fn goal_keys(goal: &DrillGoal, state: &State) -> Vec<String> {
 pub fn drill_goal_status(goal: &DrillGoal, state: &State, sched: &Scheduler, rule: MasteryRule, now: DateTime<Utc>) -> GoalStatus {
     let cards: Vec<CardProgress> = goal_keys(goal, state)
         .iter()
-        .map(|key| match state.cards.get(key) {
-            Some(card) => card_progress(card, sched, rule, now),
-            None => CardProgress {
-                key: key.clone(),
-                item: "(no such card)".to_string(),
-                exists: false,
-                last_grade: None,
-                pass_days: 0,
-                clean_today: false,
-                recall: None,
-                due: None,
-                mastery: Mastery::New,
-                self_reported: false,
-                spaced: false,
-                blocker: Some("card not found; check the key in GOALS.md".to_string()),
-            },
+        .map(|key| {
+            state.cards.get(key).map_or_else(
+                || CardProgress {
+                    key: key.clone(),
+                    item: "(no such card)".to_string(),
+                    exists: false,
+                    last_grade: None,
+                    pass_days: 0,
+                    clean_today: false,
+                    recall: None,
+                    due: None,
+                    mastery: Mastery::New,
+                    self_reported: false,
+                    spaced: false,
+                    blocker: Some("card not found; check the key in GOALS.md".to_string()),
+                },
+                |card| card_progress(card, sched, rule, now),
+            )
         })
         .collect();
     let all_spaced = !cards.is_empty() && cards.iter().all(|c| c.spaced);

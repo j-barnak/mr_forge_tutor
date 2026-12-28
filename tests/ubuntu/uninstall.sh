@@ -76,6 +76,74 @@ mkdir -p "$APP.new/nvim" "$APP.old"; echo x > "$APP.new/mr_forge_fire"
 ./Ubuntu2204_Install.sh --uninstall > /tmp/u5.log 2>&1
 t "leftovers of an interrupted install are removed" gone
 
+echo "== over a copy installed with cargo, with study data and Vim settings already there"
+./Ubuntu2204_Install.sh --uninstall > /dev/null 2>&1
+install || bad "install"
+CARGO=$HOME/.cargo/bin/mr_forge_fire
+mkdir -p "$HOME/.cargo/bin"; cp "$APP/mr_forge_fire" "$CARGO"
+./Ubuntu2204_Install.sh --uninstall > /dev/null 2>&1
+# As it is after `cargo binstall` and a first run: the launcher starts the cargo copy.
+"$CARGO" install-launcher > /dev/null 2>&1
+t "before the installer runs, the launcher starts the cargo copy" grep -q "Exec=.*\.cargo/bin/mr_forge_fire" "$ENTRY"
+mkdir -p "$DATA/chapters/mine" "$DATA/log" "$SETTINGS"
+echo "- A topic written before the installer ran?" > "$DATA/chapters/mine/MASTERY.md"
+printf 'set relativenumber\nnnoremap <Space>w :w<CR>\n' > "$DATA/vimrc.vim"
+echo "set number" > "$SETTINGS/vimrc"
+mine() { cd "$HOME" && find .cargo .local/share/mr_forge_fire .config/mr_forge_fire -type f -exec sha256sum {} + | sort; cd "$HOME"; }
+kept=$(mine)
+install; rc=$?
+t "the installer runs over a cargo copy and says it left that copy alone" bash -c "test $rc = 0 && grep -q 'installed with cargo is still at' /tmp/install.log"
+t "the install passes its own check" ./Ubuntu2204_Install.sh --check
+t "the launcher now starts the installed copy" grep -q "Exec=.*mr-forge-fire-app/mr_forge_fire" "$ENTRY"
+t "the cargo copy, the study data and both Vim settings files are byte for byte the same" test "$kept" = "$(mine)"
+install
+t "installing again (an update) changes none of them either" test "$kept" = "$(mine)"
+t "the Vim settings are the ones written, after the update" bash -c "grep -q 'nnoremap <Space>w' $DATA/vimrc.vim && grep -q 'set number' $SETTINGS/vimrc"
+./Ubuntu2204_Install.sh --uninstall > /tmp/u7.log 2>&1; rc=$?
+t "uninstall removes the installed copy and says the cargo copy stays" bash -c "test $rc = 0 && ! test -e $APP && ! test -e $CMD && grep -q 'copy installed with cargo' /tmp/u7.log"
+t "the cargo copy is still there and the launcher starts it again" bash -c "test -x $CARGO && grep -q 'Exec=.*\.cargo/bin/mr_forge_fire' $ENTRY"
+t "the study data and Vim settings are still byte for byte the same" test "$kept" = "$(mine)"
+"$APP/uninstall.sh" > /dev/null 2>&1 || true
+install; "$APP/uninstall.sh" > /tmp/u8.log 2>&1; rc=$?
+t "the uninstaller kept with the app does the same" bash -c "test $rc = 0 && ! test -e $APP && test -x $CARGO && grep -q 'Exec=.*\.cargo/bin/mr_forge_fire' $ENTRY && grep -q 'copy installed with cargo' /tmp/u8.log"
+t "and nothing of the learner's changed" test "$kept" = "$(mine)"
+rm -rf "$HOME/.cargo" "$ENTRY" "$ICON" "$DATA" "$SETTINGS"
+
+echo "== Install$N.sh and Uninstall$N.sh, the scripts named for this release"
+N=${UBUNTU/./}
+cp /proj/Install*.sh /proj/Uninstall*.sh "$HOME/"
+mkdir -p "$DATA/chapters/mine" "$SETTINGS"
+echo "- A topic that every install and uninstall must leave alone?" > "$DATA/chapters/mine/MASTERY.md"
+printf 'set relativenumber\n' > "$DATA/vimrc.vim"; echo "set number" > "$SETTINGS/vimrc"
+mine() { cd "$HOME" && find .local/share/mr_forge_fire .config/mr_forge_fire -type f -exec sha256sum {} + | sort; cd "$HOME"; }
+kept=$(mine)
+./Uninstall$N.sh > /tmp/n0.log 2>&1; rc=$?
+t "Uninstall$N.sh with nothing installed says so and is harmless" bash -c "test $rc = 0 && grep -q 'not installed here' /tmp/n0.log"
+./Install$N.sh --from "$BUNDLE" > /tmp/n1.log 2>&1; rc=$?
+t "Install$N.sh installs" bash -c "test $rc = 0 && grep -q '^Installed Mr. Forge Fire' /tmp/n1.log && test -x $APP/mr_forge_fire && test -f $ENTRY && test -x $CMD"
+t "Install$N.sh --check passes" ./Install$N.sh --check
+first=$(cd "$APP" && find . -type f -exec sha256sum {} + | sort)
+./Install$N.sh --from "$BUNDLE" > /tmp/n2.log 2>&1; rc=$?
+t "Install$N.sh a second time ends in the same install" bash -c "test $rc = 0 && test \"$first\" = \"\$(cd $APP && find . -type f -exec sha256sum {} + | sort)\" && ! ls -d $APP.* 2>/dev/null | grep -q ."
+t "study data and Vim settings are byte for byte the same after both" test "$kept" = "$(mine)"
+other=$([ "$N" = 2204 ] && echo 2404 || echo 2204)
+./Install$other.sh --check > /tmp/n3.log 2>&1; rc=$?
+t "the script named for another release says which one this is, and still works" bash -c "test $rc = 0 && grep -q 'This is Ubuntu $UBUNTU' /tmp/n3.log"
+./Uninstall$N.sh > /tmp/n4.log 2>&1; rc=$?
+t "Uninstall$N.sh removes everything the install put there" bash -c "test $rc = 0 && grep -q 'is uninstalled' /tmp/n4.log" 
+t "nothing of the app is left" gone
+./Uninstall$N.sh > /tmp/n5.log 2>&1; rc=$?
+t "Uninstall$N.sh a second time finds nothing and is harmless" bash -c "test $rc = 0 && grep -q 'not installed here' /tmp/n5.log"
+t "study data and Vim settings are still byte for byte the same" test "$kept" = "$(mine)"
+# Run from somewhere else, without the installer beside it: the uninstaller kept with the app is used.
+./Install$N.sh --from "$BUNDLE" > /dev/null 2>&1
+mkdir -p /tmp/alone; cp "$HOME/Uninstall$N.sh" /tmp/alone/
+/tmp/alone/Uninstall$N.sh > /tmp/n6.log 2>&1; rc=$?
+t "Uninstall$N.sh on its own, with nothing beside it, uninstalls too" bash -c "test $rc = 0 && grep -q 'is uninstalled' /tmp/n6.log"
+t "and leaves nothing of the app" gone
+t "and the learner's files as they were" test "$kept" = "$(mine)"
+rm -rf "$DATA" "$SETTINGS" /tmp/alone
+
 echo "== the bundle's own install.sh and uninstall.sh"
 rm -rf /tmp/b; mkdir /tmp/b; tar -xzf "$BUNDLE" -C /tmp/b
 # The scripts under test are the checkout's, whatever the bundle was built from.

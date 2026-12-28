@@ -8,6 +8,8 @@ use anthropic::types::beta::messages::{
     BetaCacheControl, BetaEffortLevel, BetaFallbacksParam, BetaMessageParam, BetaOutputConfig, BetaStopReason,
     BetaTextBlockParam, BetaTool, MessageCreateParams,
 };
+use std::fmt::Write as _;
+
 use anthropic::Client;
 use anyhow::{anyhow, bail, Result};
 use schemars::JsonSchema;
@@ -68,7 +70,7 @@ pub struct Context {
     pub form: String,
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct GradeRecord {
     /// fail, partial, pass or easy.
     pub grade: Grade,
@@ -84,13 +86,13 @@ pub struct GradeRecord {
     pub worth_carding: String,
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct ElaborationRecord {
     /// true only if the answer adds a real reason, example, contrast or prediction of the learner's own; false if it restates the fact.
     pub genuine: bool,
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct DumpRecord {
     /// Idea units of the scope that the learner recalled correctly.
     pub stuck: u32,
@@ -102,7 +104,7 @@ pub struct DumpRecord {
     pub pointers: Vec<String>,
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct GoalProposal {
     /// Short title, a few words.
     pub title: String,
@@ -110,7 +112,7 @@ pub struct GoalProposal {
     pub cards: Vec<String>,
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Default)]
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Default)]
 pub struct CardSuggestion {
     /// The Front: one clear question, in Markdown. Empty if no Front was asked for.
     pub front: String,
@@ -120,6 +122,30 @@ pub struct CardSuggestion {
     pub quote: String,
     /// False if the excerpt does not cover the question.
     pub covered: bool,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct LinkSuggestion {
+    /// `after` if the first topic builds on the second; `like` if the two are easily confused with each other.
+    pub relation: String,
+    /// Number of the first topic, as listed.
+    pub topic: u32,
+    /// Number of the second topic, as listed.
+    pub other: u32,
+    /// One short clause on why, without stating any answer.
+    pub why: String,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Default)]
+pub struct LinkProposal {
+    /// Only links that clearly hold. Empty if none do.
+    pub links: Vec<LinkSuggestion>,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Default)]
+pub struct StepProposal {
+    /// Two to four smaller questions, each a single question ending in a question mark. Questions only, never an answer or a hint at one.
+    pub steps: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -170,18 +196,18 @@ fn history_block(ctx: &Context) -> String {
 }
 
 impl Tutor {
-    pub fn new(api_key: &str) -> Result<Tutor> {
+    pub fn new(api_key: &str) -> Result<Self> {
         // FORGE_API_BASE points the tutor at another endpoint: a proxy, or the
         // stand-in server the end-to-end check uses.
-        let client = match std::env::var("FORGE_API_BASE").ok().filter(|u| !u.is_empty()) {
-            Some(url) => anthropic::ClientBuilder::new().api_key(api_key).base_url(url).max_retries(0).build(),
-            None => Client::new(api_key),
-        }
-        .map_err(|e| anyhow!("API key: {e}"))?;
-        Ok(Tutor { client })
+        let client = std::env::var("FORGE_API_BASE")
+            .ok()
+            .filter(|u| !u.is_empty())
+            .map_or_else(|| Client::new(api_key), |url| anthropic::ClientBuilder::new().api_key(api_key).base_url(url).max_retries(0).build())
+            .map_err(|e| anyhow!("API key: {e}"))?;
+        Ok(Self { client })
     }
 
-    fn params(&self, ctx: &Context, user: String, max_tokens: i64) -> MessageCreateParams {
+    fn params(ctx: &Context, user: String, max_tokens: i64) -> MessageCreateParams {
         MessageCreateParams::new(ctx.model.as_str(), [BetaMessageParam::user(user)], max_tokens)
             .system(system(ctx))
             .output_config(BetaOutputConfig::new().effort(BetaEffortLevel::Medium))
@@ -266,7 +292,7 @@ impl Tutor {
             history_block(ctx),
             if form == "code" { "Reply with the unit only: no preamble, nothing after it." } else { "Reply with the question only: no label, no preamble, nothing after it." }
         );
-        let text = self.stream_text(self.params(ctx, user, 4000), out).await?;
+        let text = self.stream_text(Self::params(ctx, user, 4000), out).await?;
         Ok(text.trim().to_string())
     }
 
@@ -291,7 +317,7 @@ impl Tutor {
             history_block(ctx)
         );
         self.stream_with_record(
-            self.params(ctx, user, 8000),
+            Self::params(ctx, user, 8000),
             "record_grade",
             "Record the grade for the answer you just gave feedback on.",
             out,
@@ -314,7 +340,7 @@ impl Tutor {
             ctx.topic
         );
         self.stream_with_record(
-            self.params(ctx, user, 4000),
+            Self::params(ctx, user, 4000),
             "record_elaboration",
             "Record whether the elaboration was genuine.",
             out,
@@ -334,7 +360,7 @@ impl Tutor {
             "The learner did a closed-book brain dump of this scope of the excerpt: <scope>{scope}</scope>\n\n<dump>\n{dump}\n</dump>\n\nSplit the scope into idea units (gist, not wording) and sort each as recalled, missing, or wrong. Tell the learner the count of each, list what they got wrong with where the excerpt says otherwise, and for what is missing give only where to re-read (section or the paragraph's opening words), never the content. Then call `record_dump` once."
         );
         self.stream_with_record(
-            self.params(ctx, user, 8000),
+            Self::params(ctx, user, 8000),
             "record_dump",
             "Record the counts and re-read pointers for the brain dump.",
             out,
@@ -348,26 +374,28 @@ impl Tutor {
             "Topic: <topic>{}</topic>\n\nYou asked:\n<question>\n{question}\n</question>\n\nThe learner is stuck and asked for a hint. What they have written so far:\n<so_far>\n{so_far}\n</so_far>\n\nGive exactly one hint: a cue that narrows where to look in memory (a related idea, the first step, a question back to them), in one or two sentences. Do not state the answer or any part of it, and do not quote the excerpt.",
             ctx.topic
         );
-        self.stream_text(self.params(ctx, user, 3000), out).await
+        self.stream_text(Self::params(ctx, user, 3000), out).await
     }
 
     /// Answer a message the learner typed to the tutor. `open_question` is the
     /// question they are currently being tested on, if any: nothing in the
     /// reply may answer it.
     pub async fn chat(&self, ctx: &Context, open_question: Option<&str>, message: &str, out: &UnboundedSender<String>) -> Result<String> {
-        let guard = match open_question {
-            Some(q) => format!("The learner is in the middle of answering this question from memory:\n<question>\n{q}\n</question>\nNothing you say may answer it or narrow it down; if their message asks for that, say they can use /hint (which marks the attempt as aided) and stop.\n\n"),
-            None => String::new(),
-        };
+        let guard = open_question.map_or_else(String::new, |q| {
+            format!("The learner is in the middle of answering this question from memory:\n<question>\n{q}\n</question>\nNothing you say may answer it or narrow it down; if their message asks for that, say they can use /hint (which marks the attempt as aided) and stop.\n\n")
+        });
         let user = format!(
             "{guard}The learner wrote to you:\n<message>\n{message}\n</message>\n\nReply briefly. Clarify what a question means, discuss feedback you gave, or point to where in the excerpt something is covered. If they ask you to explain material they have not yet been tested on, ask them to say what they think first."
         );
-        self.stream_text(self.params(ctx, user, 4000), out).await
+        self.stream_text(Self::params(ctx, user, 4000), out).await
     }
 
     /// Choose the cards whose recall would prove a free-text outcome.
     pub async fn propose_goal(&self, model: &str, outcome: &str, cards: &[(String, String)]) -> Result<GoalProposal> {
-        let list: String = cards.iter().map(|(key, item)| format!("{key}\t{item}\n")).collect();
+        let list = cards.iter().fold(String::new(), |mut list, (key, item)| {
+            let _ = writeln!(list, "{key}\t{item}");
+            list
+        });
         let ctx = Context { model: model.to_string(), ..Default::default() };
         let user = format!(
             "The learner wants to prove this outcome by recall:\n<outcome>{outcome}</outcome>\n\nThese are their drill cards, one per line as key, tab, question:\n<cards>\n{list}</cards>\n\nPick the cards that someone who had achieved the outcome would have to be able to answer. Prefer a tight set (5 to 15) over a broad one, and use only keys from the list. Call `propose_goal` once."
@@ -385,6 +413,45 @@ impl Tutor {
         Ok(proposal)
     }
 
+    /// Suggest which of the learner's topics build on which, and which are
+    /// easily confused. The learner takes or leaves each; nothing is written here.
+    pub async fn suggest_links(&self, ctx: &Context, topics: &[String]) -> Result<Vec<LinkSuggestion>> {
+        let list = topics.iter().enumerate().fold(String::new(), |mut list, (i, t)| {
+            let _ = writeln!(list, "{}. {}", i + 1, t.lines().next().unwrap_or(""));
+            list
+        });
+        let user = format!(
+            "These are the learner's own topic questions for one chapter, numbered:\n<topics>\n{list}</topics>\n\nSay which topics build on which (`after`: answering the first truly needs what the second asks about), and which pairs a learner would easily confuse with each other (`like`). Only links that clearly hold: a link that does not hold costs the learner reviews they needed. Few is fine, none is fine. Never state or hint at any answer. Call `propose_links`."
+        );
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_, proposal): (String, LinkProposal) = self.stream_with_record(Self::params(ctx, user, 4000), "propose_links", "Record the suggested links.", &tx).await?;
+        // What comes back is untrusted: only links between two different topics that exist, of a kind the app knows.
+        let n = topics.len() as u32;
+        let mut seen = std::collections::BTreeSet::new();
+        Ok(proposal
+            .links
+            .into_iter()
+            .filter(|l| matches!(l.relation.as_str(), "after" | "like") && (1..=n).contains(&l.topic) && (1..=n).contains(&l.other) && l.topic != l.other)
+            .filter(|l| seen.insert(if l.relation == "like" { (0, l.topic.min(l.other), l.topic.max(l.other)) } else { (1, l.topic, l.other) }))
+            .take(20)
+            .map(|mut l| {
+                l.why = l.why.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+                l
+            })
+            .collect())
+    }
+
+    /// Break a topic the learner missed into smaller questions. Questions
+    /// only: whatever else comes back is thrown away.
+    pub async fn suggest_steps(&self, ctx: &Context, topic: &str, gaps: &str) -> Result<Vec<String>> {
+        let user = format!(
+            "The learner missed this topic of their own:\n<topic>\n{topic}\n</topic>\n\nWhat was missing from their answer:\n<gaps>\n{gaps}\n</gaps>\n\nBreak the topic into two to four smaller questions that lead up to it, each answerable from the chapter text, each a single question on one line. Questions only: never an answer, a definition or a hint at one. Call `propose_steps`."
+        );
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_, proposal): (String, StepProposal) = self.stream_with_record(Self::params(ctx, user, 2000), "propose_steps", "Record the smaller questions.", &tx).await?;
+        Ok(proposal.steps.iter().filter_map(|s| crate::links::as_step(s)).take(4).collect())
+    }
+
     /// Draft the Back of a flashcard whose Front the learner wrote. Only from
     /// the excerpt and what the learner got right.
     /// Suggest one or both sides of a flashcard. The learner reads and vets it; nothing here reaches Anki on its own.
@@ -399,7 +466,7 @@ impl Tutor {
         );
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let (_, mut card): (String, CardSuggestion) = self
-            .stream_with_record(self.params(ctx, user, 4000), "card_suggestion", "Record the suggested flashcard.", &tx)
+            .stream_with_record(Self::params(ctx, user, 4000), "card_suggestion", "Record the suggested flashcard.", &tx)
             .await?;
         // What was not asked for, or is not backed by the text, is dropped here whatever the model sent.
         if !want_front {

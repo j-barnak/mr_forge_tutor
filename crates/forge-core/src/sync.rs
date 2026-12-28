@@ -1,4 +1,6 @@
-//! Sync through git. The data folder is a repository; progress lives in
+//! Sync through git.
+//!
+//! The data folder is a repository; progress lives in
 //! per-device log files, so two machines never touch the same file and a pull
 //! always merges cleanly. Only text edited on two machines can conflict, and
 //! then this machine's version stays in place and the other machine's version
@@ -35,7 +37,7 @@ fn ignore_list(have: Option<&str>) -> Option<String> {
     Some(out)
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct SyncReport {
     pub committed: bool,
     pub pulled: bool,
@@ -64,7 +66,7 @@ impl SyncReport {
 
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-async fn git(root: &Path, args: &[&str]) -> Result<(bool, String)> {
+pub(crate) async fn git(root: &Path, args: &[&str]) -> Result<(bool, String)> {
     // A remote that never answers must not hold the app up for ever.
     let run = Command::new("git").args(args).current_dir(root).env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true).output();
     let Ok(out) = tokio::time::timeout(TIMEOUT, run).await else {
@@ -81,20 +83,38 @@ async fn git_raw(root: &Path, args: &[&str]) -> Result<(bool, String)> {
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).to_string()))
 }
 
-/// Whether this folder holds any study history yet.
+/// Whether this folder holds anything of the learner's yet: study history, or a
+/// chapter, card or to-do written before any of it was studied. Only a folder
+/// with none of these may be replaced outright by what another computer has.
 fn has_progress(root: &Path) -> bool {
-    std::fs::read_dir(root.join("log"))
-        .map(|d| d.flatten().any(|f| f.metadata().map(|m| m.len() > 0).unwrap_or(false)))
-        .unwrap_or(false)
+    fn any_text(dir: &Path) -> bool {
+        std::fs::read_dir(dir).is_ok_and(|d| {
+            d.flatten().any(|f| f.metadata().is_ok_and(|m| if m.is_dir() { any_text(&f.path()) } else { m.len() > 0 }))
+        })
+    }
+    any_text(&root.join("log"))
+        || any_text(&root.join("chapters"))
+        || ["CARDS.md", crate::todo::NAME].iter().any(|f| std::fs::read_to_string(root.join(f)).is_ok_and(|t| !untouched(f, &t)))
 }
 
-pub async fn is_repo(root: &Path) -> bool {
+/// Whether a file is still as a first start leaves it: nothing of the learner's in it.
+fn untouched(name: &str, text: &str) -> bool {
+    let fresh = match name {
+        "GOALS.md" => crate::config::GOALS_TEMPLATE.to_string(),
+        "CARDS.md" => crate::config::CARDS_TEMPLATE.to_string(),
+        "config.json" => serde_json::to_string_pretty(&crate::config::Config::default()).unwrap_or_default(),
+        _ => String::new(),
+    };
+    text.trim().is_empty() || text.trim() == fresh.trim()
+}
+
+pub fn is_repo(root: &Path) -> bool {
     root.join(".git").exists()
 }
 
 /// Make the data folder a repository (first machine).
 pub async fn init(root: &Path) -> Result<()> {
-    if !is_repo(root).await {
+    if !is_repo(root) {
         let (ok, out) = git(root, &["init", "-b", "main"]).await?;
         if !ok {
             bail!("git init failed: {out}");
@@ -103,6 +123,14 @@ pub async fn init(root: &Path) -> Result<()> {
     let ignore = root.join(".gitignore");
     if let Some(list) = ignore_list(std::fs::read_to_string(&ignore).ok().as_deref()) {
         crate::safe::write_atomic(&ignore, list)?;
+    }
+    // Vim settings changed on two computers are never spliced together line by
+    // line: one side's file stays whole and the other's is handed back whole.
+    let attributes = root.join(".git").join("info").join("attributes");
+    let whole = format!("{} merge=binary\n", crate::vimrc::NAME);
+    if std::fs::read_to_string(&attributes).ok().as_deref() != Some(whole.as_str()) {
+        std::fs::create_dir_all(root.join(".git").join("info"))?;
+        crate::safe::write_atomic(&attributes, &whole)?;
     }
     let exclude = root.join(".git").join("info").join("exclude");
     if std::fs::read_to_string(&exclude).ok().as_deref() != Some(EXCLUDE) {
@@ -189,7 +217,7 @@ async fn recover(root: &Path) -> Result<()> {
     if merging {
         let (_, changed) = git(root, &["diff", "--name-only"]).await?;
         for name in changed.lines().map(str::trim).filter(|n| !n.is_empty()) {
-            let text = std::fs::read(root.join(name)).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+            let text = std::fs::read(root.join(name)).map_or_default(|b| String::from_utf8_lossy(&b).to_string());
             let marked = text.lines().any(|l| l.starts_with("<<<<<<< ")) && text.lines().any(|l| l.starts_with(">>>>>>> "));
             if marked {
                 git(root, &["checkout", "HEAD", "--", name]).await?;
@@ -200,10 +228,26 @@ async fn recover(root: &Path) -> Result<()> {
 }
 
 pub async fn sync(root: &Path, device: &str) -> Result<SyncReport> {
+    sync_with(root, device, |_| false).await
+}
+
+/// Vim settings that are only the starter text, and that have never been sent.
+async fn unsent_starter(root: &Path, starter: &impl Fn(&str) -> bool) -> bool {
+    let name = crate::vimrc::NAME;
+    std::fs::read_to_string(root.join(name)).is_ok_and(|t| starter(&t)) && !git(root, &["cat-file", "-e", &format!("HEAD:{name}")]).await.is_ok_and(|(ok, _)| ok)
+}
+
+/// [`sync`], told what the untouched starter Vim settings look like. Those are
+/// never sent: they would only collide with real settings from another
+/// computer, which take their place when they arrive.
+pub async fn sync_with(root: &Path, device: &str, starter: impl Fn(&str) -> bool) -> Result<SyncReport> {
     init(root).await?;
     recover(root).await?;
     let mut report = SyncReport::default();
     git(root, &["add", "-A"]).await?;
+    if unsent_starter(root, &starter).await {
+        git(root, &["rm", "--cached", "-q", "--ignore-unmatch", "--", crate::vimrc::NAME]).await?;
+    }
     let (clean, _) = git(root, &["diff", "--cached", "--quiet"]).await?;
     if !clean {
         let msg = format!("study progress from {device}");
@@ -227,17 +271,63 @@ pub async fn sync(root: &Path, device: &str) -> Result<SyncReport> {
         let (has_upstream, _) = git(root, &["rev-parse", "--verify", "origin/main"]).await?;
         if has_upstream {
             let (has_head, _) = git(root, &["rev-parse", "--verify", "HEAD"]).await?;
+            // Real settings are about to arrive where only the starter is: it makes way for them.
+            if unsent_starter(root, &starter).await && git(root, &["cat-file", "-e", &format!("origin/main:{}", crate::vimrc::NAME)]).await?.0 {
+                let _ = std::fs::remove_file(root.join(crate::vimrc::NAME));
+            }
             let (related, _) = git(root, &["merge-base", "HEAD", "origin/main"]).await?;
             let (merged, out) = if has_head && !related && !has_progress(root) {
-                // A fresh install joining progress made elsewhere: take it as it is.
-                git(root, &["reset", "--hard", "origin/main"]).await?
+                // A fresh install joining progress made elsewhere: take it as it is,
+                // except Vim settings already written here, which stay in use.
+                let settings = root.join(crate::vimrc::NAME);
+                let ours = std::fs::read_to_string(&settings).ok().filter(|t| !t.trim().is_empty());
+                // Whatever else was written here first (goals, say) is not dropped either:
+                // what the account has no file for stays, what it has another version of
+                // is handed back to be kept.
+                let (_, names) = git(root, &["ls-files"]).await?;
+                let mine: Vec<(String, String)> = names
+                    .lines()
+                    .filter(|n| *n != ".gitignore" && *n != crate::vimrc::NAME)
+                    .filter_map(|n| std::fs::read_to_string(root.join(n)).ok().filter(|t| !untouched(n, t)).map(|t| (n.to_string(), t)))
+                    .collect();
+                let done = git(root, &["reset", "--hard", "origin/main"]).await?;
+                if done.0 {
+                    let mut back = false;
+                    for (name, text) in mine {
+                        match std::fs::read_to_string(root.join(&name)) {
+                            Ok(theirs) if theirs == text => {}
+                            Ok(_) => report.kept.push((name, text)),
+                            Err(_) => {
+                                crate::safe::write_atomic(&root.join(&name), &text)?;
+                                git(root, &["add", "--", &name]).await?;
+                                back = true;
+                            }
+                        }
+                    }
+                    if back {
+                        git(root, &["commit", "-q", "-m", &format!("study progress from {device}")]).await?;
+                    }
+                }
+                if let (true, Some(ours)) = (done.0, ours) {
+                    let theirs = std::fs::read_to_string(&settings).unwrap_or_default();
+                    if theirs.trim() != ours.trim() {
+                        crate::safe::write_atomic(&settings, &ours)?;
+                        git(root, &["add", "--", crate::vimrc::NAME]).await?;
+                        git(root, &["commit", "-q", "-m", &format!("Vim settings from {device}")]).await?;
+                        if !theirs.trim().is_empty() {
+                            report.kept.push((crate::vimrc::NAME.to_string(), theirs));
+                        }
+                    }
+                }
+                done
             } else if has_head {
                 git(root, &["merge", "--no-edit", "--allow-unrelated-histories", "origin/main"]).await?
             } else {
                 git(root, &["reset", "--hard", "origin/main"]).await?
             };
-            let mut out = out;
-            if !merged {
+            let out = if merged {
+                out
+            } else {
                 // Edited on both machines. Keep ours where the edits collide, and
                 // hand the other version back so it can be kept in history.
                 let (_, names) = git(root, &["diff", "--name-only", "--diff-filter=U"]).await?;
@@ -264,8 +354,8 @@ pub async fn sync(root: &Path, device: &str) -> Result<SyncReport> {
                         return Ok(report);
                     }
                 }
-                out = text;
-            }
+                text
+            };
             report.pulled |= !out.contains("Already up to date");
         }
         let (ahead, _) = git(root, &["rev-parse", "--verify", "HEAD"]).await?;
@@ -288,6 +378,7 @@ pub async fn sync(root: &Path, device: &str) -> Result<SyncReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[tokio::test]
     async fn a_sync_cut_short_recovers_on_the_next_one() {
@@ -551,6 +642,118 @@ mod tests {
         assert_eq!(Log::open(&a.join("log"), "dev-a").unwrap().events.len(), 2);
     }
 
+    fn count(root: &Path) -> usize {
+        Log::open(&root.join("log"), "reader").unwrap().events.len()
+    }
+
+    #[tokio::test]
+    async fn a_wrong_address_says_so_and_leaves_everything_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = bare(dir.path()).await;
+        let a = dir.path().join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        add_card(&a, "dev-a", "ch/D1");
+        add_card(&a, "dev-a", "ch/D2");
+        set_remote(&a, dir.path().join("no-such-place.git").to_str().unwrap()).await.unwrap();
+        let r = sync(&a, "dev-a").await.unwrap();
+        assert!(r.problem.as_deref().is_some_and(|p| p.contains("could not reach")), "{r:?}");
+        assert_eq!(count(&a), 2);
+        // Asked again, the same plain answer, and still nothing harmed.
+        assert!(sync(&a, "dev-a").await.unwrap().problem.is_some());
+        assert_eq!(count(&a), 2);
+        set_remote(&a, &url).await.unwrap();
+        assert!(sync(&a, "dev-a").await.unwrap().pushed);
+    }
+
+    #[tokio::test]
+    async fn a_push_cut_off_by_the_other_end_loses_nothing_and_goes_through_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let url = bare(dir.path()).await;
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        add_card(&a, "dev-a", "ch/D1");
+        set_remote(&a, &url).await.unwrap();
+        sync(&a, "dev-a").await.unwrap();
+        // The other end takes the data and then drops the connection before accepting it.
+        let hook = Path::new(&url).join("hooks/pre-receive");
+        std::fs::write(&hook, "#!/bin/sh\ncat >/dev/null\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        add_card(&a, "dev-a", "ch/D2");
+        add_card(&a, "dev-a", "ch/D3");
+        let r = sync(&a, "dev-a").await.unwrap();
+        assert!(r.problem.as_deref().is_some_and(|p| p.contains("could not push")), "{r:?}");
+        assert_eq!(count(&a), 3, "everything is still on this computer");
+        clone(&url, &b).await.unwrap();
+        assert_eq!(count(&b), 1, "and the other end holds only what it accepted, whole");
+        std::fs::remove_file(&hook).unwrap();
+        let r = sync(&a, "dev-a").await.unwrap();
+        assert!(r.problem.is_none() && r.pushed, "{r:?}");
+        sync(&b, "dev-b").await.unwrap();
+        assert_eq!(count(&b), 3);
+    }
+
+    #[tokio::test]
+    async fn a_shared_copy_wound_back_or_wiped_is_filled_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = bare(dir.path()).await;
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        add_card(&a, "dev-a", "ch/D1");
+        set_remote(&a, &url).await.unwrap();
+        sync(&a, "dev-a").await.unwrap();
+        let (_, early) = git(&a, &["rev-parse", "HEAD"]).await.unwrap();
+        add_card(&a, "dev-a", "ch/D2");
+        sync(&a, "dev-a").await.unwrap();
+        clone(&url, &b).await.unwrap();
+        add_card(&b, "dev-b", "ch/D3");
+        sync(&b, "dev-b").await.unwrap();
+        // Someone winds the shared copy back to an early point.
+        git(Path::new(&url), &["update-ref", "refs/heads/main", early.trim()]).await.unwrap();
+        let r = sync(&a, "dev-a").await.unwrap();
+        assert!(r.problem.is_none(), "{r:?}");
+        assert_eq!(count(&a), 2, "this computer keeps what it had");
+        let r = sync(&b, "dev-b").await.unwrap();
+        assert!(r.problem.is_none(), "{r:?}");
+        sync(&a, "dev-a").await.unwrap();
+        assert_eq!((count(&a), count(&b)), (3, 3), "and between them the shared copy is whole again");
+        // Then it is wiped altogether and made anew, empty.
+        std::fs::remove_dir_all(&url).unwrap();
+        bare(dir.path()).await;
+        let r = sync(&a, "dev-a").await.unwrap();
+        assert!(r.problem.is_none() && r.pushed, "{r:?}");
+        let c = dir.path().join("c");
+        clone(&url, &c).await.unwrap();
+        assert_eq!(count(&c), 3);
+    }
+
+    #[tokio::test]
+    async fn a_sync_started_twice_at_once_ends_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = bare(dir.path()).await;
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        add_card(&a, "dev-a", "ch/D1");
+        set_remote(&a, &url).await.unwrap();
+        sync(&a, "dev-a").await.unwrap();
+        clone(&url, &b).await.unwrap();
+        add_card(&b, "dev-b", "ch/D2");
+        sync(&b, "dev-b").await.unwrap();
+        for round in 0..4 {
+            add_card(&a, "dev-a", &format!("ch/A{round}"));
+            // Two at the same moment, on the same folder. Either may be told to wait its turn; neither may harm anything.
+            let (one, two) = tokio::join!(sync(&a, "dev-a"), sync(&a, "dev-a"));
+            assert!(one.is_ok() && two.is_ok(), "{one:?} {two:?}");
+            assert_eq!(count(&a), 3 + round, "round {round}");
+        }
+        let r = sync(&a, "dev-a").await.unwrap();
+        assert!(r.problem.is_none(), "{r:?}");
+        sync(&b, "dev-b").await.unwrap();
+        assert_eq!((count(&a), count(&b)), (6, 6));
+        let (clean, out) = git(&a, &["status", "--porcelain"]).await.unwrap();
+        assert!(clean && out.trim().is_empty() && !a.join(".git/MERGE_HEAD").exists(), "{out}");
+    }
+
     #[tokio::test]
     async fn works_without_a_remote() {
         let dir = tempfile::tempdir().unwrap();
@@ -609,5 +812,126 @@ mod tests {
         assert_eq!(std::fs::read_to_string(b.join("device")).unwrap(), "linux-1");
         assert_eq!(std::fs::read_to_string(b.join("vimrc")).unwrap(), "set rnu");
         assert_eq!(std::fs::read_to_string(b.join("GOALS.md")).unwrap(), "goals");
+    }
+
+    fn lines_of(root: &Path) -> Vec<(String, String)> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+            for f in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = f.path();
+                if p.file_name().is_some_and(|n| n == ".git") {
+                    continue;
+                }
+                if p.is_dir() {
+                    walk(root, &p, out);
+                } else {
+                    out.push((p.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap_or_default()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, root, &mut out);
+        out.sort();
+        out
+    }
+
+    async fn join_and_sync(root: &Path, first: bool, remote: &Path, who: usize) -> SyncReport {
+        if first {
+            set_remote(root, remote.to_str().unwrap()).await.unwrap();
+        }
+        sync_with(root, &format!("c{who}"), |t| t.trim().is_empty()).await.unwrap()
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 24, ..proptest::prelude::ProptestConfig::default() })]
+        // Three computers that each already hold data of their own (chapters of the
+        // same and of different names, history, cards, a to-do list, goals, Vim
+        // settings) join one account in any order, writing more as they go. They
+        // end with the same files, all of it in git, and no line anyone wrote is gone.
+        #[test]
+        fn computers_with_different_data_joining_one_account_end_the_same_with_nothing_lost(
+            start in proptest::collection::vec(proptest::collection::vec(0usize..9, 0..6), 3),
+            steps in proptest::collection::vec((0usize..3, 0usize..10), 0..12),
+        ) {
+            const FILES: [&str; 9] = ["chapters/one/MASTERY.md", "chapters/one/EXCERPT.md", "chapters/two/MASTERY.md", "chapters/book/three/EXCERPT.md", "CARDS.md", "TODO.md", "GOALS.md", "vimrc.vim", "log"];
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let remote = dir.path().join("remote.git");
+                git(dir.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]).await.unwrap();
+                let roots: Vec<PathBuf> = (0..3).map(|n| dir.path().join(format!("c{n}"))).collect();
+                let mut written: Vec<String> = Vec::new();
+                let write = |who: usize, file: usize, written: &mut Vec<String>| {
+                    let line = format!("line {} by {who} in {file}", written.len());
+                    // History is one file for each computer, as in the app.
+                    let name = if FILES[file] == "log" { format!("log/c{who}.jsonl") } else { FILES[file].to_string() };
+                    let path = roots[who].join(name);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+                    text.push_str(&line);
+                    text.push('\n');
+                    std::fs::write(&path, text).unwrap();
+                    written.push(line);
+                };
+                for (who, files) in start.iter().enumerate() {
+                    std::fs::create_dir_all(&roots[who]).unwrap();
+                    for &file in files {
+                        write(who, file, &mut written);
+                    }
+                }
+                let mut joined = [false; 3];
+                let mut kept = String::new();
+                for &(who, what) in &steps {
+                    if what == 9 {
+                        let before = lines_of(&roots[who]);
+                        let report = join_and_sync(&roots[who], !std::mem::replace(&mut joined[who], true), &remote, who).await;
+                        assert_eq!(report.problem, None);
+                        // What the app does around a sync: the other side of a collision is kept, never dropped.
+                        for (file, theirs) in &report.kept {
+                            if file == crate::vimrc::NAME { crate::vimrc::keep_other(&roots[who], theirs, |t| t.trim().is_empty()); } else { kept.push_str(theirs); }
+                        }
+                        // What was on this computer before the sync is still on it, or was handed back.
+                        let after: String = lines_of(&roots[who]).into_iter().map(|(_, t)| t).collect();
+                        for (name, text) in before {
+                            for line in text.lines().filter(|l| l.starts_with("line ")) {
+                                assert!(after.contains(line) || kept.contains(line), "c{who} lost a line of {name} in its own sync: {line}");
+                            }
+                        }
+                    } else {
+                        write(who, what, &mut written);
+                    }
+                }
+                let mut settled = false;
+                for _ in 0..8 {
+                    let mut moved = false;
+                    for (who, root) in roots.iter().enumerate() {
+                        let report = join_and_sync(root, !std::mem::replace(&mut joined[who], true), &remote, who).await;
+                        assert_eq!(report.problem, None);
+                        for (file, theirs) in &report.kept {
+                            if file == crate::vimrc::NAME { moved |= crate::vimrc::keep_other(root, theirs, |t| t.trim().is_empty()); } else { kept.push_str(theirs); }
+                        }
+                        moved |= report.committed || report.pushed;
+                    }
+                    if !moved {
+                        settled = true;
+                        break;
+                    }
+                }
+                assert!(settled, "the computers never stopped sending each other changes");
+                let files = lines_of(&roots[0]);
+                for (who, root) in roots.iter().enumerate().skip(1) {
+                    assert_eq!(files, lines_of(root), "c{who} holds something different from c0");
+                }
+                let all: String = files.iter().map(|(_, t)| t.as_str()).collect::<String>() + &kept;
+                for line in &written {
+                    assert!(all.contains(line.as_str()), "lost: {line}");
+                }
+                for root in &roots {
+                    let (_, status) = git(root, &["status", "--porcelain"]).await.unwrap();
+                    assert!(status.trim().is_empty(), "not all of it is saved in git: {status}");
+                    let (_, ahead) = git(root, &["rev-list", "--count", "origin/main..HEAD"]).await.unwrap();
+                    assert_eq!(ahead.trim(), "0", "something was never sent");
+                }
+            });
+        }
     }
 }

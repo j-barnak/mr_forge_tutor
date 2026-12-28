@@ -15,7 +15,7 @@ fn main() {
             .filter(|s| !s.is_empty())
     };
     let hash = run("git", &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "nogit".into());
-    let dirty = run("git", &["status", "--porcelain"]).map(|s| !s.is_empty()).unwrap_or(false);
+    let dirty = run("git", &["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
     let when = run("date", &["+%m-%d %H:%M"]).unwrap_or_default();
     println!("cargo:rustc-env=FORGE_BUILD={hash}{} {when}", if dirty { "+" } else { "" });
 }

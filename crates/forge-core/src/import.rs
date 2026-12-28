@@ -1,11 +1,12 @@
-//! One-time import from a BookDojo folder.
+//! One-time import from a `BookDojo` folder.
 //!
 //! Brings over every chapter's EXCERPT and MASTERY, the drill cards with their
 //! exact memory state, the review history, the drill goals and the FSRS
-//! settings. Running it twice changes nothing the second time. The BookDojo
+//! settings. Running it twice changes nothing the second time. The `BookDojo`
 //! folder is only read.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,7 @@ use crate::config::Workspace;
 use crate::events::{Event, Grade, Log, Review};
 use crate::state::{Scheduler, State};
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ImportReport {
     pub chapters: usize,
     pub cards: usize,
@@ -152,9 +153,9 @@ pub fn import_bookdojo(src: &Path, ws: &Workspace, log: &mut Log, sched: &Schedu
             } else {
                 copy_if_missing(&from, &ws.excerpt(&slug))?
             };
-            report.chapters += (a || b) as usize;
+            report.chapters += usize::from(a || b);
             if !ws.has_text(&slug) {
-                report.no_text.push(slug.clone());
+                report.no_text.push(slug);
             }
         }
     }
@@ -192,7 +193,7 @@ pub fn import_bookdojo(src: &Path, ws: &Workspace, log: &mut Log, sched: &Schedu
         let last = time(&card["last_review"]);
         // The card must exist before its first review in the log's time order.
         let born = reviews.iter().map(|r| r.0).chain(last).min().unwrap_or_else(Utc::now) - Duration::hours(1);
-        let tags = card["tags"].as_array().map(|t| t.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let tags = card["tags"].as_array().map_or_default(|t| t.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
         log.append_at(
             Event::CardAdded {
                 key: key.clone(),
@@ -319,11 +320,11 @@ fn import_anki_cards(src: &Path, ws: &Workspace, log: &mut Log) -> Result<usize>
                 continue;
             }
             let key = card.rows.split_whitespace().next().filter(|_| !slug.is_empty()).map(|row| format!("{slug}/{row}"));
-            added.push_str(&format!("\nDeck: {deck}\nTags: {}\n", card.tags));
+            let _ = writeln!(added, "\nDeck: {deck}\nTags: {}", card.tags);
             if let Some(key) = &key {
-                added.push_str(&format!("Source: {key}\n"));
+                let _ = writeln!(added, "Source: {key}");
             }
-            added.push_str(&format!("\n## Front\n\n{}\n\n## Back\n\n{}\n", card.front.trim(), card.back.trim()));
+            let _ = writeln!(added, "\n## Front\n\n{}\n\n## Back\n\n{}", card.front.trim(), card.back.trim());
             if let Some(id) = card.note_id {
                 // Sent as it stands, so a later edit is noticed and vetted again.
                 let as_sent = crate::cards::Card {
@@ -333,7 +334,7 @@ fn import_anki_cards(src: &Path, ws: &Workspace, log: &mut Log) -> Result<usize>
                     back: card.back.trim().to_string(),
                     ..Default::default()
                 };
-                added.push_str(&format!("<!-- anki: {id} {} -->\n", as_sent.fingerprint()));
+                let _ = writeln!(added, "<!-- anki: {id} {} -->", as_sent.fingerprint());
                 if !sent.contains(&id) {
                     log.append(Event::AnkiSent { note_id: id, deck: deck.clone(), front: card.front.trim().to_string(), card_key: key })?;
                 }
@@ -425,7 +426,7 @@ mod tests {
         // The text turns up there later: importing again fills it in, byte for byte.
         fs::write(src.join("archive/ostep-36/EXCERPT.md"), &text).unwrap();
         let r = import_bookdojo(&src, &ws, &mut log, &sched).unwrap();
-        assert!(r.no_text.is_empty());
+        assert_eq!(r.no_text.len(), 0);
         assert_eq!(fs::read_to_string(ws.excerpt("ostep-36")).unwrap(), text);
 
         // Either half changed here is never overwritten by another import.
@@ -436,7 +437,7 @@ mod tests {
         assert!(fs::read_to_string(ws.mastery("ostep-36")).unwrap().contains("My own topic?"));
     }
 
-    /// Every chapter of the real BookDojo folder, when it is there, arrives with its text byte for byte.
+    /// Every chapter of the real `BookDojo` folder, when it is there, arrives with its text byte for byte.
     #[test]
     fn every_sample_chapter_arrives_paired() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Sample/BookDojo");
@@ -495,12 +496,12 @@ mod tests {
         // Anki cards arrive in the card editor: code kept, the note id kept, the rejected one left out.
         let cards = crate::cards::parse(&fs::read_to_string(ws.cards()).unwrap());
         assert_eq!(cards.len(), 2);
-        assert_eq!((cards[0].deck.as_str(), cards[0].front.as_str(), cards[0].note_id), ("BookDojo::OS", "What is a bus?", Some(1796001328524)));
+        assert_eq!((cards[0].deck.as_str(), cards[0].front.as_str(), cards[0].note_id), ("BookDojo::OS", "What is a bus?", Some(1_796_001_328_524)));
         assert!(cards[0].back.contains("```c\nint x;\n```") && cards[0].source.as_deref() == Some("ostep-36/D1"));
         assert_eq!((cards[1].front.as_str(), cards[1].note_id), ("Not sent yet?", None));
         assert_eq!((cards[0].state(), cards[1].state()), (crate::cards::CardState::Sent, crate::cards::CardState::ToVet));
         assert!(crate::cards::lint(&fs::read_to_string(ws.cards()).unwrap()).iter().all(|d| d.severity != crate::cards::Severity::Error));
-        assert_eq!(log.events.iter().filter(|e| matches!(e.event, Event::AnkiSent { note_id: 1796001328524, .. })).count(), 1);
+        assert_eq!(log.events.iter().filter(|e| matches!(e.event, Event::AnkiSent { note_id: 1_796_001_328_524, .. })).count(), 1);
 
         let goals = crate::goals::parse(&fs::read_to_string(ws.goals()).unwrap());
         assert_eq!(goals.len(), 1);

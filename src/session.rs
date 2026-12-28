@@ -1,5 +1,6 @@
 //! The study loop: slash commands, asking, grading, elaboration, cards, sync.
 
+use std::fmt::Write as _;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -32,7 +33,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/submit", "", "Hand in what is on the answer sheet"),
     ("/hint", "", "One nudge; the attempt then counts as aided"),
     ("/skip", "", "Drop the open question or follow-up without a grade"),
-    ("/undo", "", "Take back the grade you just gave: the schedule goes back and you grade the answer again"),
+    ("/undo", "", "Take back the last thing done: a grade (you grade the answer again), or a move, rename or delete"),
     ("/dump", "[scope]", "Closed-book brain dump of a section, checked against the excerpt"),
     ("/card", "[words]", "Start an Anki card from the topic under the cursor, the open question, or the topic containing the words"),
     ("/card suggest", "", "The tutor suggests a Front and a Back from the chapter text; nothing changes until you take it (`/card front`, `/card back` for one side)"),
@@ -48,6 +49,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/history", "[number]", "Every saved version of this chapter, topics and text; a number brings that one back"),
     ("/verify", "", "Check that nothing is lost: every chapter, every kept version against its checksum, backups, sync"),
     ("/vimrc", "", "Edit your Vim settings; saving applies them to every editor"),
+    ("/todo", "[something to do]", "Your to-do list in a pane; with words, adds them as an item (Alt+9)"),
     ("/home", "", "The Home page: all chapters on top, the tutor below"),
     ("/open", "[chapter]", "Switch chapter (no name: pick from the list)"),
     ("/new", "<title>", "Create a chapter"),
@@ -57,7 +59,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/section", "<book>::<name>", "Make a section inside a book or another section; a bare name goes beside this chapter"),
     ("/move", "<book>[::<section>]", "File this chapter under a book or section"),
     ("/rename", "<title>", "Give this chapter another title; its topics and history stay"),
-    ("/delete", "", "Take this chapter out: not asked, not listed, kept whole in `/removed`"),
+    ("/delete", "", "Take this chapter out: not asked, not listed, kept whole in `/removed`; `/undo` takes it straight back"),
     ("/removed", "[number]", "Deleted chapters; a number brings that one back with its history and schedule"),
     ("/export", "", "Everything you made in one archive, in your Downloads folder"),
     ("/paste", "[replace|add]", "Put the clipboard in as this chapter's text"),
@@ -72,7 +74,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/key", "[clear]", "Set the Anthropic API key (stored in the OS keyring), or remove it"),
     ("/import", "", "Bring over chapters, cards and history from BookDojo (opens a folder chooser)"),
     ("/set", "[name value]", "Settings: retention, pass-days, span-days, partial-is-lapse, model, deck, theme, auto-sync"),
-    ("/stop", "", "Stop the tutor"),
+    ("/links", "[take|drop]", "The tutor suggests which topics build on which and which are easily confused; nothing is written until `/links take`"),
+    ("/steps", "[words|take|drop]", "The tutor breaks the topic you just missed into smaller questions (questions only); `/steps take` adds them in front of it"),
+    ("/fit", "[check|standard]", "Fit the schedule to your own history, kept only if it predicts you better; `check` shows how well it predicts now"),
+    ("/stop", "", "Leave what is going on: the tutor stops, an open question is set aside (also /exit, Alt+.)"),
+    ("/here", "", "What you can do right now, from where you are (Alt+?)"),
     ("/help", "", "This list and the keys"),
 ];
 
@@ -85,9 +91,12 @@ const KEYS_HELP: &str = "**Keys** (Alt layer; everything else goes to Vim)\n\n\
 In the prompt: `Enter` sends, `Shift+Enter` newline, empty `Enter` repeats the last drill command, `1`-`4` answer a grade or confidence bar.\n\n\
 In Vim: `:Forge <command>` runs any command, so your vimrc can map keys to them.";
 
+/// One key of the leader layer: the key, what it does, and the command it runs.
+pub type LeaderKey = (&'static str, &'static str, &'static str);
+
 /// Run a future that outlives the component that started it.
 /// The leader layer (`Alt+;`): groups of one-key actions, shown by which-key.
-pub const LEADER: &[(&str, &[(&str, &str, &str)])] = &[
+pub const LEADER: &[(&str, &[LeaderKey])] = &[
     ("Study", &[("n", "next", "/next"), ("d", "drill", "/drill"), ("D", "drill a tag or chapter", "/drill "), ("x", "coded drill", "/drill-code"), ("g", "goals drill", "/drill goals"), ("r", "review due", "/review"), ("u", "brain dump", "/dump"), ("h", "hint", "/hint"), ("s", "skip", "/skip"), ("S", "submit", "/submit")]),
     ("Chapters", &[("w", "choose chapter", "/home"), ("L", "tag this chapter", "/tag "), ("m", "write topics", "/mastery"), ("M", "write topics for…", "/mastery "), ("H", "earlier versions", "/history"), ("B", "previous chapter", "back"), ("N", "new chapter", "/new "), ("e", "excerpt", "/excerpt"), ("E", "edit excerpt", "/excerpt edit"), ("G", "declare goal", "/goal "), ("l", "tags", "/tags"), ("i", "import", "/import")]),
     ("Cards", &[("c", "card from this topic", "/card"), ("b", "tutor suggests", "/card suggest"), ("j", "vet this card", "/vet this"), ("J", "vet the waiting cards", "/vet"), ("a", "send to Anki", "/send"), ("A", "send all vetted", "/send all"), ("k", "Anki status", "/anki status")]),
@@ -139,7 +148,7 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
         let state = app.state.peek();
         let mut seen = std::collections::BTreeSet::new();
         for c in state.live_cards().filter(|c| c.kind == "drill") {
-            for t in &c.tags {
+            for t in c.tags.iter().filter(|t| !forge_core::method::is_link(t)) {
                 // Every level of a tag can be drilled: os, os::ostep, os::ostep::io.
                 let parts: Vec<&str> = t.split("::").collect();
                 for n in 1..=parts.len() {
@@ -165,6 +174,8 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
         "excerpt" => offer("edit", "change the chapter text"),
         "paste" => [("replace", "put the clipboard in place of the text that is there"), ("add", "put the clipboard after the text that is there")].iter().for_each(|(w, d)| offer(w, d)),
         "key" => offer("clear", "remove the stored key"),
+        "links" | "steps" => [("take", "write what the tutor suggested into the topics"), ("drop", "forget what the tutor suggested")].iter().for_each(|(w, d)| offer(w, d)),
+        "fit" => [("check", "how well the schedule predicts you now"), ("standard", "go back to the standard schedule")].iter().for_each(|(w, d)| offer(w, d)),
         "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "model", "deck", "theme", "auto-sync"].iter().for_each(|w| offer(w, "setting")),
         _ => {}
     }
@@ -175,10 +186,10 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
 }
 
 /// Names `run` also answers to, beside the ones in `COMMANDS`.
-const ALIASES: &[&str] = &["/retrieval-practice", "/go", "/close", "/edit", "/chapter", "/discard", "/cards"];
+const ALIASES: &[&str] = &["/retrieval-practice", "/go", "/close", "/edit", "/chapter", "/discard", "/cards", "/exit"];
 
 /// What Enter does with a line typed at the prompt.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Settled {
     /// Run this (the line as typed, or the one command it can only be).
     Run(String),
@@ -237,6 +248,36 @@ pub fn go(app: App, fut: impl Future<Output = ()> + 'static) {
     }
 }
 
+/// Leave the question in hand, whatever stage it is at, so something else can start.
+/// An answer the tutor has already read gets the grade it suggested (`/undo` takes it
+/// back); anything earlier is set aside without a grade, and what was written is shown
+/// once more so it is not gone.
+async fn set_aside(app: App) {
+    let phase = app.phase.peek().clone();
+    match phase {
+        Phase::Idle | Phase::Busy | Phase::AwaitKey => return,
+        Phase::Grading(p) => match p.suggested {
+            Some(g) => {
+                apply_grade(app, g);
+                app.note(&format!("The answer in hand was graded **{}**, as the tutor suggested. `/undo` takes that back.", g.word()));
+                return;
+            }
+            None => app.note("The answer in hand was left without a grade: it had none suggested."),
+        },
+        Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Dumping { .. } | Phase::DumpPredict { .. } => {
+            let written = read_sheet(app).await;
+            let written = written.trim();
+            if written.is_empty() {
+                app.note("The open question was set aside without a grade. It comes round again.");
+            } else {
+                app.note(&format!("The open question was set aside without a grade. It comes round again. What you had written:\n\n{}", written.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")));
+            }
+        }
+        Phase::Elaborating(_) | Phase::GoalDraft { .. } => {}
+    }
+    app.set_phase(Phase::Idle);
+}
+
 pub fn stop(app: App) {
     let mut task = app.task;
     if let Some(t) = task.write().take() {
@@ -271,7 +312,7 @@ async fn stream<T>(app: App, kind: Kind, label: &str, fut: impl Future<Output = 
                 }
                 let mut feed = feed.write();
                 if let Some(e) = feed.get_mut(idx) {
-                    e.text = text.clone();
+                    e.text.clone_from(&text);
                     e.html = crate::app::render_md(&text);
                 }
             }
@@ -283,7 +324,7 @@ async fn stream<T>(app: App, kind: Kind, label: &str, fut: impl Future<Output = 
     let mut feed = feed.write();
     if let Some(e) = feed.get_mut(idx) {
         e.live = false;
-        e.text = text.clone();
+        e.text.clone_from(&text);
         e.html = crate::app::render_md(&text);
         if result.is_err() && text.is_empty() {
             feed.remove(idx);
@@ -333,7 +374,7 @@ fn context(app: App, card: &Card) -> Context {
 
 async fn write_sheet(app: App, text: &str) {
     let path = app.ws.peek().answer();
-    let client = app.live(app.ed_answer);
+    let client = App::live(app.ed_answer);
     match client {
         Some(c) => {
             let _ = c.command("stopinsert").await;
@@ -354,7 +395,7 @@ async fn write_sheet(app: App, text: &str) {
 }
 
 async fn read_sheet(app: App) -> String {
-    let client = app.live(app.ed_answer);
+    let client = App::live(app.ed_answer);
     if let Some(c) = client {
         if let Ok(text) = c.text().await {
             let _ = c.save().await;
@@ -375,7 +416,7 @@ async fn ask_card(app: App, key: String, mode: &str, form: &str) {
     };
     // A question is answered from memory: editing, with its topics and text on screen, gives way to studying.
     if *app.layout.peek() == Layout::Mastery {
-        if let Some(c) = app.live(app.ed_left) {
+        if let Some(c) = App::live(app.ed_left) {
             let _ = c.command("stopinsert").await;
         }
         app.set_layout(Layout::Study);
@@ -393,35 +434,32 @@ async fn ask_card(app: App, key: String, mode: &str, form: &str) {
     let label = if mixed { format!("mixed · {mode}") } else { format!("{} · {mode}", app.title(&card.chapter)) };
     let mut self_graded = build;
     let form = form.to_string();
-    let text = match app.tutor().filter(|_| !build) {
-        Some(tutor) => {
-            app.set_phase(Phase::Busy);
-            let ctx = context(app, &card);
-            let (tx, rx) = unbounded_channel();
-            match stream(app, Kind::Question, &label, tutor.ask(&ctx, &form, &tx), rx).await {
-                Ok(q) => q,
-                Err(e) => {
-                    app.error(&explain(&e));
-                    app.push(Kind::Question, &label, &card.item);
-                    if code {
-                        app.note(CODE_NOTE);
-                    }
-                    self_graded = true;
-                    card.item.clone()
+    let text = if let Some(tutor) = app.tutor().filter(|_| !build) {
+        app.set_phase(Phase::Busy);
+        let ctx = context(app, &card);
+        let (tx, rx) = unbounded_channel();
+        match stream(app, Kind::Question, &label, tutor.ask(&ctx, &form, &tx), rx).await {
+            Ok(q) => q,
+            Err(e) => {
+                app.error(&explain(&e));
+                app.push(Kind::Question, &label, &card.item);
+                if code {
+                    app.note(CODE_NOTE);
                 }
+                self_graded = true;
+                card.item.clone()
             }
         }
-        None => {
-            app.push(Kind::Question, &label, &card.item);
-            if build {
-                app.note(BUILD_NOTE);
-            }
-            if code {
-                app.note(CODE_NOTE);
-            }
-            self_graded = true;
-            card.item.clone()
+    } else {
+        app.push(Kind::Question, &label, &card.item);
+        if build {
+            app.note(BUILD_NOTE);
         }
+        if code {
+            app.note(CODE_NOTE);
+        }
+        self_graded = true;
+        card.item.clone()
     };
     // A bullet asked as written is a plain recall, whatever form was intended.
     let form = if self_graded && !code { "recall".to_string() } else { form };
@@ -601,7 +639,13 @@ pub fn apply_grade(app: App, grade: Grade) {
         amends: None,
     }));
     let mut graded = app.graded;
+    let counted = id.is_some();
     graded.set(id.map(|id| (id, p.clone())));
+    if counted {
+        // One thing can be taken back, the last one: now that is this grade.
+        let mut undo = app.undo;
+        undo.set(Vec::new());
+    }
     // The time it took is recorded once, however often the grade is changed.
     let mut regrading = app.regrading;
     if !*regrading.peek() {
@@ -610,21 +654,21 @@ pub fn apply_grade(app: App, grade: Grade) {
     regrading.set(false);
     let state = app.state.peek();
     let card = state.cards.get(&p.q.key);
-    let mut line = format!("**{}** · {}", grade.word(), card.map(due_text).unwrap_or_default());
+    let mut line = format!("**{}** · {}", grade.word(), card.map_or_default(due_text));
     if let Some(card) = card {
         let rule = app.rule();
         let days = card.pass_days();
         if card.spaced(rule) {
             line.push_str(" · proven on spaced days");
         } else if grade.is_pass() && !p.q.aided {
-            line.push_str(&format!(" · pass-day {days} of {}", rule.pass_days));
+            let _ = write!(line, " · pass-day {days} of {}", rule.pass_days);
         }
     }
     if p.q.aided {
         line.push_str(" · aided, so it does not count toward mastery");
     }
     if p.suggested.is_some_and(|s| s != grade) {
-        line.push_str(&format!(" · tutor suggested {}", p.suggested.map(Grade::label).unwrap_or_default()));
+        let _ = write!(line, " · tutor suggested {}", p.suggested.map_or_default(Grade::label));
     }
     drop(state);
     app.push(Kind::Grade(grade), "", &line);
@@ -635,7 +679,8 @@ pub fn apply_grade(app: App, grade: Grade) {
         app.set_phase(Phase::Elaborating(p));
     } else {
         app.set_phase(Phase::Idle);
-        app.say("Enter: next question · /undo takes the grade back");
+        // A miss is where smaller questions help; said only when there is a tutor to ask.
+        app.say(if grade == Grade::Fail && app.api_key.peek().is_some() { "Enter: next question · /steps breaks this one into smaller questions · /undo takes the grade back" } else { "Enter: next question · /undo takes the grade back" });
     }
     app.focus(Pane::Tutor);
 }
@@ -745,7 +790,7 @@ async fn cmd_next(app: App) {
         Some(card) => {
             // First contact is plain recall; after that, a different angle each time.
             let form = if card.is_new() { "recall" } else { FORMS[card.history.len() % FORMS.len()] };
-            ask_card(app, card.key.clone(), "tutor", form).await
+            ask_card(app, card.key.clone(), "tutor", form).await;
         }
         None => app.note(&format!("Every topic in **{chapter}** was passed today. A pass on another day is what proves it; `/review` shows what is due elsewhere.")),
     }
@@ -786,7 +831,7 @@ async fn cmd_drill(app: App, arg: &str) {
         Some(key) => {
             let mut mixed = app.mixed;
             mixed.set(spans_chapters(app, &scope));
-            ask_card(app, key, "drill", "recall").await
+            ask_card(app, key, "drill", "recall").await;
         }
         None => match waiting_note(app, &scope) {
             Some(why) => app.note(&why),
@@ -878,13 +923,13 @@ async fn cmd_review(app: App) {
         due.iter()
             .find(|c| Some(&c.chapter) != last_chapter.as_ref() && recent.last() != Some(&c.key))
             .or_else(|| due.iter().find(|c| recent.last() != Some(&c.key)))
-            .or(due.first())
+            .or_else(|| due.first())
             .map(|c| (c.key.clone(), due.len()))
     };
     match picked {
         Some((key, left)) => {
             app.say(&format!("{left} due"));
-            ask_card(app, key, "review", "recall").await
+            ask_card(app, key, "review", "recall").await;
         }
         None => app.note("Nothing is due. `/drill all` practises anyway; `/next` continues this chapter."),
     }
@@ -906,15 +951,16 @@ async fn cmd_drill_goals(app: App, arg: &str) {
             let mut md = String::from("**Drill goals**\n\n");
             for g in &list {
                 let s = goals::drill_goal_status(g, &state, &app.sched(), app.rule(), now);
-                md.push_str(&format!(
-                    "- `{}` {}: {} of {} proven, {} clean today{}\n",
+                let _ = writeln!(
+                    md,
+                    "- `{}` {}: {} of {} proven, {} clean today{}",
                     g.id,
                     s.title,
                     s.spaced_count(),
                     s.cards.len(),
                     s.clean_count(),
                     if s.mastered { " · **mastered**" } else { "" }
-                ));
+                );
             }
             md.push_str("\n`/drill goals <id>` drills one, worst first.");
             drop(state);
@@ -947,8 +993,8 @@ async fn cmd_drill_goals(app: App, arg: &str) {
                         goal.id
                     ));
                 }
-                let mut last = app.last_cmd;
-                last.set(String::new());
+                let mut last_cmd = app.last_cmd;
+                last_cmd.set(String::new());
             }
         }
         return;
@@ -1000,7 +1046,7 @@ async fn cmd_goal(app: App, arg: &str) {
         if outcome.is_empty() || parts.is_empty() || !unknown.is_empty() {
             return app.note(&format!(
                 "`/goal <outcome> = <chapter or tag>, ...`{} `/chapters` and `/tags` list what you can use.",
-                unknown.first().map(|u| format!(" `{u}` is not a chapter or a tag.")).unwrap_or_default()
+                unknown.first().map_or_default(|u| format!(" `{u}` is not a chapter or a tag."))
             ));
         }
         let id = goals::next_goal_id(&goals::parse(&current));
@@ -1044,8 +1090,8 @@ async fn cmd_goal(app: App, arg: &str) {
             let state = app.state.peek();
             let mut md = format!("**Proposed goal: {}**\n\nOutcome: {arg}\n\n", proposal.title);
             for key in &proposal.cards {
-                let item = state.cards.get(key).map(|c| c.item.lines().next().unwrap_or("").to_string()).unwrap_or_default();
-                md.push_str(&format!("- `{key}` {item}\n"));
+                let item = state.cards.get(key).map_or_default(|c| c.item.lines().next().unwrap_or("").to_string());
+                let _ = writeln!(md, "- `{key}` {item}");
             }
             md.push_str("\n`Enter` saves it; `/skip` discards.");
             drop(state);
@@ -1090,7 +1136,7 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
         if what == "excerpt" && !excerpt_open {
             continue;
         }
-        if let Some(c) = app.live(ed) {
+        if let Some(c) = App::live(ed) {
             if let Err(e) = c.save_checked().await {
                 app.error(&format!("Could not save the {what} of this chapter, so it stays open and nothing was switched. ({e})"));
                 return false;
@@ -1104,7 +1150,7 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
     // The excerpt editor belongs to the outgoing chapter.
     let mut editing = app.excerpt_edit;
     editing.set(false);
-    if let Some(c) = app.live(app.ed_left) {
+    if let Some(c) = App::live(app.ed_left) {
         // Nothing read from the app's state is held while waiting: another command may change it meanwhile.
         let file = app.ws.peek().mastery(slug);
         if let Err(e) = c.open_checked(&file).await {
@@ -1180,7 +1226,7 @@ async fn cmd_mastery(app: App, arg: &str) {
     app.set_layout(Layout::Mastery);
     show_half(app, false).await;
     // Land on a fresh bullet, ready to type.
-    if let Some(c) = app.live(app.ed_left) {
+    if let Some(c) = App::live(app.ed_left) {
         let _ = c.lua("local last = vim.fn.getline('$'); if not last:match('^%s*-%s*$') then vim.fn.append('$', '- ') end vim.cmd('normal! G') vim.cmd('startinsert!')", vec![]).await;
     }
 }
@@ -1190,7 +1236,7 @@ async fn cmd_mastery(app: App, arg: &str) {
 pub async fn show_half(app: App, text: bool) {
     let (mut side, mut editing, mut version) = (app.side, app.excerpt_edit, app.version);
     if text {
-        if let Some(c) = app.live(app.ed_left) {
+        if let Some(c) = App::live(app.ed_left) {
             let _ = c.command("stopinsert").await;
             c.autosave().await;
         }
@@ -1200,7 +1246,7 @@ pub async fn show_half(app: App, text: bool) {
         return app.focus(Pane::Excerpt);
     }
     if app.text_half() {
-        if let Some(c) = app.live(app.ed_excerpt) {
+        if let Some(c) = App::live(app.ed_excerpt) {
             let _ = c.command("stopinsert").await;
             c.autosave().await;
         }
@@ -1214,13 +1260,13 @@ pub async fn show_half(app: App, text: bool) {
 /// Save the chapter as work in progress, or as finished.
 async fn cmd_status(app: App, wip: bool) {
     let Some(chapter) = chapter_or_note(app) else { return };
-    if let Some(c) = app.live(app.ed_left) {
+    if let Some(c) = App::live(app.ed_left) {
         if let Err(e) = c.save_checked().await {
             return app.error(&format!("Could not save the topics, so nothing was changed. ({e})"));
         }
     }
     let texting = *app.excerpt_edit.peek();
-    if let (true, Some(c)) = (texting, app.live(app.ed_excerpt)) {
+    if let (true, Some(c)) = (texting, App::live(app.ed_excerpt)) {
         let _ = c.save().await;
     }
     app.refresh_text();
@@ -1245,10 +1291,7 @@ async fn cmd_status(app: App, wip: bool) {
     }
     let changed = app.sync_mastery(&chapter);
     let n = app.state.peek().live_cards().filter(|c| c.chapter == chapter && c.kind == "drill").count();
-    app.say(&match changed {
-        Some(summary) => format!("Finished · {n} topics in rotation · {}", summary.trim_start_matches("Topics: ")),
-        None => format!("Finished · {n} topics in rotation"),
-    });
+    app.say(&changed.map_or_else(|| format!("Finished · {n} topics in rotation"), |summary| format!("Finished · {n} topics in rotation · {}", summary.trim_start_matches("Topics: "))));
     if let Some(advice) = method_advice(app, &chapter) {
         app.note(&advice);
     }
@@ -1268,11 +1311,11 @@ fn method_advice(app: App, chapter: &str) -> Option<String> {
     let graph = forge_core::method::Graph::build(&state);
     let mine = |key: &String| forge_core::state::split_key(key).0 == chapter;
     for (key, label) in graph.unknown.iter().filter(|(k, _)| mine(k)) {
-        let item = state.cards.get(key).map(|c| short(&c.item)).unwrap_or_default();
+        let item = state.cards.get(key).map_or_default(|c| short(&c.item));
         lines.push(format!("- *{item}* comes after `{label}`, but no topic is named that yet (`#name::{label}` on the topic it builds on)."));
     }
     for (key, other) in graph.circles.iter().filter(|(k, o)| mine(k) || mine(o)) {
-        let item = |k: &String| state.cards.get(k).map(|c| short(&c.item)).unwrap_or_default();
+        let item = |k: &String| state.cards.get(k).map_or_default(|c| short(&c.item));
         lines.push(format!("- *{}* and *{}* each come after the other; one of the two links is left out.", item(key), item(other)));
     }
     (!lines.is_empty()).then(|| format!("Worth a look:\n\n{}", lines.into_iter().take(6).collect::<Vec<_>>().join("\n")))
@@ -1350,7 +1393,7 @@ pub async fn verify(app: App, loud: bool) {
     }
     let checked = tokio::task::spawn_blocking(move || history.check()).await.unwrap_or_default();
     if !checked.damaged.is_empty() {
-        let names: std::collections::BTreeSet<String> = checked.damaged.iter().map(|(n, _)| n.split('/').nth(1).map(|c| app.title(c)).unwrap_or_else(|| n.clone())).collect();
+        let names: std::collections::BTreeSet<String> = checked.damaged.iter().map(|(n, _)| n.split('/').nth(1).map_or_else(|| n.clone(), |c| app.title(c))).collect();
         app.error(&format!(
             "{} of {} kept versions can no longer be read exactly ({}). The chapters themselves are untouched; saving keeps fresh versions. `/sync` may bring the damaged ones back from another computer.",
             checked.damaged.len(),
@@ -1361,12 +1404,62 @@ pub async fn verify(app: App, loud: bool) {
     if !loud {
         return;
     }
+    // Chapter by chapter: what is on disk, what is in rotation and the latest kept version must all agree.
+    let mut per_chapter = Vec::new();
+    let mut disagree = 0;
+    {
+        let history = app.history();
+        let state = app.state.peek();
+        for chapter in ws.chapters() {
+            if state.removed.contains_key(&chapter) {
+                continue;
+            }
+            let mut wrong: Vec<String> = Vec::new();
+            let topics_text = std::fs::read_to_string(ws.mastery(&chapter)).unwrap_or_default();
+            let written = forge_core::mastery::parse(&topics_text).topics.len();
+            let finished = !state.wip.contains(&chapter);
+            if topics_text.trim().is_empty() {
+                wrong.push("its topics are missing".to_string());
+            } else if history.latest(&topics_name(&chapter)).is_none_or(|(_, kept)| kept != topics_text) {
+                wrong.push("the latest kept version of its topics is not what is on disk".to_string());
+            }
+            let text = std::fs::read_to_string(ws.excerpt(&chapter)).unwrap_or_default();
+            let has_text = !excerpt_is_blank(&text);
+            if has_text && history.latest(&crate::app::text_name(&chapter)).is_none_or(|(_, kept)| kept != text) {
+                wrong.push("the latest kept version of its text is not what is on disk".to_string());
+            }
+            if finished && !has_text {
+                wrong.push("it is finished but has no text to check answers against".to_string());
+            }
+            // The same comparison a save makes: what would change if the topics were registered now.
+            let behind = forge_core::mastery::sync_events(&state, &chapter, &forge_core::mastery::parse(&topics_text)).len();
+            // Not a fault: topics written since the last save join the reviews at the next one.
+            let waiting = if finished && has_text && behind > 0 { format!(" · {behind} topic changes join your reviews when it is next saved") } else { String::new() };
+            let versions = history.list(&topics_name(&chapter)).len() + history.list(&crate::app::text_name(&chapter)).len();
+            if !wrong.is_empty() {
+                disagree += 1;
+            }
+            per_chapter.push(format!(
+                "  - {}{} · {written} topics · {} · {versions} versions kept · {}",
+                app.title(&chapter),
+                if finished { "" } else { " (WIP)" },
+                if has_text { "text" } else { "no text yet" },
+                if wrong.is_empty() { format!("agrees{waiting}") } else { format!("**{}**{waiting}", wrong.join("; ")) }
+            ));
+        }
+    }
     let backups = forge_core::export::backups(&app.backup_dir());
     let last = backups.last().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().trim_start_matches("mr-forge-fire-").trim_end_matches(".tar.gz").to_string());
     let root = ws.root.clone();
     let remote = sync::remote(&root).await.is_some();
     let mut lines = vec![
-        if healed.is_empty() && checked.damaged.is_empty() && app.log.peek().damaged == 0 { "**Everything is intact.**".to_string() } else { "**Checked; see above for what was found.**".to_string() },
+        if healed.is_empty() && checked.damaged.is_empty() && app.log.peek().damaged == 0 && disagree == 0 {
+            "**Everything is intact.**".to_string()
+        } else if disagree > 0 {
+            format!("**Checked; {disagree} {} below.**", if disagree == 1 { "chapter needs a look, marked" } else { "chapters need a look, marked" })
+        } else {
+            "**Checked; see above for what was found.**".to_string()
+        },
         format!("- {chapters} chapters: topics and text are on disk and readable{}", if healed.is_empty() { String::new() } else { format!(" ({} put back just now)", healed.len()) }),
         format!("- {} versions kept, {} read back and matched their checksum", checked.versions, checked.versions - checked.damaged.len()),
     ];
@@ -1381,11 +1474,15 @@ pub async fn verify(app: App, loud: bool) {
     if noted > 0 {
         lines.push(format!("- {noted} texts had changed outside the app; those are kept as versions now"));
     }
-    lines.push(match last {
-        Some(day) => format!("- Backups: {} kept, the newest from {day}, each read back after it was written", backups.len()),
-        None => "- Backups: none yet; one is made each day the app is opened".to_string(),
-    });
+    lines.push(last.map_or_else(
+        || "- Backups: none yet; one is made each day the app is opened".to_string(),
+        |day| format!("- Backups: {} kept, the newest from {day}, each read back after it was written", backups.len()),
+    ));
     lines.push(if remote { format!("- Sync: {}", app.sync_state.peek()) } else { "- Sync: this computer only. `/remote <url>` adds a copy elsewhere".to_string() });
+    if !per_chapter.is_empty() {
+        lines.push(format!("- Chapter by chapter, what is on disk, what is in rotation and the latest kept version{}:", if disagree == 0 { " all agree" } else { "" }));
+        lines.extend(per_chapter);
+    }
     lines.push("\n`/history` lists the versions of the open chapter; `/history <number>` brings one back.".to_string());
     app.note(&lines.join("\n"));
 }
@@ -1441,7 +1538,7 @@ async fn cmd_paste(app: App, arg: &str) {
         return app.note("The clipboard is empty or could not be read. Copy the chapter first; `Ctrl+Shift+V` in the text pane also pastes at the cursor.");
     }
     let open = *app.excerpt_edit.peek();
-    if let (true, Some(c)) = (open, app.live(app.ed_excerpt)) {
+    if let (true, Some(c)) = (open, App::live(app.ed_excerpt)) {
         let _ = c.save().await;
     }
     let path = app.ws.peek().excerpt(&chapter);
@@ -1456,7 +1553,7 @@ async fn cmd_paste(app: App, arg: &str) {
     let head: Vec<&str> = now.lines().take_while(|l| excerpt_is_blank(l)).collect();
     let head = if head.iter().any(|l| l.starts_with("# ")) { head.join("\n").trim_end().to_string() } else { format!("# {}", app.title(&chapter)) };
     let text = if has && arg == "add" { format!("{}\n\n{}\n", now.trim_end(), clip.trim()) } else { format!("{head}\n\n{}\n", clip.trim()) };
-    let done = match (open, app.live(app.ed_excerpt)) {
+    let done = match (open, App::live(app.ed_excerpt)) {
         (true, Some(c)) => c.set_text(&text).await.map_err(|e| e.to_string()),
         _ => write_atomic(&path, &text).map_err(|e| format!("{e:#}")),
     };
@@ -1486,7 +1583,7 @@ async fn cmd_tag(app: App, arg: &str) {
             format!("Tags: `{}`. `/tag <tags>` changes them; levels nest with `::`.", doc.tags.join(", "))
         });
     }
-    let editor = app.live(app.ed_left);
+    let editor = App::live(app.ed_left);
     let current = match &editor {
         Some(c) => c.text().await.unwrap_or_default(),
         None => std::fs::read_to_string(&path).unwrap_or_default(),
@@ -1524,7 +1621,7 @@ pub async fn settle(app: App) -> usize {
     let mut changed = 0;
     for (chapter, place) in places {
         let path = ws.mastery(&chapter);
-        let editor = if open.as_deref() == Some(chapter.as_str()) { app.live(app.ed_left) } else { None };
+        let editor = if open.as_deref() == Some(chapter.as_str()) { App::live(app.ed_left) } else { None };
         let current = match &editor {
             Some(c) => match c.text().await {
                 Ok(t) => t,
@@ -1614,7 +1711,7 @@ pub fn place_from_file(app: App, chapter: &str) {
 /// minutes), so a chapter deleted on another computer in the meantime comes back.
 pub fn touched(app: App, chapter: &str) {
     thread_local! {
-        static LAST: std::cell::RefCell<std::collections::HashMap<String, std::time::Instant>> = Default::default();
+        static LAST: std::cell::RefCell<std::collections::HashMap<String, std::time::Instant>> = std::cell::RefCell::default();
     }
     let due = LAST.with(|l| {
         let mut l = l.borrow_mut();
@@ -1643,8 +1740,9 @@ async fn change_tree(app: App, change: Result<tree::Change, String>, done: &str)
         app.record(event);
     }
     if real {
-        let mut undo = app.undo;
+        let (mut undo, mut graded) = (app.undo, app.graded);
         undo.set(change.undo);
+        graded.set(None);
     }
     settle(app).await;
     let mut v = app.version;
@@ -1679,7 +1777,7 @@ async fn cmd_section(app: App, arg: &str) {
         (tree::parent(&arg).to_string(), tree::name(&arg).to_string())
     } else {
         // A bare name goes beside the open chapter.
-        let here = app.chapter.peek().as_ref().map(|c| app.state.peek().place_of(c).to_string()).unwrap_or_default();
+        let here = app.chapter.peek().as_ref().map_or_default(|c| app.state.peek().place_of(c).to_string());
         if here.is_empty() {
             return app.say("A section goes in a book: /section <book>::<name>");
         }
@@ -1706,10 +1804,7 @@ pub async fn new_chapter(app: App, title: &str, parent: Option<&str>) {
         }
         return;
     }
-    let place = match parent {
-        Some(p) => tree::clean(p),
-        None => app.chapter.peek().as_ref().map(|c| app.state.peek().place_of(c).to_string()).unwrap_or_default(),
-    };
+    let place = parent.map_or_else(|| app.chapter.peek().as_ref().map_or_default(|c| app.state.peek().place_of(c).to_string()), tree::clean);
     let place = app.state.peek().shelf_paths().get(&tree::key(&place)).cloned().unwrap_or_default();
     let ws = app.ws.peek().clone();
     if let Err(e) = ws.create_chapter(title) {
@@ -1735,7 +1830,7 @@ pub async fn new_chapter(app: App, title: &str, parent: Option<&str>) {
     app.close_side();
     app.set_layout(Layout::Mastery);
     app.focus(Pane::Mastery);
-    if let Some(c) = app.live(app.ed_left) {
+    if let Some(c) = App::live(app.ed_left) {
         let _ = c.lua("local last = vim.fn.getline('$'); if not last:match('^%s*-%s*$') then vim.fn.append('$', '- ') end vim.cmd('normal! G') vim.cmd('startinsert!')", vec![]).await;
     }
     app.say(&if place.is_empty() {
@@ -1751,10 +1846,7 @@ pub async fn move_to(app: App, item: &str, to: &str, before: Option<&str>) {
         return;
     }
     let change = tree::move_item(&app.state.peek(), &app.titled(), item, to, before);
-    let what = match item.strip_prefix("c:") {
-        Some(slug) => app.title(slug),
-        None => tree::name(item.trim_start_matches("s:")).to_string(),
-    };
+    let what = item.strip_prefix("c:").map_or_else(|| tree::name(item.trim_start_matches("s:")).to_string(), |slug| app.title(slug));
     let done = if tree::clean(to).is_empty() { format!("{what} is a book now · u takes it back") } else { format!("{what} → {} · u takes it back", shown(to)) };
     change_tree(app, change, &done).await;
 }
@@ -1764,10 +1856,7 @@ pub async fn drop_on(app: App, from: &str, target: &str, side: &str) {
     if from == target {
         return;
     }
-    let state_parent = |item: &str| match item.strip_prefix("c:") {
-        Some(slug) => app.state.peek().place_of(slug).to_string(),
-        None => tree::parent(item.trim_start_matches("s:")).to_string(),
-    };
+    let state_parent = |item: &str| item.strip_prefix("c:").map_or_else(|| tree::parent(item.trim_start_matches("s:")).to_string(), |slug| app.state.peek().place_of(slug).to_string());
     let (to, before) = match (side, target.strip_prefix("s:")) {
         ("into", Some(path)) => (path.to_string(), None),
         ("into", None) => (state_parent(target), None),
@@ -1776,10 +1865,7 @@ pub async fn drop_on(app: App, from: &str, target: &str, side: &str) {
             // After the target is before whatever follows it.
             let parent = state_parent(target);
             let items = tree::children(&app.state.peek(), &app.titled(), &parent);
-            let entry = match target.strip_prefix("s:") {
-                Some(path) => format!("s:{}", tree::key(tree::name(path))),
-                None => target.to_string(),
-            };
+            let entry = target.strip_prefix("s:").map_or_else(|| target.to_string(), |path| format!("s:{}", tree::key(tree::name(path))));
             let next = items.iter().position(|i| *i == entry).and_then(|i| items.get(i + 1)).cloned();
             // An order names a section by its own name; `move_item` reads either form.
             (parent, next.or(Some(String::new())))
@@ -1804,11 +1890,15 @@ pub async fn undo_tree(app: App) {
     if events.is_empty() {
         return app.say("Nothing to take back");
     }
+    let back = events.iter().any(|e| matches!(e, Event::ChapterRemoved { removed: false, .. }));
     for event in events {
         app.record(event);
     }
     let mut undo = app.undo;
     undo.set(Vec::new());
+    if back {
+        app.refresh_text();
+    }
     settle(app).await;
     let mut v = app.version;
     *v.write() += 1;
@@ -1869,19 +1959,16 @@ pub async fn rename_chapter(app: App, chapter: &str, title: &str) {
         return app.say(&format!("“{title}” is already there"));
     }
     let is_open = app.chapter.peek().as_deref() == Some(chapter);
-    let editor = if is_open && *app.excerpt_edit.peek() { app.live(app.ed_excerpt) } else { None };
+    let editor = if is_open && *app.excerpt_edit.peek() { App::live(app.ed_excerpt) } else { None };
     if let Some(c) = &editor {
         let _ = c.save().await;
     }
     let path = app.ws.peek().excerpt(chapter);
     let now = std::fs::read_to_string(&path).unwrap_or_default();
     let mut lines: Vec<String> = now.lines().map(str::to_string).collect();
-    match lines.iter().position(|l| l.starts_with("# ")).filter(|i| lines[..*i].iter().all(|l| l.trim().is_empty())) {
-        Some(i) => lines[i] = format!("# {title}"),
-        None => {
-            lines.insert(0, String::new());
-            lines.insert(0, format!("# {title}"));
-        }
+    if let Some(i) = lines.iter().position(|l| l.starts_with("# ")).filter(|i| lines[..*i].iter().all(|l| l.trim().is_empty())) { lines[i] = format!("# {title}") } else {
+        lines.insert(0, String::new());
+        lines.insert(0, format!("# {title}"));
     }
     let text = lines.join("\n") + "\n";
     let saved = match &editor {
@@ -1934,7 +2021,7 @@ pub async fn remove_chapter(app: App, chapter: &str) {
             if what == "text" && !excerpt_open {
                 continue;
             }
-            if let Some(c) = app.live(ed) {
+            if let Some(c) = App::live(ed) {
                 if let Err(e) = c.save_checked().await {
                     return app.error(&format!("Could not save the {what} of this chapter, so it was not deleted. ({e})"));
                 }
@@ -1951,22 +2038,25 @@ pub async fn remove_chapter(app: App, chapter: &str) {
     for event in pins {
         app.record(event);
     }
+    let held = delete_summary(app, chapter);
     app.record(Event::ChapterRemoved { chapter: chapter.to_string(), removed: true });
+    // No question first: it is one key to take back, and nothing is erased either way.
+    let (mut undo, mut graded) = (app.undo, app.graded);
+    undo.set(vec![Event::ChapterRemoved { chapter: chapter.to_string(), removed: false }]);
+    graded.set(None);
     let mut v = app.version;
     *v.write() += 1;
-    app.say(&format!("{title} deleted · /removed brings it back"));
+    app.say(&format!("“{title}” deleted ({held}) · u or /undo takes it back · /removed keeps it"));
 }
 
 async fn cmd_delete(app: App, arg: &str) {
     let Some(chapter) = chapter_or_note(app) else { return };
-    if arg.trim() != "yes" {
-        return app.note(&format!(
-            "Delete **{}**? {}. It leaves the rotation and the list; nothing is erased, and `/removed` brings it back whole. Cards already in Anki stay there. `/delete yes` does it.",
-            app.title(&chapter),
-            delete_summary(app, &chapter)
-        ));
-    }
+    let _ = arg;
+    let (title, held) = (app.title(&chapter), delete_summary(app, &chapter));
     remove_chapter(app, &chapter).await;
+    if app.state.peek().removed.contains_key(&chapter) {
+        app.note(&format!("**{title}** is deleted ({held}). It left the rotation and the list; nothing is erased. `/undo` takes it back now, `/removed` at any time. Cards already in Anki stay there."));
+    }
 }
 
 /// Deleted chapters, newest first.
@@ -2060,21 +2150,22 @@ async fn cmd_history(app: App, arg: &str) {
         let me = Local::device_id();
         for (i, v) in versions.iter().enumerate() {
             let Some(text) = app.history().read(v) else {
-                md.push_str(&format!("{}. {} · {} · damaged, cannot be brought back\n", i + 1, when(v.at), v.note));
+                let _ = writeln!(md, "{}. {} · {} · damaged, cannot be brought back", i + 1, when(v.at), v.note);
                 continue;
             };
             // The chapter text as it stood with these topics.
-            let until = i.checked_sub(1).and_then(|j| versions.get(j)).map(|next| next.at).unwrap_or_else(Utc::now);
+            let until = i.checked_sub(1).and_then(|j| versions.get(j)).map_or_else(Utc::now, |next| next.at);
             let words = texts.iter().find(|t| t.at < until).and_then(|t| app.history().read(t)).map(|t| t.split_whitespace().count());
-            md.push_str(&format!(
-                "{}. {} · {} · {} topics{}{}\n",
+            let _ = writeln!(
+                md,
+                "{}. {} · {} · {} topics{}{}",
                 i + 1,
                 when(v.at),
                 v.note,
                 mastery::parse(&text).topics.len(),
-                words.map(|w| format!(" · text of {w} words")).unwrap_or_default(),
+                words.map_or_default(|w| format!(" · text of {w} words")),
                 if v.device == me { "" } else { " · from another computer" }
-            ));
+            );
         }
         return app.note(&md);
     };
@@ -2085,18 +2176,18 @@ async fn cmd_history(app: App, arg: &str) {
         return app.error("That version is damaged on disk and cannot be brought back. The others are untouched.");
     };
     // What is there now is kept before anything is replaced.
-    if let Some(c) = app.live(app.ed_left) {
+    if let Some(c) = App::live(app.ed_left) {
         if let Err(e) = c.save_checked().await {
             return app.error(&format!("Could not save the current topics first, so nothing was changed. ({e})"));
         }
     }
     let texting = *app.excerpt_edit.peek();
-    if let (true, Some(c)) = (texting, app.live(app.ed_excerpt)) {
+    if let (true, Some(c)) = (texting, App::live(app.ed_excerpt)) {
         let _ = c.save().await;
     }
     // The chapter text as it stood with those topics, which lasted until the
     // next version of them was kept: the pair goes back together.
-    let until = n.checked_sub(2).and_then(|i| versions.get(i)).map(|next| next.at).unwrap_or_else(Utc::now);
+    let until = n.checked_sub(2).and_then(|i| versions.get(i)).map_or_else(Utc::now, |next| next.at);
     let old_text = app
         .history()
         .list(&crate::app::text_name(&chapter))
@@ -2105,14 +2196,14 @@ async fn cmd_history(app: App, arg: &str) {
         .and_then(|t| app.history().read(&t))
         .filter(|t| !excerpt_is_blank(t));
     app.keep_history(&chapter, "before restore");
-    let done = match app.live(app.ed_left) {
+    let done = match App::live(app.ed_left) {
         Some(c) => c.set_text(&text).await.map_err(|e| e.to_string()),
         None => write_atomic(&app.ws.peek().mastery(&chapter), &text).map_err(|e| format!("{e:#}")),
     };
     let done = match (done, old_text) {
         (Ok(()), Some(old)) if std::fs::read_to_string(app.ws.peek().excerpt(&chapter)).ok().as_deref() != Some(old.as_str()) => {
             let (texting, file) = (*app.excerpt_edit.peek(), app.ws.peek().excerpt(&chapter));
-            match (texting, app.live(app.ed_excerpt)) {
+            match (texting, App::live(app.ed_excerpt)) {
                 (true, Some(c)) => c.set_text(&old).await.map_err(|e| e.to_string()),
                 _ => write_atomic(&file, &old).map_err(|e| format!("{e:#}")),
             }
@@ -2131,7 +2222,7 @@ async fn cmd_history(app: App, arg: &str) {
 
 /// The card file as it stands now: the open editor's text, else what is on disk.
 async fn cards_now(app: App) -> String {
-    if let Some(c) = app.live(app.ed_cards) {
+    if let Some(c) = App::live(app.ed_cards) {
         if let Ok(text) = c.text().await {
             return text;
         }
@@ -2142,7 +2233,7 @@ async fn cards_now(app: App) -> String {
 /// Save the card file through the editor if it is open, else straight to disk.
 async fn put_cards(app: App, text: &str) -> bool {
     let mut shown = app.cards_text;
-    if let Some(c) = app.live(app.ed_cards) {
+    if let Some(c) = App::live(app.ed_cards) {
         if c.set_text(text).await.is_ok() {
             shown.set(text.to_string());
             return true;
@@ -2181,7 +2272,7 @@ pub fn card_order(app: App, all: &[cards::Card], filter: &str, only_to_vet: bool
             if needle.is_empty() {
                 return true;
             }
-            let chapter = card_chapter(c).map(|slug| app.title(slug)).unwrap_or_default();
+            let chapter = card_chapter(c).map_or_default(|slug| app.title(slug));
             format!("{}\n{}\n{}\n{}\n{}", c.front, c.deck, c.tags.join(" "), chapter, c.state().label()).to_lowercase().contains(&needle)
         })
         .collect();
@@ -2194,10 +2285,10 @@ pub fn current_card(app: App, all: &[cards::Card]) -> Option<usize> {
     if *app.cards_list.peek() {
         let order = card_order(app, all, &app.cards_filter.peek(), *app.vetting.peek());
         let pick = *app.cards_pick.peek();
-        pick.filter(|i| order.contains(i)).or(order.first().copied())
+        pick.filter(|i| order.contains(i)).or_else(|| order.first().copied())
     } else {
         let line = *app.cards_line.peek();
-        all.iter().position(|c| line < c.end_line).or(all.len().checked_sub(1))
+        all.iter().position(|c| line < c.end_line).or_else(|| all.len().checked_sub(1))
     }
 }
 
@@ -2216,17 +2307,17 @@ fn not_sendable(text: &str, card: &cards::Card) -> Option<String> {
         CardState::Sent if card.sent_as.is_some() => "it is already in Anki as it stands".to_string(),
         CardState::Rejected => "it was rejected · Alt+v vets it after all".to_string(),
         _ if !vetted => "vet it first (Alt+v) · every card is read before it goes to Anki".to_string(),
-        _ => match card_error(text, card) {
-            Some(d) => format!("line {}: {}", d.line, d.message),
-            None => return None,
-        },
+        _ => {
+            let d = card_error(text, card)?;
+            format!("line {}: {}", d.line, d.message)
+        }
     })
 }
 
 /// Put the editor's cursor back on a card after its text was replaced.
 async fn back_to_card(app: App, line: usize) {
     if !*app.cards_list.peek() {
-        if let Some(c) = app.live(app.ed_cards) {
+        if let Some(c) = App::live(app.ed_cards) {
             let _ = c.command(&format!("normal! {line}G")).await;
         }
     }
@@ -2279,12 +2370,13 @@ async fn cmd_vet(app: App, arg: &str) {
     }
     // Where to go next: the following card that still waits, else an earlier one.
     let waiting = card_order(app, &all, &app.cards_filter.peek(), true);
-    let next = waiting.iter().copied().find(|&j| j > i).or(waiting.iter().copied().find(|&j| j != i));
+    let next = waiting.iter().copied().find(|&j| j > i).or_else(|| waiting.iter().copied().find(|&j| j != i));
     let new = if reject { cards::stamp_rejected(&text, &card) } else { cards::stamp_vetted(&text, &card, &chrono::Local::now().format("%Y-%m-%d").to_string()) };
     if !put_cards(app, &new).await {
         return;
     }
-    back_to_card(app, *app.cards_line.peek()).await;
+    let line = *app.cards_line.peek();
+    back_to_card(app, line).await;
     let done = if reject { "Rejected: kept here, never sent" } else { "Vetted" };
     match next {
         Some(j) if *list.peek() => {
@@ -2313,7 +2405,7 @@ fn card_context(app: App, card: &cards::Card, question: &str) -> Context {
         return context(app, &source);
     }
     let ws = app.ws.peek().clone();
-    let chapter = card_chapter(card).map(str::to_string).filter(|c| ws.mastery(c).exists()).or(app.chapter.peek().clone());
+    let chapter = card_chapter(card).map(str::to_string).filter(|c| ws.mastery(c).exists()).or_else(|| app.chapter.peek().clone());
     let mut excerpt = chapter.as_ref().and_then(|c| std::fs::read_to_string(ws.excerpt(c)).ok()).unwrap_or_default();
     if excerpt_is_blank(&excerpt) {
         excerpt.clear();
@@ -2321,7 +2413,7 @@ fn card_context(app: App, card: &cards::Card, question: &str) -> Context {
     Context {
         model: app.cfg.peek().model.clone(),
         excerpt,
-        chapter_title: chapter.map(|c| ws.chapter_title(&c)).unwrap_or_default(),
+        chapter_title: chapter.map_or_default(|c| ws.chapter_title(&c)),
         topic: question.to_string(),
         ..Default::default()
     }
@@ -2410,7 +2502,7 @@ async fn take_suggestion(app: App, take: bool) {
 /// `Err` is a message for the learner.
 async fn card_topic(app: App, words: &str) -> Result<(Option<Card>, String, Vec<String>, String), String> {
     let state_card = |key: &str| app.state.peek().cards.get(key).cloned();
-    let from = |c: Card, answer: String| (Some(c.clone()), c.item.clone(), c.tags.clone(), answer);
+    let from = |c: Card, answer: String| (Some(c.clone()), c.item.clone(), c.tags.into_iter().filter(|t| !forge_core::method::is_link(t)).collect::<Vec<_>>(), answer);
     let chapter = app.chapter.peek().clone();
     if !words.is_empty() {
         let needle = words.to_lowercase();
@@ -2434,7 +2526,7 @@ async fn card_topic(app: App, words: &str) -> Result<(Option<Card>, String, Vec<
     // The bullet the cursor is on in the Topics pane.
     let mut bullet = None;
     if let Some(slug) = chapter {
-        let text = match app.live(app.ed_left) {
+        let text = match App::live(app.ed_left) {
             Some(c) => c.text().await.ok(),
             None => None,
         }
@@ -2446,7 +2538,7 @@ async fn card_topic(app: App, words: &str) -> Result<(Option<Card>, String, Vec<
             let known = app.state.peek().live_cards().find(|c| c.chapter == slug && c.kind == "drill" && first(&c.item) == first(&topic.text)).cloned();
             bullet = Some(match known {
                 Some(c) => from(c, String::new()),
-                None => (None, topic.text.trim().to_string(), doc.tags.iter().chain(&topic.tags).cloned().collect(), String::new()),
+                None => (None, topic.text.trim().to_string(), doc.tags.iter().chain(&topic.tags).filter(|t| !forge_core::method::is_link(t)).cloned().collect(), String::new()),
             });
         }
     }
@@ -2478,9 +2570,9 @@ async fn cmd_card(app: App, arg: &str) {
     // Deck and tags are stated for every new card, so it never inherits those of the card above it.
     let mut block = format!("\n---\n\nDeck: \nTags: {}\n", tags.join(", "));
     if let Some(card) = &card {
-        block.push_str(&format!("Source: {}\n", card.key));
+        let _ = writeln!(block, "Source: {}", card.key);
     }
-    block.push_str(&format!("\n## Front\n\n{front}\n\n## Back\n\n{back}\n"));
+    let _ = writeln!(block, "\n## Front\n\n{front}\n\n## Back\n\n{back}");
     let mut text = cards_now(app).await.trim_end().to_string();
     // A fresh file is just the empty template: replace it rather than append.
     if cards::parse(&text).iter().all(|c| c.front.trim().is_empty() && c.back.trim().is_empty()) {
@@ -2504,7 +2596,7 @@ async fn cmd_card(app: App, arg: &str) {
     // The pane may only now be opening; go to the new card once its editor is there.
     for _ in 0..40 {
         // Read the signals before waiting: nothing may be held across an await.
-        let (editor, side) = (app.live(app.ed_cards), *app.side.peek());
+        let (editor, side) = (App::live(app.ed_cards), *app.side.peek());
         if let (Some(c), Some(Pane::Cards)) = (editor, side) {
             if !had_editor {
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -2519,7 +2611,7 @@ async fn cmd_card(app: App, arg: &str) {
     }
 }
 
-/// Send the current card, or with `all` every vetted card, to Anki over AnkiConnect.
+/// Send the current card, or with `all` every vetted card, to Anki over `AnkiConnect`.
 /// A card that was not vetted exactly as it stands is never sent.
 pub async fn send_card(app: App, arg: &str) {
     let (everything, duplicate) = (arg.trim() == "all", arg.trim() == "duplicate");
@@ -2553,8 +2645,10 @@ pub async fn send_card(app: App, arg: &str) {
         if not_sendable(&text, &card).is_some() {
             continue;
         }
+        // Notes the other cards here own: never taken for this card's.
+        let claimed: Vec<i64> = cards::parse(&text).iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, c)| c.note_id).collect();
         if card.note_id.is_none() && !duplicate {
-            if let Ok(Some(twin)) = anki.duplicates(&card, &cfg.anki_note_type).await.map(|d| d.into_iter().next()) {
+            if let Ok(Some(twin)) = anki.duplicates(&card, &cfg.anki_note_type, &claimed).await.map(|d| d.into_iter().next()) {
                 twins += 1;
                 if !everything {
                     app.note(&format!("Anki already has a note with this Front: *{}*. Reword the Front, or `/send duplicate` adds this one as a second note.", twin.front));
@@ -2562,12 +2656,16 @@ pub async fn send_card(app: App, arg: &str) {
                 continue;
             }
         }
-        match anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type).await {
-            Ok(note_id) => {
+        match anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type, !duplicate, &claimed).await {
+            Ok(sent) => {
+                let note_id = sent.id();
                 text = cards::stamp_note_id(&text, &card, note_id);
-                if card.note_id.is_some() {
+                if matches!(sent, forge_core::anki::Sent::Updated(_)) {
                     updated += 1;
                 } else {
+                    if matches!(sent, forge_core::anki::Sent::Adopted(_)) {
+                        app.note("Anki already had this card from an earlier send that was cut short. It was brought up to date there, not added twice.");
+                    }
                     added += 1;
                     app.record(Event::AnkiSent {
                         note_id,
@@ -2584,7 +2682,8 @@ pub async fn send_card(app: App, arg: &str) {
         }
     }
     if added + updated > 0 && put_cards(app, &text).await {
-        back_to_card(app, *app.cards_line.peek()).await;
+        let line = *app.cards_line.peek();
+        back_to_card(app, line).await;
     }
     let mut said = match (everything, added, updated) {
         (false, 1, _) => "Card sent to Anki".to_string(),
@@ -2593,10 +2692,14 @@ pub async fn send_card(app: App, arg: &str) {
         (true, a, u) => format!("{a} sent to Anki, {u} updated"),
     };
     if twins > 0 {
-        said.push_str(&if everything { format!(" · {twins} skipped: Anki already has that Front") } else { ": Anki already has that Front".to_string() });
+        if everything {
+            let _ = write!(said, " · {twins} skipped: Anki already has that Front");
+        } else {
+            said.push_str(": Anki already has that Front");
+        }
     }
     if let Some(e) = failed {
-        said.push_str(&format!(" · Anki refused a card: {e}"));
+        let _ = write!(said, " · Anki refused a card: {e}");
     }
     app.say(&said);
 }
@@ -2623,7 +2726,7 @@ async fn cmd_anki(app: App) {
         Ok(flags) => {
             let mut md = String::from("**Cards that keep lapsing in Anki** (rewrite or split them, or drill the topic here)\n\n");
             for f in flags.iter().take(20) {
-                md.push_str(&format!("- {} lapses · {}{}\n", f.lapses, f.front, f.source.as_ref().map(|s| format!(" · `{s}`")).unwrap_or_default()));
+                let _ = writeln!(md, "- {} lapses · {}{}", f.lapses, f.front, f.source.as_ref().map_or_default(|s| format!(" · `{s}`")));
             }
             app.note(&md);
         }
@@ -2654,16 +2757,60 @@ async fn do_sync_now(app: App, announce: bool) {
     for c in app.editors() {
         c.autosave_idle().await;
     }
-    match sync::sync(&root, &host_name()).await {
+    // Vim settings nobody has touched are not sent: real ones from another computer simply arrive.
+    let settings_before = std::fs::read_to_string(crate::nvim::vimrc_path()).unwrap_or_default();
+    let synced = sync::sync_with(&root, &host_name(), crate::nvim::starter_vimrc).await;
+    if let Ok(report) = &synced {
+        // Vim settings changed here and on another computer: these stay in use, the other's go underneath, commented out.
+        for (_, theirs) in report.kept.iter().filter(|(path, _)| path == forge_core::vimrc::NAME) {
+            if forge_core::vimrc::keep_other(&root, theirs, crate::nvim::starter_vimrc) {
+                app.note("Your Vim settings were changed on this computer and on another. Yours are in use as they were; the other computer's are underneath them, commented out. `/vimrc` shows both.");
+            }
+        }
+    }
+    crate::nvim::ensure_vimrc();
+    if std::fs::read_to_string(crate::nvim::vimrc_path()).unwrap_or_default() != settings_before {
+        // Different settings arrived: every open editor takes them up.
+        if let Some(c) = App::live(app.ed_vimrc) {
+            let _ = c.reload().await;
+        }
+        let mut problem = None;
+        for c in app.editors() {
+            problem = c.apply_vimrc().await.or(problem);
+        }
+        if synced.as_ref().is_ok_and(|r| r.pulled) {
+            app.say("Vim settings from another computer applied to every editor");
+        }
+        if let Some(p) = problem {
+            app.note(&format!("The Vim settings that arrived have a mistake, so the editors run on the built-in defaults plus whatever loaded before it. `/vimrc` opens them.\n\n`{}`", p.lines().last().unwrap_or(&p).trim()));
+        }
+    }
+    match synced {
         Ok(report) => {
             // Text edited here and on another computer: this one stays, the other goes to history.
-            for (path, theirs) in &report.kept {
+            // The to-do list changed on both: the two lists become one, nothing dropped.
+            for (_, theirs) in report.kept.iter().filter(|(path, _)| path == forge_core::todo::NAME) {
+                let path = app.ws.peek().todo();
+                let ours = std::fs::read_to_string(&path).unwrap_or_default();
+                let merged = forge_core::todo::merge(&ours, theirs);
+                if merged != ours && write_atomic(&path, &merged).is_ok() {
+                    if let Some(c) = App::live(app.ed_todo) {
+                        let _ = c.reload().await;
+                    }
+                    let (mut dirty, mut text) = (app.dirty, app.todo_text);
+                    text.set(merged);
+                    *dirty.write() += 1;
+                    app.note("Your to-do list was changed on this computer and on another. The two are now one list: every item of both, and anything ticked on either is ticked.");
+                }
+            }
+            let texts: Vec<&(String, String)> = report.kept.iter().filter(|(path, _)| path != forge_core::vimrc::NAME && path != forge_core::todo::NAME).collect();
+            for (path, theirs) in &texts {
                 let _ = app.history().keep(path, theirs, "other computer", Utc::now());
             }
-            if !report.kept.is_empty() {
+            if !texts.is_empty() {
                 app.note(&format!(
                     "{} edited on this computer and on another. Yours is kept as it is; the other version is in `/history`.",
-                    if report.kept.len() == 1 { "One text was".to_string() } else { format!("{} texts were", report.kept.len()) }
+                    if texts.len() == 1 { "One text was".to_string() } else { format!("{} texts were", texts.len()) }
                 ));
             }
             if report.pulled {
@@ -2727,21 +2874,21 @@ fn cmd_set(app: App, arg: &str) {
             ));
             return;
         }
-        "retention" => value.parse::<f32>().ok().filter(|r| (0.7..=0.99).contains(r)).map(|r| cfg.desired_retention = r).ok_or("a number from 0.70 to 0.99".into()),
-        "pass-days" => value.parse::<usize>().ok().filter(|n| (1..=10).contains(n)).map(|n| cfg.mastery_pass_days = n as _).ok_or("a whole number from 1 to 10".into()),
-        "span-days" => value.parse::<i64>().ok().filter(|n| (0..=90).contains(n)).map(|n| cfg.mastery_span_days = n as _).ok_or("a whole number from 0 to 90".into()),
+        "retention" => value.parse::<f32>().ok().filter(|r| (0.7..=0.99).contains(r)).map(|r| cfg.desired_retention = r).ok_or_else(|| "a number from 0.70 to 0.99".into()),
+        "pass-days" => value.parse::<usize>().ok().filter(|n| (1..=10).contains(n)).map(|n| cfg.mastery_pass_days = n as _).ok_or_else(|| "a whole number from 1 to 10".into()),
+        "span-days" => value.parse::<i64>().ok().filter(|n| (0..=90).contains(n)).map(|n| cfg.mastery_span_days = n as _).ok_or_else(|| "a whole number from 0 to 90".into()),
         "partial-is-lapse" => value.parse::<bool>().map(|b| cfg.partial_is_lapse = b).map_err(|_| "true or false".into()),
         "auto-sync" => value.parse::<bool>().map(|b| cfg.auto_sync = b).map_err(|_| "true or false".into()),
         "model" if !value.is_empty() => {
-            cfg.model = value.clone();
+            cfg.model.clone_from(&value);
             Ok(())
         }
         "deck" if !value.is_empty() => {
-            cfg.anki_deck = value.clone();
+            cfg.anki_deck.clone_from(&value);
             Ok(())
         }
         "theme" if matches!(value.as_str(), "dark" | "light") => {
-            cfg.theme = value.clone();
+            cfg.theme.clone_from(&value);
             Ok(())
         }
         "theme" => Err("dark or light".into()),
@@ -2767,11 +2914,313 @@ fn cmd_set(app: App, arg: &str) {
     }
 }
 
+/// Put new topics text in place for a chapter: through its editor if it is the one open, so
+/// what is on screen and what is on disk stay one thing. Kept as a version, and brought into rotation.
+async fn write_topics(app: App, chapter: &str, text: &str, note: &str) -> bool {
+    let path = app.ws.peek().mastery(chapter);
+    let editor = if app.chapter.peek().as_deref() == Some(chapter) { App::live(app.ed_left) } else { None };
+    app.keep_history(chapter, &format!("before {note}"));
+    let saved = match &editor {
+        Some(c) => match c.set_text(text).await {
+            Ok(()) => c.save_checked().await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        },
+        None => write_atomic(&path, text).map_err(|e| format!("{e:#}")),
+    };
+    if let Err(e) = saved {
+        app.error(&format!("Could not save the topics, so nothing was changed: {e}"));
+        return false;
+    }
+    app.keep_history(chapter, note);
+    app.sync_mastery(chapter);
+    let (mut v, mut dirty) = (app.version, app.dirty);
+    *v.write() += 1;
+    *dirty.write() += 1;
+    true
+}
+
+/// The topics of a chapter as they stand now: the editor's text if it is open, else the file.
+async fn topics_now(app: App, chapter: &str) -> String {
+    if app.chapter.peek().as_deref() == Some(chapter) {
+        if let Some(c) = App::live(app.ed_left) {
+            if let Ok(t) = c.text().await {
+                return t;
+            }
+        }
+    }
+    std::fs::read_to_string(app.ws.peek().mastery(chapter)).unwrap_or_default()
+}
+
+/// Which of the proposal's numbered lines were asked for: all of them, or `1 3`.
+fn picked(arg: &str, n: usize) -> Result<Vec<usize>, String> {
+    let words: Vec<&str> = arg.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return Ok((0..n).collect());
+    }
+    words.iter().map(|w| w.parse::<usize>().ok().filter(|i| (1..=n).contains(i)).map(|i| i - 1).ok_or_else(|| format!("`{w}` is not one of 1 to {n}"))).collect()
+}
+
+fn chapter_context(app: App, chapter: &str, topic: &str) -> Context {
+    let ws = app.ws.peek().clone();
+    let mut excerpt = std::fs::read_to_string(ws.excerpt(chapter)).unwrap_or_default();
+    if excerpt_is_blank(&excerpt) {
+        excerpt.clear();
+    }
+    Context { model: app.cfg.peek().model.clone(), excerpt, chapter_title: ws.chapter_title(chapter), topic: topic.to_string(), ..Default::default() }
+}
+
+/// `/links`: the tutor suggests which topics build on which and which are easily confused.
+/// `/links take [numbers]` writes them into the topics; `/links drop` forgets them.
+async fn cmd_links(app: App, arg: &str) {
+    use crate::app::Proposal;
+    use forge_core::links::Link;
+    let mut proposal = app.proposal;
+    let (word, rest) = arg.trim().split_once(' ').unwrap_or_else(|| (arg.trim(), ""));
+    match word {
+        "drop" => {
+            let had = matches!(&*proposal.peek(), Some(Proposal::Links { .. }));
+            proposal.set(None);
+            return app.say(if had { "Dropped · nothing was changed" } else { "No links are waiting" });
+        }
+        "take" => {
+            let Some(Proposal::Links { chapter, links }) = proposal.peek().clone() else {
+                return app.note("No links are waiting. `/links` asks the tutor for some.");
+            };
+            let which = match picked(rest, links.len()) {
+                Ok(w) => w,
+                Err(why) => return app.note(&format!("{why}. `/links take` takes them all, `/links take 1 3` only those.")),
+            };
+            let chosen: Vec<Link> = which.iter().map(|i| links[*i].0.clone()).collect();
+            let text = topics_now(app, &chapter).await;
+            let (new, written) = forge_core::links::add_links(&text, &chosen);
+            if written == 0 {
+                proposal.set(None);
+                return app.say("Nothing to add: those links are already there, or the topics changed since");
+            }
+            if write_topics(app, &chapter, &new, "links").await {
+                proposal.set(None);
+                app.say(&format!("{written} {} written into the topics · /history has the version before", if written == 1 { "link" } else { "links" }));
+            }
+            return;
+        }
+        "" => {}
+        _ => return app.note("`/links` asks the tutor which topics build on which; `/links take [numbers]` writes them in; `/links drop` forgets them."),
+    }
+    let Some(chapter) = chapter_or_note(app) else { return };
+    let Some(tutor) = app.tutor() else {
+        return app.note("Suggested links need the tutor (`/key`). Links can be written by hand: `#name::x` on one topic, `#after::x` on the one that builds on it, `#like::x` on two that are easily confused.");
+    };
+    let text = topics_now(app, &chapter).await;
+    let topics: Vec<String> = mastery::parse(&text).topics.into_iter().map(|t| t.text).collect();
+    if topics.len() < 2 {
+        return app.note("Links run between topics, and this chapter has fewer than two.");
+    }
+    app.say("asking the tutor…");
+    match tutor.suggest_links(&chapter_context(app, &chapter, ""), &topics).await {
+        Ok(found) => {
+            let short = |n: u32| topics[n as usize - 1].lines().next().unwrap_or("").chars().take(70).collect::<String>();
+            let mut so_far = text.clone();
+            let links: Vec<(Link, String)> = found
+                .iter()
+                .map(|l| {
+                    let (a, b) = (l.topic as usize, l.other as usize);
+                    let why = if l.why.is_empty() { String::new() } else { format!(" ({})", l.why) };
+                    if l.relation == "after" {
+                        (Link::After { topic: a, on: b }, format!("“{}” comes after “{}”{why}", short(l.topic), short(l.other)))
+                    } else {
+                        (Link::Like { a, b }, format!("“{}” is easily confused with “{}”{why}", short(l.topic), short(l.other)))
+                    }
+                })
+                // Only what would really be written, each on top of the ones before it: not what is there already, and nothing that goes round in a circle.
+                .filter(|(link, _)| {
+                    let (next, written) = forge_core::links::add_links(&so_far, std::slice::from_ref(link));
+                    so_far = next;
+                    written == 1
+                })
+                .collect();
+            if links.is_empty() {
+                proposal.set(None);
+                return app.note("The tutor found no links worth adding between these topics.");
+            }
+            let listed: Vec<String> = links.iter().enumerate().map(|(i, (_, line))| format!("{}. {line}", i + 1)).collect();
+            app.note(&format!(
+                "**Links the tutor suggests** (nothing is written yet)\n\n{}\n\nA topic that comes after another is not begun until that one has been recalled, and recalling it counts toward the other. Take only links that really hold. `/links take` writes them all into the topics, `/links take 1 3` only those, `/links drop` none.",
+                listed.join("\n")
+            ));
+            proposal.set(Some(Proposal::Links { chapter, links }));
+            app.say("Links suggested · /links take · /links drop");
+        }
+        Err(e) => app.error(&format!("The tutor could not suggest links: {e:#}")),
+    }
+}
+
+/// `/steps`: the tutor breaks a missed topic into smaller questions (questions only).
+/// `/steps take [numbers]` puts them in front of the topic; `/steps drop` forgets them.
+async fn cmd_steps(app: App, arg: &str) {
+    use crate::app::Proposal;
+    let mut proposal = app.proposal;
+    let (word, rest) = arg.trim().split_once(' ').unwrap_or_else(|| (arg.trim(), ""));
+    match word {
+        "drop" => {
+            let had = matches!(&*proposal.peek(), Some(Proposal::Steps { .. }));
+            proposal.set(None);
+            return app.say(if had { "Dropped · nothing was changed" } else { "No steps are waiting" });
+        }
+        "take" => {
+            let Some(Proposal::Steps { chapter, topic, steps }) = proposal.peek().clone() else {
+                return app.note("No steps are waiting. After a missed topic, `/steps` asks the tutor for some.");
+            };
+            let which = match picked(rest, steps.len()) {
+                Ok(w) => w,
+                Err(why) => return app.note(&format!("{why}. `/steps take` takes them all, `/steps take 1 3` only those.")),
+            };
+            let chosen: Vec<String> = which.iter().map(|i| steps[*i].clone()).collect();
+            let text = topics_now(app, &chapter).await;
+            let Some(place) = mastery::parse(&text).topics.iter().position(|t| t.text == topic) else {
+                proposal.set(None);
+                return app.say("That topic is no longer in the chapter as it was, so nothing was added");
+            };
+            let (new, added) = forge_core::links::add_steps(&text, place + 1, &chosen);
+            if added == 0 {
+                proposal.set(None);
+                return app.say("Nothing to add: those questions are already among the topics");
+            }
+            if write_topics(app, &chapter, &new, "steps").await {
+                proposal.set(None);
+                app.say(&format!("{added} smaller {} added in front of the topic · asked before it comes back", if added == 1 { "question" } else { "questions" }));
+            }
+            return;
+        }
+        _ => {}
+    }
+    // Which topic: the words given, else the one just graded.
+    let wanted = arg.trim().to_lowercase();
+    let card = {
+        let state = app.state.peek();
+        if wanted.is_empty() {
+            app.graded.peek().as_ref().and_then(|(_, p)| state.cards.get(&p.q.key).cloned())
+        } else {
+            let open = app.chapter.peek().clone();
+            state.live_cards().filter(|c| c.kind == "drill" && open.as_ref().is_none_or(|o| &c.chapter == o)).find(|c| c.item.to_lowercase().contains(&wanted)).cloned()
+        }
+    };
+    let Some(card) = card else {
+        return app.note(if wanted.is_empty() {
+            "`/steps` breaks the topic you just answered into smaller questions. Nothing has been graded in this sitting yet; `/steps <words>` picks the topic containing those words."
+        } else {
+            "No topic of this chapter contains those words."
+        });
+    };
+    let Some(tutor) = app.tutor() else {
+        return app.note("Steps need the tutor (`/key`). Smaller questions can be written by hand in front of the topic.");
+    };
+    let gaps = app.graded.peek().as_ref().filter(|(_, p)| p.q.key == card.key).map_or_default(|(_, p)| p.feedback.clone());
+    app.say("asking the tutor…");
+    match tutor.suggest_steps(&context(app, &card), &card.item, &gaps).await {
+        Ok(steps) if steps.is_empty() => app.note("The tutor had no smaller questions to offer for this topic."),
+        Ok(steps) => {
+            let lines: Vec<String> = steps.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect();
+            app.note(&format!(
+                "**Smaller questions leading up to** “{}” (nothing is written yet)\n\n{}\n\nQuestions only; the answers are yours to recall. `/steps take` puts them in front of the topic, `/steps take 1 3` only those, `/steps drop` none.",
+                card.item.lines().next().unwrap_or(""),
+                lines.join("\n")
+            ));
+            proposal.set(Some(Proposal::Steps { chapter: card.chapter.clone(), topic: card.item.clone(), steps }));
+            app.say("Steps suggested · /steps take · /steps drop");
+        }
+        Err(e) => app.error(&format!("The tutor could not suggest steps: {e:#}")),
+    }
+}
+
+/// How well the schedule has predicted this learner, in plain words.
+pub fn calibration_words(c: &forge_core::fit::Calibration) -> String {
+    if c.reviews == 0 {
+        return "No review has yet come a day or more after the one before it, so there is nothing to compare the schedule's predictions with.".to_string();
+    }
+    let pct = |v: f32| format!("{:.0}%", v * 100.0);
+    let gap = (c.predicted - c.recalled) * 100.0;
+    let verdict = if gap.abs() < 3.0 {
+        "It is predicting you well."
+    } else if gap > 0.0 {
+        "It expects more than you recall: topics are coming back a little late for you."
+    } else {
+        "You recall more than it expects: topics are coming back a little early for you."
+    };
+    let mut lines = vec![format!("Over {} reviews the schedule expected you to recall {} and you recalled {}. {verdict}", c.reviews, pct(c.predicted), pct(c.recalled))];
+    for b in &c.bands {
+        lines.push(format!("- expected {}–{}: recalled {} ({} reviews)", pct(b.from), pct(b.to), pct(b.recalled), b.reviews));
+    }
+    lines.join("\n")
+}
+
+/// `/fit`: train the schedule on this learner's own history, and take the result only if it predicts better.
+async fn cmd_fit(app: App, arg: &str) {
+    let current = app.cfg.peek().fsrs_parameters.clone();
+    let standard = forge_core::config::Config::default().fsrs_parameters;
+    let samples = forge_core::fit::samples(&app.state.peek());
+    let adopt = |parameters: Vec<f32>, said: &str| {
+        let mut cfg = app.cfg.peek().clone();
+        cfg.fsrs_parameters = parameters;
+        match app.ws.peek().save_config(&cfg) {
+            Ok(()) => {
+                let (mut c, mut dirty) = (app.cfg, app.dirty);
+                c.set(cfg);
+                // Schedules are derived from history, so the new fit applies to all of it at once, on every computer.
+                app.reload();
+                *dirty.write() += 1;
+                app.say(said);
+                true
+            }
+            Err(e) => {
+                app.error(&format!("Could not save settings: {e:#}"));
+                false
+            }
+        }
+    };
+    match arg.trim() {
+        "check" => return app.note(&format!("**How well the schedule predicts you**\n\n{}", calibration_words(&forge_core::fit::calibration_of(&samples, &current)))),
+        "standard" => {
+            if current == standard {
+                return app.say("The standard schedule is already the one in use");
+            }
+            if adopt(standard, "Back on the standard schedule") {
+                app.note("The schedule is the standard one again. Due dates are worked out afresh from your history; nothing in the history changed.");
+            }
+            return;
+        }
+        "" => {}
+        _ => return app.note("`/fit` trains the schedule on your own history and takes the result only if it predicts you better. `/fit check` only shows how well it predicts now; `/fit standard` goes back to the standard schedule."),
+    }
+    app.say("Fitting the schedule to your history…");
+    let before = forge_core::fit::calibration_of(&samples, &current);
+    let (trained_on, params) = (samples.clone(), current.clone());
+    let fit = tokio::task::spawn_blocking(move || forge_core::fit::fit_samples(trained_on, &params, forge_core::fit::ENOUGH)).await.unwrap_or_else(|e| forge_core::fit::Fit::Failed(e.to_string()));
+    let mut text = format!("**Fitting the schedule to you**\n\n{}", forge_core::fit::words(&fit));
+    match &fit {
+        forge_core::fit::Fit::Better { parameters, .. } => {
+            if adopt(parameters.clone(), "The schedule now fits your own history") {
+                let _ = write!(
+                    text,
+                    "\n\nIt is in use now, here and on your other computers after a sync. Due dates are worked out afresh from your history; nothing in the history changed. `/fit standard` goes back.\n\n{}",
+                    calibration_words(&forge_core::fit::calibration_of(&samples, parameters))
+                );
+            }
+        }
+        forge_core::fit::Fit::Failed(_) => return app.error(&forge_core::fit::words(&fit)),
+        _ => {
+            let _ = write!(text, "\n\n{}", calibration_words(&before));
+            app.say("The schedule stays as it is");
+        }
+    }
+    app.note(&text);
+}
+
 fn cmd_tags(app: App) {
     let state = app.state.peek();
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for c in state.live_cards().filter(|c| c.kind == "drill") {
-        for t in &c.tags {
+        // The tags that link topics to each other are not subjects to drill.
+        for t in c.tags.iter().filter(|t| !forge_core::method::is_link(t)) {
             *counts.entry(t.clone()).or_default() += 1;
         }
     }
@@ -2782,7 +3231,7 @@ fn cmd_tags(app: App) {
     }
     let mut md = String::from("**Tags** (`/drill <tag>` pools every topic under it)\n\n");
     for (tag, n) in counts {
-        md.push_str(&format!("- `{tag}` {n}\n"));
+        let _ = writeln!(md, "- `{tag}` {n}");
     }
     drop(state);
     app.note(&md);
@@ -2902,36 +3351,31 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         if echo {
             app.push(Kind::User, "", &input);
         }
-        match phase {
-            Phase::Elaborating(_) => elaborate(app, input).await,
-            _ => {
-                let Some(tutor) = app.tutor() else {
-                    app.note("The tutor needs an API key: `/key`. Commands start with `/`; `/help` lists them.");
-                    return;
-                };
-                let (open, key) = match &phase {
-                    Phase::Awaiting(q) => (Some(q.text.clone()), Some(q.key.clone())),
-                    Phase::Grading(p) => (None, Some(p.q.key.clone())),
-                    _ => (None, app.recent.peek().last().cloned()),
-                };
-                let card = key.and_then(|k| app.state.peek().cards.get(&k).cloned());
-                let ctx = match &card {
-                    Some(c) => context(app, c),
-                    None => Context { model: app.cfg.peek().model.clone(), ..Default::default() },
-                };
-                let (tx, rx) = unbounded_channel();
-                if let Err(e) = stream(app, Kind::Tutor, "", tutor.chat(&ctx, open.as_deref(), &input, &tx), rx).await {
-                    app.error(&explain(&e));
-                }
+        if let Phase::Elaborating(_) = phase { elaborate(app, input).await } else {
+            let Some(tutor) = app.tutor() else {
+                app.note("The tutor needs an API key: `/key`. Commands start with `/`; `/help` lists them.");
+                return;
+            };
+            let (open, key) = match &phase {
+                Phase::Awaiting(q) => (Some(q.text.clone()), Some(q.key.clone())),
+                Phase::Grading(p) => (None, Some(p.q.key.clone())),
+                _ => (None, app.recent.peek().last().cloned()),
+            };
+            let card = key.and_then(|k| app.state.peek().cards.get(&k).cloned());
+            let ctx = card.as_ref().map_or_else(|| Context { model: app.cfg.peek().model.clone(), ..Default::default() }, |c| context(app, c));
+            let (tx, rx) = unbounded_channel();
+            if let Err(e) = stream(app, Kind::Tutor, "", tutor.chat(&ctx, open.as_deref(), &input, &tx), rx).await {
+                app.error(&explain(&e));
             }
         }
         return;
     }
 
     let (cmd, arg) = input.split_once(char::is_whitespace).map_or((input.as_str(), ""), |(c, a)| (c, a.trim()));
-    let cmd = cmd.to_lowercase();
+    // Vim's `:q!` arrives with its bang; here it means the same as without.
+    let cmd = cmd.to_lowercase().trim_end_matches('!').to_string();
 
-    // Commands that start a question replace an unanswered one only on purpose.
+    // Asking for another way of studying leaves the one in hand.
     let starts_question = matches!(cmd.as_str(), "/next" | "/drill" | "/drill-code" | "/review" | "/dump" | "/retrieval-practice" | "/drill-goals");
     if starts_question {
         let current = app.chapter.peek().clone();
@@ -2948,14 +3392,11 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             }
             app.sync_mastery(&c);
         }
-        match &phase {
-            Phase::Busy => return app.say("The tutor is still working (Alt+. stops it)"),
-            Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Dumping { .. } | Phase::DumpPredict { .. } => {
-                return app.note("A question is still open. Submit it (`Alt+Enter`), or `/skip` to drop it without a grade.");
-            }
-            Phase::Grading(_) => return app.note("Grade the open answer first: `1` fail · `2` partial · `3` pass · `4` easy."),
-            _ => {}
+        // Asking for another way of studying leaves the one in hand, and says what became of it.
+        if phase == Phase::Busy {
+            return app.say("The tutor is still working (Alt+. stops it)");
         }
+        set_aside(app).await;
         let mut last = app.last_cmd;
         last.set(if matches!(cmd.as_str(), "/dump" | "/retrieval-practice") || (arg.starts_with("goals") && !goal_list(app).iter().any(|g| arg.ends_with(&g.id))) {
             String::new()
@@ -2990,6 +3431,21 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             }
             _ => app.say("No open question"),
         },
+        // The last thing done is what comes back: a grade, or a move, rename or delete.
+        "/undo" if app.graded.peek().is_none() && !app.undo.peek().is_empty() => {
+            let restored = app.undo.peek().iter().find_map(|e| match e {
+                Event::ChapterRemoved { chapter, removed: false } => Some(chapter.clone()),
+                _ => None,
+            });
+            undo_tree(app).await;
+            // Deleted from the prompt while it was open: it is open again, as it was.
+            if let Some(chapter) = restored {
+                if app.chapter.peek().is_none() && !*app.home.peek() && app.chapters().contains(&chapter) {
+                    open_chapter(app, &chapter).await;
+                    app.say("Taken back · the chapter is open again");
+                }
+            }
+        }
         "/undo" => undo_grade(app),
         "/skip" => match phase {
             Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Dumping { .. } | Phase::DumpPredict { .. } => {
@@ -3016,7 +3472,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/send" => send_card(app, arg).await,
         "/vet" => cmd_vet(app, arg).await,
         "/anki" if arg.trim() == "status" => cmd_anki(app).await,
-        "/anki" => open_cards(app),
+        "/anki" | "/cards" => open_cards(app),
         "/go" => handle_key(app, arg),
         // Vim's :q. The side pane closes; from editing, back to studying. The app itself stays.
         "/close" => {
@@ -3025,7 +3481,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 app.close_side();
             } else if *app.layout.peek() == Layout::Mastery {
                 for ed in [app.ed_left, app.ed_excerpt] {
-                    if let Some(c) = app.live(ed) {
+                    if let Some(c) = App::live(ed) {
                         c.autosave().await;
                     }
                 }
@@ -3033,6 +3489,16 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 app.focus(Pane::Answer);
             } else if app.side.peek().is_some() {
                 app.close_side();
+            } else if *app.zoom.peek() {
+                let mut zoom = app.zoom;
+                zoom.set(false);
+                app.say("All panes are back");
+            } else {
+                // Nothing here can be closed: the study panes always stay, so a :q by habit costs nothing.
+                for c in app.editors() {
+                    c.autosave().await;
+                }
+                app.say("Saved · the study panes stay open · Alt+0 chooses a chapter · Alt+? shows what works here");
             }
         }
         "/export" => cmd_export(app, arg).await,
@@ -3065,6 +3531,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         }
         "/wip" | "/done" => cmd_status(app, cmd == "/wip").await,
         "/history" => cmd_history(app, arg).await,
+        "/todo" => cmd_todo(app, arg).await,
         "/vimrc" => {
             crate::nvim::ensure_vimrc();
             app.set_layout(Layout::Study);
@@ -3096,17 +3563,14 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 let m: Vec<&String> = chapters.iter().filter(|c| c.contains(&want) || app.title(c).to_lowercase().contains(&want)).collect();
                 (m.len() == 1).then(|| m[0])
             });
-            match hit {
-                Some(slug) => {
-                    // Asked for by name from the Home page: the chapter is shown, not just chosen.
-                    if open_chapter(app, slug).await {
-                        app.leave_home();
-                    }
+            if let Some(slug) = hit {
+                // Asked for by name from the Home page: the chapter is shown, not just chosen.
+                if open_chapter(app, slug).await {
+                    app.leave_home();
                 }
-                None => {
-                    app.say(&format!("No single chapter matches “{arg}”"));
-                    app.focus(Pane::Home);
-                }
+            } else {
+                app.say(&format!("No single chapter matches “{arg}”"));
+                app.focus(Pane::Home);
             }
         }
         "/new" => {
@@ -3125,7 +3589,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/excerpt" => {
             let mut editing = app.excerpt_edit;
             if *editing.peek() {
-                if let Some(c) = app.live(app.ed_excerpt) {
+                if let Some(c) = App::live(app.ed_excerpt) {
                     let _ = c.save().await;
                 }
                 editing.set(false);
@@ -3143,7 +3607,6 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         }
         "/goal" => cmd_goal(app, arg).await,
         "/goals" => app.focus(Pane::Goals),
-        "/cards" => open_cards(app),
         "/today" => app.focus(Pane::Today),
         "/tag" => cmd_tag(app, arg).await,
         "/book" => new_shelf(app, "", arg).await,
@@ -3213,7 +3676,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                     // Register topics written after the old tool last synced them.
                     let mut changed = 0;
                     for slug in app.chapters() {
-                        changed += app.sync_mastery(&slug).is_some() as usize;
+                        changed += usize::from(app.sync_mastery(&slug).is_some());
                     }
                     places_check(app).await;
                     app.note(&format!("{}. {changed} chapters had topics the old tool never registered; they are in now.", report.summary()));
@@ -3227,12 +3690,27 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             }
         }
         "/set" => cmd_set(app, arg),
+        "/fit" => cmd_fit(app, arg).await,
+        "/links" => cmd_links(app, arg).await,
+        "/steps" => cmd_steps(app, arg).await,
         "/theme" => cmd_set(app, &format!("theme {arg}")),
-        "/stop" => stop(app),
+        // Out of whatever is going on: the tutor stops, an open question is set aside.
+        "/stop" | "/exit" => {
+            let was = app.phase.peek().clone();
+            if was == Phase::Busy {
+                stop(app);
+            } else if was == Phase::Idle {
+                app.say("Nothing is open · /next, /drill, /drill-code or /review starts");
+            } else {
+                set_aside(app).await;
+                app.say("Left · /next, /drill, /drill-code or /review starts another");
+            }
+        }
+        "/here" => app.note(&here(app)),
         "/help" => {
             let mut md = String::from("**Commands**\n\n");
             for (name, args, what) in COMMANDS {
-                md.push_str(&format!("- `{name}{}{args}` {what}\n", if args.is_empty() { "" } else { " " }));
+                let _ = writeln!(md, "- `{name}{}{args}` {what}", if args.is_empty() { "" } else { " " });
             }
             md.push('\n');
             md.push_str(KEYS_HELP);
@@ -3275,7 +3753,7 @@ pub fn handle_key(app: App, key: &str) {
             }
             app.focus(Pane::Answer);
         }
-        "3" => app.focus(Pane::Tutor),
+        "3" | "j" => app.focus(Pane::Tutor),
         "4" => run_quiet(app, "/excerpt".into()),
         // Again from inside the pane: back and forth between the list and the editor.
         "5" => {
@@ -3291,6 +3769,7 @@ pub fn handle_key(app: App, key: &str) {
         "a" => run_quiet(app, "/card suggest".into()),
         "6" => app.focus(Pane::Goals),
         "7" => app.focus(Pane::Today),
+        "9" => run_quiet(app, "/todo".into()),
         "0" => app.go_home(),
         "m" => run_quiet(app, if *app.layout.peek() == Layout::Mastery { "/study".into() } else { "/mastery".into() }),
         "w" => run_quiet(app, "/wip".into()),
@@ -3315,7 +3794,6 @@ pub fn handle_key(app: App, key: &str) {
             let to = (at + if key == "h" { -1 } else { 1 }).clamp(0, order.len() as i32 - 1);
             app.focus(order[to as usize]);
         }
-        "j" => app.focus(Pane::Tutor),
         "k" if *app.layout.peek() == Layout::Mastery => app.focus(Pane::Mastery),
         "k" => app.focus(Pane::Answer),
         "o" => {
@@ -3350,9 +3828,10 @@ pub fn handle_key(app: App, key: &str) {
         "r" => run_quiet(app, "/review".into()),
         "c" => run_quiet(app, "/card".into()),
         "t" => run_quiet(app, "/today".into()),
-        "." => stop(app),
+        "." if *app.phase.peek() == Phase::Busy => stop(app),
+        "." => run_quiet(app, "/stop".into()),
         "e" => {
-            if let Some(c) = app.live(app.ed_cards) {
+            if let Some(c) = App::live(app.ed_cards) {
                 go(app, async move {
                     let _ = c.lua("pcall(vim.diagnostic.goto_next, { float = false })", vec![]).await;
                 });
@@ -3360,6 +3839,7 @@ pub fn handle_key(app: App, key: &str) {
             }
         }
         "g" => app.say("grade: 1 Again · 2 Hard · 3 Good · 4 Easy · Enter accepts"),
+        "?" => run_quiet(app, "/here".into()),
         ";" => {
             let mut leader = app.leader;
             leader.set(true);
@@ -3441,6 +3921,138 @@ pub fn schedule_sync(app: App) {
             } else {
                 do_sync(app, false).await;
             }
+        }
+    });
+}
+
+/// Keys of the to-do pane: Enter ticks or unticks the line, and a new line under an item starts the next one.
+pub const TODO_LUA: &str = r"
+local function tick()
+  local line = vim.api.nvim_get_current_line()
+  local new
+  if line:match('^%s*%- %[ ?%]') then new = line:gsub('^(%s*%- )%[ ?%]', '%1[x]', 1)
+  elseif line:match('^%s*%- %[[xX]%]') then new = line:gsub('^(%s*%- )%[[xX]%]', '%1[ ]', 1)
+  elseif line:match('^%s*$') then return
+  else new = line:gsub('^(%s*)%-? ?', '%1- [ ] ', 1) end
+  vim.api.nvim_set_current_line(new)
+end
+local function setup()
+  vim.keymap.set('n', '<CR>', tick, { buffer = true, silent = true })
+  vim.keymap.set('n', 'o', 'o- [ ] ', { buffer = true })
+  vim.keymap.set('n', 'O', 'O- [ ] ', { buffer = true })
+  vim.keymap.set('i', '<CR>', function()
+    local line = vim.api.nvim_get_current_line()
+    if line:match('^%s*%- %[[ xX]?%]%s*$') then return '<C-u>' end
+    if line:match('^%s*%- %[[ xX]?%]') then return '<CR>- [ ] ' end
+    return '<CR>'
+  end, { buffer = true, expr = true })
+end
+vim.api.nvim_create_autocmd('BufEnter', { callback = setup })
+setup()
+";
+
+/// `/todo` opens the list; `/todo <words>` adds an item first. The list is a file of its
+/// own in the study folder, so it syncs and is in every export and backup.
+async fn cmd_todo(app: App, arg: &str) {
+    let path = app.ws.peek().todo();
+    if !path.exists() {
+        if let Err(e) = write_atomic(&path, "") {
+            return app.error(&format!("Could not start the to-do list: {e:#}"));
+        }
+    }
+    let words = arg.trim();
+    if !words.is_empty() {
+        let live = App::live(app.ed_todo);
+        let now = match &live {
+            Some(c) => c.text().await.ok(),
+            None => None,
+        }
+        .unwrap_or_else(|| std::fs::read_to_string(&path).unwrap_or_default());
+        let new = forge_core::todo::add(&now, words);
+        let kept = match &live {
+            Some(c) => c.set_text(&new).await.is_ok() && c.save_checked().await.is_ok(),
+            None => false,
+        };
+        if !kept {
+            if let Err(e) = write_atomic(&path, &new) {
+                return app.error(&format!("Could not add to the to-do list: {e:#}"));
+            }
+            if let Some(c) = &live {
+                let _ = c.reload().await;
+            }
+        }
+        let (mut dirty, mut text) = (app.dirty, app.todo_text);
+        text.set(new.clone());
+        *dirty.write() += 1;
+        let (open, _) = forge_core::todo::counts(&new);
+        app.say(&format!("Added · {open} to do"));
+        sync_after_save(app);
+    }
+    if *app.layout.peek() == Layout::Mastery {
+        app.set_layout(Layout::Study);
+    }
+    app.focus(Pane::Todo);
+}
+
+/// What can be done right now, from the pane, chapter and moment the learner is in.
+pub fn here(app: App) -> String {
+    let focus = *app.focus.peek();
+    let chapter = app.chapter.peek().clone();
+    let wip = chapter.as_ref().is_some_and(|c| app.is_wip(c));
+    let title = chapter.as_ref().map_or_else(|| "no chapter open".to_string(), |c| app.title(c));
+    let mut out = format!("**Here:** {} · {title}{}\n\n", focus.name(), if wip { " · WIP" } else { "" });
+    let mut add = |what: &str, how: &str| {
+        let _ = writeln!(out, "- {what}: {how}");
+    };
+    match &*app.phase.peek() {
+        Phase::Busy => add("The tutor is working", "`Alt+.` stops it"),
+        Phase::Awaiting(_) | Phase::Dumping { .. } => {
+            add("A question is open", "write in the Answer pane (`Alt+2`), `Alt+Enter` hands it in");
+            add("Stuck", "`/hint` for a nudge, `/skip` to leave it for later");
+        }
+        Phase::Confidence(..) | Phase::DumpPredict { .. } => add("One key", "`1` to `4` for how sure you are, `Enter` skips"),
+        Phase::Grading(_) => {
+            add("Grade it", "`1` Again · `2` Hard · `3` Good · `4` Easy · `Enter` takes the tutor's suggestion");
+            add("Then", "`/undo` takes a grade back, `/steps` breaks a failed topic into smaller questions");
+        }
+        Phase::Elaborating(_) => add("A follow-up is open", "answer in the prompt, or `/skip`"),
+        Phase::AwaitKey => add("The next line is your API key", "paste and `Enter`; an empty `Enter` cancels"),
+        Phase::GoalDraft { .. } => add("A goal is drafted", "`Enter` saves it, `/skip` drops it"),
+        Phase::Idle => match (&chapter, wip) {
+            (None, _) => add("Start", "`Alt+0` or `/home` chooses a chapter · `/new <title>` starts one"),
+            (Some(_), true) => {
+                add("Write this chapter", "`/mastery` for its topics, `/text` for its text (`Alt+1`, `Alt+4`)");
+                add("Finish it", "`/done` (`Alt+f`) puts its topics into your reviews; until then it stays in progress");
+            }
+            (Some(_), false) => {
+                add("Study", "`/next` (`Alt+n`) asks what is due · `/drill` (`Alt+d`) · `/drill-code` (`Alt+x`) · `/review` (`Alt+r`)");
+                add("Change the chapter", "`/mastery` edits topics, `/text` its text, `/wip` takes it out of your reviews while you rework it");
+            }
+        },
+    }
+    match focus {
+        Pane::Home => add("In the list", "`j` `k` move · `Enter` opens · `a` chapter · `s` section · `B` book · `m` move · `r` rename · `d` delete · `u` takes back · right-click or drag"),
+        Pane::Cards => add("Cards", "`/card` from this topic · `Alt+v` vets · `Alt+Enter` sends to Anki · `Alt+5` list"),
+        Pane::Todo => add("The to-do list", "`Enter` ticks a line · `o` starts the next item · `:w` saves and syncs · `:q` closes the pane · `/todo <words>` adds from anywhere"),
+        Pane::Mastery | Pane::Excerpt | Pane::Answer | Pane::Vimrc => add("In this editor", "Vim as usual · `:w` saves and syncs · `:q` never loses the pane or the text"),
+        Pane::Tutor => add("At the prompt", "`/` then `Tab` completes a command · `Alt+p` lists them all"),
+        Pane::Goals | Pane::Today => add("This side pane", "`Alt+q` or `:q` closes it"),
+    }
+    add("Move", "`Ctrl+h` `j` `k` `l` between panes · `Alt+z` zooms one · `Alt+;` every key · `/help` everything");
+    if !app.undo.peek().is_empty() {
+        add("Just changed the chapter list", "`u` on the list or `/undo` takes it back");
+    }
+    out
+}
+
+/// Sync right after a save made by hand (`:w`), without holding the editor up: the save is
+/// already on disk, and this carries it on. Several saves in a row make one sync.
+pub fn sync_after_save(app: App) {
+    let stamp = *app.dirty.peek();
+    spawn_forever(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if *app.dirty.peek() == stamp && app.cfg.peek().auto_sync && !*app.syncing.peek() {
+            do_sync(app, false).await;
         }
     });
 }

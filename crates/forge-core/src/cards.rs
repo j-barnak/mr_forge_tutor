@@ -36,7 +36,7 @@ static YES_NO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(is|are|was|were|does|do|did|can|could|will|would|should|has|have|had|must)\b").unwrap()
 });
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Card {
     pub deck: String,
     pub tags: Vec<String>,
@@ -76,13 +76,13 @@ pub enum CardState {
 }
 
 impl CardState {
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            CardState::ToVet => "to vet",
-            CardState::Draft => "draft",
-            CardState::Vetted => "vetted",
-            CardState::Sent => "sent",
-            CardState::Rejected => "rejected",
+            Self::ToVet => "to vet",
+            Self::Draft => "draft",
+            Self::Vetted => "vetted",
+            Self::Sent => "sent",
+            Self::Rejected => "rejected",
         }
     }
 }
@@ -96,7 +96,7 @@ impl Card {
         tags.sort();
         for part in [self.front.trim(), self.back.trim(), self.deck.trim(), &tags.join(" ")] {
             for b in part.bytes().chain([0u8]) {
-                h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+                h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
             }
         }
         format!("{h:08x}")
@@ -127,7 +127,7 @@ pub enum Severity {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     /// 1-based line in the file.
     pub line: usize,
@@ -332,7 +332,7 @@ fn lint_side(card_line: usize, text: &str, side: &str, max_code: usize, out: &mu
 fn words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase())
+        .map(str::to_lowercase)
         .collect()
 }
 
@@ -438,18 +438,23 @@ font-family:'JetBrains Mono','Fira Code',Menlo,Consolas,monospace;font-size:0.88
 
 fn highlight(code: &str, lang: &str) -> String {
     let syntax = lang.split_whitespace().next().and_then(|l| SYNTAXES.find_syntax_by_token(l));
-    let inner = match syntax {
-        Some(syntax) => highlighted_html_for_string(code, &SYNTAXES, syntax, &THEME)
-            .ok()
-            .and_then(|html| {
-                // Keep syntect's coloured spans, replace its <pre> with our own styling.
-                let start = html.find('>')? + 1;
-                let end = html.rfind("</pre>")?;
-                Some(html[start..end].trim_matches('\n').trim_end().to_string())
-            })
-            .unwrap_or_else(|| escape(code.trim_end())),
-        None => escape(code.trim_end()),
-    };
+    let inner = syntax
+        // One line break after the last line and no more, so what trails the code is known exactly.
+        .and_then(|syntax| highlighted_html_for_string(&format!("{}\n", code.trim_end()), &SYNTAXES, syntax, &THEME).ok())
+        .and_then(|html| {
+            // Keep syntect's coloured spans, replace its <pre> with our own styling.
+            let start = html.find('>')? + 1;
+            let end = html.rfind("</pre>")?;
+            // The code exactly as written: only what trails the last line goes. A blank first
+            // line or the first line's indent is part of the code.
+            // The highlighter opens with a line break of its own, and ends the last line inside its span.
+            let whole = &html[start..end];
+            let own = whole.strip_prefix('\n').unwrap_or(whole).trim_end();
+            Some(own.strip_suffix("</span>").map_or_else(|| own.to_string(), |rest| format!("{}</span>", rest.trim_end())))
+        })
+        .unwrap_or_else(|| escape(code.trim_end()));
+    // A line break straight after an opening tag is one a browser may swallow: written as an entity it always shows.
+    let inner = inner.strip_prefix('\n').map(|rest| format!("&#10;{rest}")).unwrap_or(inner);
     format!("<pre style=\"{CODE_BLOCK_STYLE}\"><code>{inner}</code></pre>")
 }
 
@@ -559,12 +564,12 @@ pub fn with_side(text: &str, card: &Card, front: bool, new: &str) -> String {
     let (from, to) = (from.min(lines.len()), to.min(lines.len()).max(from.min(lines.len())));
     // Marker lines of the card stay where they are, after the new text.
     let markers: Vec<&str> = lines[from..to].iter().copied().filter(|l| [&*NOTE_ID, &*VETTED, &*REJECTED, &*QUOTE].iter().any(|r| r.is_match(l))).collect();
-    let mut out: Vec<String> = lines[..from].iter().map(|l| l.to_string()).collect();
+    let mut out: Vec<String> = lines[..from].iter().map(std::string::ToString::to_string).collect();
     out.push(String::new());
     out.extend(new.trim().lines().map(str::to_string));
-    out.extend(markers.iter().map(|l| l.to_string()));
+    out.extend(markers.iter().map(std::string::ToString::to_string));
     out.push(String::new());
-    out.extend(lines[to..].iter().map(|l| l.to_string()));
+    out.extend(lines[to..].iter().map(std::string::ToString::to_string));
     out.join("\n").trim_end().to_string() + "\n"
 }
 
@@ -644,7 +649,7 @@ mod tests {
         assert_eq!(cards[1].deck, "Crypto::Modes", "deck carries to the next card");
         assert!(cards[1].front.contains("// ## Back is not a heading here"));
         assert_eq!(cards[1].back, "`2`");
-        assert_eq!(cards[1].note_id, Some(1700000000001));
+        assert_eq!(cards[1].note_id, Some(1_700_000_000_001));
         assert_eq!(cards[0].note_id, None);
     }
 
@@ -705,13 +710,99 @@ mod tests {
         assert!(plain.contains("a &lt; b"));
     }
 
+    /// What a reader of the note sees inside each code block: tags gone, entities read.
+    fn shown_code(html: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = html;
+        while let Some(at) = rest.find("<pre ") {
+            let from = at + rest[at..].find("<code>").unwrap() + "<code>".len();
+            let to = from + rest[from..].find("</code></pre>").unwrap();
+            let (mut text, mut in_tag) = (String::new(), false);
+            for ch in rest[from..to].chars() {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' if in_tag => in_tag = false,
+                    c if !in_tag => text.push(c),
+                    _ => {}
+                }
+            }
+            out.push(text.replace("&#10;", "\n").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&amp;", "&"));
+            rest = &rest[to..];
+        }
+        out
+    }
+
+    #[test]
+    fn code_reaches_anki_exactly_as_written() {
+        let code = "\n    fn main() {\n\tlet a = 1 < 2 && 3 > 2; // \"q\" 'c' `tick`\n\n        println!(\"{a} &amp; é 日本\");\n    }";
+        for lang in ["rust", "python", "c", "", "klingon", "rust ignore"] {
+            let html = render(&format!("Before `a < b`.\n\n```{lang}\n{code}\n```\n\nAfter."));
+            assert_eq!(shown_code(&html), [code.to_string()], "{lang}: {html}");
+            assert!(html.contains("white-space:pre") && !html.contains("class=") && html.contains("After."), "{html}");
+        }
+        // A longer fence holds a shorter one as text.
+        let html = render("````md\n```rust\nlet x = 1;\n```\n````\n");
+        assert_eq!(shown_code(&html), ["```rust\nlet x = 1;\n```".to_string()]);
+        // Two blocks stay two, in order, and what is between them stays prose.
+        let html = render("```c\nint a;\n```\nbetween\n```c\nint b;\n```\n");
+        assert_eq!(shown_code(&html), ["int a;", "int b;"]);
+        assert!(html.contains("<p>between</p>"));
+    }
+
+    fn code_line() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        // Indent, then anything a line of code may hold: markup characters, quotes, backticks, tabs, other scripts.
+        ("[ \t]{0,6}", prop::collection::vec(prop_oneof![
+            "[a-zA-Z0-9_]{1,8}".prop_map(String::from),
+            prop::sample::select(vec!["<", ">", "&", "&amp;", "&lt;", "\"", "'", "`", "``", "#", "##", "- ", "*", "_", "[x](y)", "<b>", "</pre>", "</code>", "<!--", "{", "}", "(", ")", ";", "::", "->", "=>", "//", "/*", "\\", "\t", "  ", "é", "日本", "🙂", "$", "%", "|", "~~~"]).prop_map(String::from),
+        ], 0..8)).prop_map(|(indent, parts)| format!("{indent}{}", parts.join(" ")).trim_end().to_string())
+    }
+
+    proptest::proptest! {
+        /// Whatever the code holds, in whatever language: the note shows it character for
+        /// character (only blank space after the last line goes), and it cannot break out of its block.
+        #[test]
+        fn any_code_block_is_shown_exactly(
+            lines in proptest::collection::vec(code_line(), 1..12),
+            lang in proptest::sample::select(vec!["", "rust", "python", "c", "cpp", "js", "sh", "go", "sql", "asm", "html", "md", "nosuchlanguage"]),
+            before in "([a-zA-Z][a-zA-Z ,.]{0,30})?",
+            after in "([a-zA-Z][a-zA-Z ,.]{0,30})?",
+        ) {
+            let code = lines.join("\n");
+            // A line that would end the fence is not code that can be written in it.
+            proptest::prop_assume!(!lines.iter().any(|l| l.trim_start().starts_with("```")) && !code.trim().is_empty());
+            let html = render(&format!("{before}\n\n```{lang}\n{code}\n```\n\n{after}\n"));
+            let shown = shown_code(&html);
+            proptest::prop_assert_eq!(shown.len(), 1, "{}", html);
+            proptest::prop_assert_eq!(&shown[0], code.trim_end(), "{}", html);
+            proptest::prop_assert_eq!(html.matches("<pre ").count(), 1);
+            proptest::prop_assert_eq!(html.matches("</pre>").count(), 1);
+            proptest::prop_assert!(!html.contains("class=") && !html.contains("<script"));
+            // The same code inside a card comes out of the card file as it went in.
+            let card = format!("## Front\nWhat does this do?\n## Back\nIt does this:\n\n```{lang}\n{code}\n```\n");
+            let cards = parse(&card);
+            proptest::prop_assert_eq!(cards.len(), 1, "{}", card);
+            proptest::prop_assert_eq!(shown_code(&render(&cards[0].back)), vec![code.trim_end().to_string()]);
+        }
+
+        /// Inline code: shown as written, never read as markup.
+        #[test]
+        fn any_inline_code_is_shown_exactly(word in "[a-zA-Z0-9<>&\"'_#*\\[\\](){};:=+-]{1,20}") {
+            let html = render(&format!("Why is `{word}` so?"));
+            let from = html.find("<code style").map(|i| i + html[i..].find('>').unwrap() + 1).unwrap();
+            let to = from + html[from..].find("</code>").unwrap();
+            let shown = html[from..to].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+            proptest::prop_assert_eq!(shown, word.trim());
+        }
+    }
+
     #[test]
     fn stamps_and_restamps_note_ids() {
         let cards = parse(TWO);
         let stamped = stamp_note_id(TWO, &cards[0], 42);
         let again = parse(&stamped);
         assert_eq!(again[0].note_id, Some(42));
-        assert_eq!(again[1].note_id, Some(1700000000001));
+        assert_eq!(again[1].note_id, Some(1_700_000_000_001));
         assert_eq!(again[0].back, cards[0].back);
         let restamped = stamp_note_id(&stamped, &again[0], 43);
         assert_eq!(parse(&restamped)[0].note_id, Some(43));

@@ -268,7 +268,7 @@ vim.api.nvim_create_user_command('ForgeWq', function()
   local b = own()
   if b and vim.bo[b].modified then ForgeWrite() end
   vim.rpcnotify(0, 'forge_cmd', 'close')
-end, {})
+end, { bang = true })
 local function plain(w) return vim.api.nvim_win_get_config(w).relative == '' end
 -- Put the pane back to what it is: one window on its own text. Returns '' when
 -- it is, 'again' when Vim needs another turn first, or what went wrong.
@@ -423,6 +423,9 @@ function ForgeKeys()
   end
   -- Closing: the pane goes, the app stays.
   ex('q', 'Forge close'); ex('quit', 'Forge close'); ex('wq', 'ForgeWq'); ex('x', 'ForgeWq')
+  -- Every other way of leaving by habit means the same two things: close, or save and close.
+  for _, name in ipairs({ 'qa', 'qall', 'quita', 'quitall', 'clo', 'close', 'cq', 'cquit' }) do ex(name, 'Forge close') end
+  for _, name in ipairs({ 'wqa', 'wqall', 'xa', 'xall', 'xit', 'exi', 'exit' }) do ex(name, 'ForgeWq') end
   ex('h', 'Forge help')
   vim.keymap.set('n', 'ZZ', '<Cmd>ForgeWq<CR>', { silent = true })
   vim.keymap.set('n', 'ZQ', '<Cmd>Forge close<CR>', { silent = true })
@@ -440,7 +443,8 @@ function ForgeVimrc(path)
   ForgeKeys()
   if vim.fn.filereadable(path) == 0 then return '' end
   local ok, err = pcall(vim.cmd.source, vim.fn.fnameescape(path))
-  if ok then return '' end
+  -- Gone between the look and the read (a sync is replacing it): the next apply picks it up.
+  if ok or tostring(err):find('E484') then return '' end
   -- "line 12: E492: Not an editor command: ..." without the file's location.
   local text = tostring(err):gsub('^.-,%s*(line %d+)', '%1'):gsub('Vim:', ''):gsub('Vim%(.-%):', '')
   return text
@@ -448,9 +452,14 @@ end
 send_text()
 "#;
 
-/// Path of the user's vimrc for the app's editors, created with a commented
-/// starter on first run. Kept apart from the user's main Neovim config.
+/// The learner's Vim settings for the app's editors: kept with the study data,
+/// so they sync, and apart from their own Neovim config.
 pub fn vimrc_path() -> PathBuf {
+    forge_core::vimrc::path(&forge_core::config::Workspace::default_root())
+}
+
+/// Where they were kept before they synced: this computer's alone.
+fn own_vimrc() -> PathBuf {
     forge_core::config::Local::dir().join("vimrc")
 }
 
@@ -466,14 +475,21 @@ const DEFAULT_VIMRC: &str = r#"" Your Vim settings for every editor in Mr. Forge
 " nnoremap <leader>s <Cmd>Forge submit<CR>
 "#;
 
+/// The starter text, of this version or an earlier one, with nothing of the learner's in it.
+pub fn starter_vimrc(t: &str) -> bool {
+    t.trim() == DEFAULT_VIMRC.trim()
+        || t.starts_with("\" Mr. Forge Fire editor config") && !t.contains("inoremap")
+        || t.contains("\" inoremap jk <Esc>\n\" App commands") && t.contains("autocmd InsertLeave,FocusLost * silent! update")
+}
+
+/// Make sure there are settings to open: this computer's earlier ones if it had any, else the starter.
 pub fn ensure_vimrc() -> PathBuf {
     let path = vimrc_path();
     // A starter written by an earlier version and never edited is replaced.
-    let untouched = std::fs::read_to_string(&path).is_ok_and(|t| t.starts_with("\" Mr. Forge Fire editor config") && !t.contains("inoremap") || t.contains("\" inoremap jk <Esc>\n\" App commands") && t.contains("autocmd InsertLeave,FocusLost * silent! update"));
-    if !path.exists() || untouched {
+    if std::fs::read_to_string(&path).is_ok_and(|t| starter_vimrc(&t) && t.trim() != DEFAULT_VIMRC.trim()) {
         let _ = forge_core::safe::write_atomic(&path, DEFAULT_VIMRC);
     }
-    path
+    forge_core::vimrc::ensure(&forge_core::config::Workspace::default_root(), &own_vimrc(), DEFAULT_VIMRC, starter_vimrc)
 }
 
 /// Start an editor on `file` and attach a `cols` x `rows` grid UI.
@@ -554,11 +570,9 @@ impl NvimClient {
     /// Source the user's vimrc again. Returns the problem, if it has one.
     pub async fn apply_vimrc(&self) -> Option<String> {
         let path = vimrc_path().to_string_lossy().to_string();
-        match self.lua("return ForgeVimrc(...)", vec![Value::from(path)]).await {
-            Ok(v) => v.as_str().filter(|s| !s.is_empty()).map(str::to_string),
-            // An editor that has already gone has nothing to apply.
-            Err(_) => None,
-        }
+        // An editor that has already gone has nothing to apply.
+        let said = self.lua("return ForgeVimrc(...)", vec![Value::from(path)]).await.ok()?;
+        said.as_str().filter(|s| !s.is_empty()).map(str::to_string)
     }
 
     /// Still running, and its pane still there.
@@ -573,7 +587,7 @@ impl NvimClient {
 
     /// The file this pane is showing now.
     pub fn file(&self) -> PathBuf {
-        self.file.lock().map(|f| f.clone()).unwrap_or_default()
+        self.file.lock().map_or_default(|f| f.clone())
     }
 
     /// The editor's mode, asked in a way that is answered even while it waits at a prompt.

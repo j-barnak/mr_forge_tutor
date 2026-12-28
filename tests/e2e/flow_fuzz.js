@@ -19,7 +19,9 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
   // To the list of chapters. False if the keyboard did not arrive there: then no keys are sent, and the miss is on record.
   const home = async () => {
     await closePalette();
-    alt("0");
+    // The list beside the work (Alt+0, /chapters) or the full Home page (/home): the same rules hold on both.
+    const way = int(3);
+    if (way === 0) alt("0"); else await prompt(way === 1 ? "/home" : "/chapters", 300);
     for (let i = 0; i < 60 && (document.activeElement || {}).id !== "side-home"; i++) await wait(25);
     await wait(200);
     return (document.activeElement || {}).id === "side-home";
@@ -72,6 +74,39 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
     [1, "palette", async () => { alt("p"); await wait(400); if (rnd() < 0.5) { key("Escape"); await wait(250); } }],
     [2, "escape", async () => { key("Escape"); await wait(250); }],
     [2, "colon q", async () => { if (!inEditor()) return "no editor has the keyboard"; await esc(); await ex(one(["q", "wq", "w"]), 600); }],
+    [3, "ways out of a pane", async () => {
+      if (!inEditor()) return "no editor has the keyboard";
+      await esc();
+      const w = one(["q!", "qa", "wqa", "xa", "x", "close", "only", "hide", "bd!", "ZQ", "ZZ", "^Wc", "^Wq", "^Wo", "qa!", "cq", "exit", "tabclose", "wa", "update"]);
+      if (w === "ZQ" || w === "ZZ") await keys(w);
+      else if (w.startsWith("^W")) { ctrl("w"); await wait(60); await keys(w[2]); }
+      else await ex(w, 500);
+      await wait(700);
+      return w;
+    }],
+    [1, "undo by command", async () => { await say("/undo", 900); }],
+    [1, "tutor asks without a tutor", async () => { const c = one(["/links", "/steps", "/links take", "/steps drop", "/fit", "/fit check"]); await say(c, 1200); return c; }],
+    [1, "half-typed prompt", async () => {
+      await closePalette();
+      alt("3"); await wait(300);
+      const el = $("#prompt");
+      if (!el) return "no prompt";
+      const text = one(["/cha", "/dri", "half a thought", "/open ", "/"]);
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, text);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      await wait(200);
+      if (rnd() < 0.5) { key("Tab"); await wait(200); }
+      return text;
+    }],
+    [2, "click a chapter", async () => {
+      if (!(await home())) return MISS();
+      const rows = homeRows().filter((r) => r.cls.includes("leaf") || r.cls.includes("continue"));
+      if (!rows.length) return "no chapter on screen";
+      const row = one(rows), b = row.el.getBoundingClientRect();
+      for (const kind of ["mousedown", "mouseup", "click"]) mouse(row.el, kind, b.left + 60, b.top + b.height / 2);
+      await wait(1200);
+      return { clicked: row.name, section: row.cls.includes("wip-sec") };
+    }],
     [4, "new chapter", async () => { const t = fresh("Chapter"); chapters.push(t); await say(`/new ${t}`, 1500); return t; }],
     [2, "new chapter from home", async () => {
       if (!(await home())) return MISS();
@@ -136,7 +171,7 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
     }],
     [2, "rename by command", async () => { const t = fresh("Renamed"); await say(`/rename ${t}`, 900); return t; }],
     [2, "delete", async () => {
-      if (rnd() < 0.5) { await say("/delete", 500); await say(rnd() < 0.8 ? "/delete yes" : "/study", 900); return "by command"; }
+      if (rnd() < 0.5) { await say("/delete", 1000); if (rnd() < 0.4) await say("/undo", 1200); return "by command"; }
       if (!(await home())) return MISS();
       const rows = rowsOf("c:").concat(rowsOf("s:")).filter((r) => r.name.startsWith(`F${seed} `));
       if (!rows.length) return "nothing of ours to delete";

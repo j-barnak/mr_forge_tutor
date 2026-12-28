@@ -121,14 +121,14 @@ window.forgeFlow(async ({ wait, $, snap, key, alt, keys, prompt, mouse, pick, na
   // Delete asks once; any key but y keeps it.
   await pick("Tree Chapter Renamed", "leaf");
   key("d");
-  await wait(400);
+  await wait(1500);
   snap("t-delete-ask");
-  key("n");
-  await wait(400);
+  // No question was asked: one key takes it back.
+  key("u");
+  await wait(1500);
   snap("t-delete-kept");
+  await pick("Tree Chapter Renamed", "leaf");
   key("d");
-  await wait(300);
-  key("y");
   await wait(1500);
   snap("t-deleted");
   // Its name is still taken, by the removed chapter.
@@ -157,8 +157,10 @@ window.forgeFlow(async ({ wait, $, snap, key, alt, keys, prompt, mouse, pick, na
   await prompt("/skip", 500);
 
   // The same from the prompt.
-  await prompt("/delete", 700);
+  await prompt("/delete", 1500);
   snap("t-delete-cmd");
+  await prompt("/undo", 2000);
+  snap("t-delete-cmd-undone");
   await prompt("/move Test Book", 1500);
   await prompt("/rename Tree Chapter Final", 1500);
   await prompt("/section Wing", 1200);
@@ -192,10 +194,8 @@ window.forgeFlow(async ({ wait, $, snap, key, alt, keys, prompt, mouse, pick, na
   await top();
   snap("t-continue-moved");
   key("d");
-  await wait(600);
+  await wait(1500);
   snap("t-continue-delete-ask");
-  key("y");
-  await wait(1200);
   snap("t-continue-deleted");
   // A key with nothing to act on says so.
   await pick("Unfiled");

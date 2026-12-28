@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04, macos-latest, macos-15]
+        os: [ubuntu-22.04, ubuntu-24.04, macos-latest, macos-15, macos-14]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +22,25 @@ jobs:
           key: ${{ matrix.os }}
       - name: Core tests
         run: cargo test -p forge-core
+
+  # The strictest lint sets clippy has, as errors, on the toolchain the code is written against.
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev libdbus-1-dev pkg-config
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
 
   ubuntu:
     strategy:
@@ -47,9 +66,10 @@ jobs:
         run: scripts/package.sh
       - name: Install with the installer, twice
         run: |
-          ./Ubuntu2204_Install.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
-          ./Ubuntu2204_Install.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
-          ./Ubuntu2204_Install.sh --check
+          N=$(. /etc/os-release && echo "${VERSION_ID/./}")
+          ./Install$N.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
+          ./Install$N.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
+          ./Install$N.sh --check
           ~/.local/bin/mr-forge-fire --version
           desktop-file-validate ~/.local/share/applications/mr_forge_fire.desktop
       - name: From nothing to a studied chapter, on sway (Wayland), sway with XWayland, and i3 (X11)
@@ -61,8 +81,11 @@ jobs:
           SMOKE_DISPLAY=all SMOKE_BIN="$RUNNER_TEMP/bin/mr_forge_fire" SMOKE_DIR="$RUNNER_TEMP/smoke" tests/smoke/run.sh
       - name: Uninstall
         run: |
-          ./Ubuntu2204_Install.sh --uninstall
+          N=$(. /etc/os-release && echo "${VERSION_ID/./}")
+          ./Uninstall$N.sh
           ! test -e ~/.local/share/mr-forge-fire-app
+          ! test -e ~/.local/bin/mr-forge-fire
+          ./Uninstall$N.sh | grep -q 'not installed here'
           ! test -e ~/.local/bin/mr-forge-fire
           ! test -e ~/.local/share/applications/mr_forge_fire.desktop
           ! ./Ubuntu2204_Install.sh --check
@@ -80,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15]
+        os: [macos-latest, macos-15, macos-14]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -109,6 +132,30 @@ jobs:
           ~/Applications/MrForgeFire.app/Contents/Resources/uninstall.sh
           ! test -e ~/Applications/MrForgeFire.app
           scripts/uninstall-macos.sh | grep -q 'not installed here'
+      - name: InstallMacAll.sh and UninstallMacAll.sh, each twice, with study data and Vim settings in place
+        run: |
+          sw_vers
+          export FORGE_APP_DIR="$HOME/Applications"
+          DATA="$HOME/Library/Application Support/mr_forge_fire"
+          mkdir -p "$DATA/chapters/mine"
+          echo "- A topic every install and uninstall must leave alone?" > "$DATA/chapters/mine/MASTERY.md"
+          printf 'set relativenumber\n' > "$DATA/vimrc.vim"
+          mine() { find "$DATA/chapters" "$DATA/vimrc.vim" -type f -exec shasum -a 256 {} + | sort; }
+          kept=$(mine)
+          ./UninstallMacAll.sh | grep -q 'not installed here'
+          ./InstallMacAll.sh --from dist/mr-forge-fire-macos-*.zip
+          ./InstallMacAll.sh --check
+          ./InstallMacAll.sh --from dist/mr-forge-fire-macos-*.zip
+          ./InstallMacAll.sh --check
+          ! ls -d ~/Applications/MrForgeFire.app.* 2>/dev/null
+          ~/Applications/MrForgeFire.app/Contents/MacOS/mr_forge_fire --version
+          test "$kept" = "$(mine)"
+          ./UninstallMacAll.sh | grep -q 'is uninstalled'
+          ! test -e ~/Applications/MrForgeFire.app
+          ./UninstallMacAll.sh | grep -q 'not installed here'
+          ./InstallMacAll.sh --uninstall | grep -q 'not installed here'
+          test "$kept" = "$(mine)"
+          rm -rf "$DATA/chapters/mine" "$DATA/vimrc.vim"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

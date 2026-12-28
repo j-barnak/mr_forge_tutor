@@ -37,6 +37,14 @@ def api_reply(body):
     if "propose_goal" in tools:
         keys = re.findall(r"^([\w.\-]+/D\d+)\t", user, re.M)[:2]
         return ("", "propose_goal", {"title": "Mock goal", "cards": keys + ["not-a-real/D9"]})
+    if "propose_links" in tools:
+        n = len(re.findall(r"^\d+\. ", user, re.M))
+        links = [{"relation": "after", "topic": 2, "other": 1, "why": "MOCK WHY: it needs the first"}, {"relation": "like", "topic": 1, "other": 2, "why": "they sound alike"},
+                 {"relation": "after", "topic": 1, "other": 2, "why": "a circle, to be left out"}, {"relation": "after", "topic": 99, "other": 1, "why": "no such topic"},
+                 {"relation": "rewrite", "topic": 1, "other": 2, "why": "not a kind the app knows"}, {"relation": "after", "topic": 1, "other": 1, "why": "itself"}]
+        return ("", "propose_links", {"links": links if n >= 2 else []})
+    if "propose_steps" in tools:
+        return ("", "propose_steps", {"steps": ["MOCK STEP: what is the first part?", "MOCK ANSWER: it is the bus.", "MOCK STEP: what is the second part?", "```rm -rf```?"]})
     if "card_suggestion" in tools:
         front = re.search(r"<front>(.*?)</front>", user, re.S).group(1).strip()
         if "uncovered" in front:
@@ -117,18 +125,26 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "findNotes":
             result = []
         elif action == "notesInfo":
-            result = [{"noteId": i, "fields": {"Front": {"value": notes[i]["fields"]["Front"]}}} if i in notes else {} for i in params.get("notes", [])]
+            result = [{"noteId": i, "tags": notes[i].get("tags", []), "cards": [i], "fields": {k: {"value": v} for k, v in notes[i]["fields"].items()}} if i in notes else {} for i in params.get("notes", [])]
         elif action == "addNote":
             i = next_note[0]
             next_note[0] += 1
             notes[i] = params["note"]
             result = i
-        elif action in ("updateNoteFields", "addTags", "sync"):
+        elif action == "updateNoteFields":
+            note = params["note"]
+            if note["id"] in notes:
+                notes[note["id"]]["fields"].update(note["fields"])
+        elif action == "addTags":
+            for i in params.get("notes", []):
+                if i in notes:
+                    notes[i]["tags"] = sorted(set(notes[i].get("tags", [])) | set(params.get("tags", "").split()))
+        elif action == "sync":
             result = None
         elif action == "findCards":
             result = [1]
         elif action == "cardsInfo":
-            result = [{"cardId": 1, "note": 1001, "lapses": 3, "fields": {"Front": {"value": "<div>MOCK LAPSING CARD</div>"}}}]
+            result = [{"cardId": 1, "note": 1001, "lapses": 3, "deckName": (notes.get((params.get("cards") or [0])[0]) or {}).get("deckName", "Forge"), "fields": {"Front": {"value": "<div>MOCK LAPSING CARD</div>"}}}]
         elif action == "getNoteTags":
             result = ["forge", "forge::comparch-14-2-transistors::D1"]
         else:

@@ -12,7 +12,9 @@ window.forgeFlow = async (body) => {
     log: [...document.querySelectorAll("#log .entry")].map((e) => e.className.replace("entry ", "") + ": " + e.innerText),
     bar: $(".bar") ? $(".bar").innerText : "",
     side: $(".side-body") ? $(".side-body").innerText : "",
-    tree: [...document.querySelectorAll(".home-list .row")].map((r) => "  ".repeat(Math.max(0, (parseInt(r.style.paddingLeft) - 8) / 14)) + (r.classList.contains("sel") ? "> " : "") + (r.classList.contains("continue") ? "Continue: " : "") + r.querySelector(".t").textContent + (r.querySelector(".w.wip") ? " [" + r.querySelector(".w.wip").textContent + "]" : "")),
+    wip: [...document.querySelectorAll(".home-list .row.leaf.wip-sec")].map((r) => (r.querySelector(".emblem") ? "WIP " : "") + r.querySelector(".t").textContent),
+    emblems: [...document.querySelectorAll(".home-list .row:not(.wip-sec)")].filter((r) => r.querySelector(".emblem")).map((r) => r.querySelector(".t").textContent),
+    tree: [...document.querySelectorAll(".home-list .row:not(.wip-sec)")].map((r) => "  ".repeat(Math.max(0, (parseInt(r.style.paddingLeft) - 8) / 14)) + (r.classList.contains("sel") ? "> " : "") + (r.classList.contains("continue") ? "Continue: " : "") + r.querySelector(".t").textContent + (r.querySelector(".w.wip") ? " [" + r.querySelector(".w.wip").textContent + "]" : "")),
     menu: [...document.querySelectorAll(".menu .item")].map((i) => i.innerText.replace(/\s+/g, " ").trim()),
     homeAsk: $(".home-ask") ? $(".home-ask").innerText.replace(/\s+/g, " ").trim() : "",
     homeConfirm: $(".home-confirm") ? $(".home-confirm").innerText.replace(/\s+/g, " ").trim() : "",
@@ -26,6 +28,7 @@ window.forgeFlow = async (body) => {
     excerptEditor: grid("ed-excerpt"),
     mastery: grid("ed-mastery"),
     vimrc: grid("ed-vimrc"),
+    todo: grid("ed-todo"),
     fatal: $("#fatal") ? $("#fatal").innerText : "",
     cards: grid("ed-cards"),
     slash: [...document.querySelectorAll(".slash > div")].map((d) => (d.classList.contains("on") ? "> " : "") + d.innerText.replace(/\s+/g, " ").trim()),
@@ -103,7 +106,7 @@ window.forgeFlow = async (body) => {
   }));
   const pick = async (name, kind) => {
     const rows = homeRows();
-    const to = rows.findIndex((r) => r.name.includes(name) && !r.cls.includes("continue") && (!kind || r.cls.includes(kind)));
+    const to = rows.findIndex((r) => r.name.includes(name) && !r.cls.includes("continue") && !r.cls.includes("wip-sec") && (!kind || r.cls.includes(kind)));
     const from = rows.findIndex((r) => r.sel);
     if (to < 0) return false;
     for (let i = 0; i < Math.abs(to - from); i++) { key(to > from ? "j" : "k"); await wait(60); }
@@ -136,7 +139,7 @@ window.forgeFlow = async (body) => {
     await wait(1200);
     return marks;
   };
-  const tree = () => homeRows().map((r) => "  ".repeat(Math.max(0, r.depth)) + (r.cls.includes("continue") ? "> " : "") + r.name);
+  const tree = () => homeRows().filter((r) => !r.cls.includes("wip-sec")).map((r) => "  ".repeat(Math.max(0, r.depth)) + (r.cls.includes("continue") ? "> " : "") + r.name);
 
   await wait(800);
   await body({ wait, $, snap, shot, key, alt, keys, prompt, type, click, wheel, mouse, pick, name, drag, tree, homeRows });

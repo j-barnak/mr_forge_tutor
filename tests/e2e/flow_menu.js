@@ -93,9 +93,8 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
   await wait(1200);
   await step("m-continue-move", ok);
   ok = await menu("Menu Sibling Two", "Delete", "continue");
-  await shot("m-continue-delete-ask");
-  key("y");
   await wait(1200);
+  await shot("m-continue-delete-ask");
   await step("m-continue-delete", ok);
   await prompt("/removed", 700);
   await shot("m-removed-list");
@@ -114,8 +113,7 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
   await prompt("/section Second", 900);
   await home();
   await step("c-section-beside");
-  await prompt("/delete", 600);
-  await prompt("/delete yes", 1200);
+  await prompt("/delete", 1500);
   await home();
   await step("c-deleted");
   await prompt("/removed 1", 1500);
@@ -134,10 +132,10 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
   await refuse("r-book-not-empty", async () => { await pick("Menu Shelf", "book"); key("d"); });
   await refuse("r-rename-clash", async () => { await pick("Command Book", "book"); key("r"); await name("Menu Shelf"); });
   await refuse("r-move-cancel", async () => { await pick("Part B", "shelf"); key("m"); await wait(300); key("j"); key("Escape"); });
-  await refuse("r-delete-kept", async () => { await pick("Menu Inner", "leaf"); key("d"); await wait(300); key("n"); });
+  await refuse("r-delete-kept", async () => { await pick("Menu Inner", "leaf"); key("d"); await wait(1200); key("u"); await wait(1200); });
   // A deleted chapter keeps its name: a new one cannot quietly take it.
   await prompt("/open menu-inner", 1000);
-  await prompt("/delete yes", 1200);
+  await prompt("/delete", 1500);
   await prompt("/new Menu Inner", 1200);
   await home();
   await shot("r-deleted-name");

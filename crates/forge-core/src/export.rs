@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 
 /// What belongs to the learner. Anything else in the folder is the app's own.
-const PARTS: [&str; 6] = ["chapters", "log", "history", "CARDS.md", "GOALS.md", "config.json"];
+const PARTS: [&str; 8] = ["chapters", "log", "history", "CARDS.md", "GOALS.md", "config.json", crate::vimrc::NAME, crate::todo::NAME];
 
 /// Write the archive into `dir` and return where it is and how many files it holds.
 pub fn export(root: &Path, dir: &Path, stamp: &str) -> Result<(PathBuf, usize)> {
@@ -24,7 +24,7 @@ pub fn export(root: &Path, dir: &Path, stamp: &str) -> Result<(PathBuf, usize)> 
                 let inside = file.strip_prefix(root).unwrap_or(&file);
                 // Half-written and scratch files are not part of your work.
                 let n = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if n.contains(".tmp-") || n.ends_with(".swp") || n.ends_with('~') {
+                if n.contains(".tmp-") || n.strip_suffix(".swp").is_some() || n.ends_with('~') {
                     continue;
                 }
                 tar.append_path_with_name(&file, inside)?;
@@ -62,6 +62,8 @@ pub fn read_back(archive: &Path, root: &Path) -> Result<usize> {
     if files == 0 {
         bail!("the backup is empty");
     }
+    // To the very end: an archive that lost even its last few bytes is not a whole one.
+    std::io::copy(&mut tar.into_inner(), &mut std::io::sink()).with_context(|| format!("{} is cut short", archive.display()))?;
     Ok(files)
 }
 
@@ -112,6 +114,16 @@ fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Whether the archive reads from its first byte to its last, checksum included.
+fn whole(archive: &Path) -> Result<()> {
+    let mut tar = tar::Archive::new(GzDecoder::new(File::open(archive).with_context(|| format!("opening {}", archive.display()))?));
+    for entry in tar.entries()? {
+        std::io::copy(&mut entry?, &mut std::io::sink())?;
+    }
+    std::io::copy(&mut tar.into_inner(), &mut std::io::sink()).with_context(|| format!("{} is cut short", archive.display()))?;
+    Ok(())
+}
+
 /// Bring an archive back into a folder that holds no work yet. Nothing that
 /// exists is ever overwritten: a folder with chapters or history is refused.
 pub fn restore(archive: &Path, root: &Path) -> Result<usize> {
@@ -119,6 +131,8 @@ pub fn restore(archive: &Path, root: &Path) -> Result<usize> {
     if has("chapters") || has("log") {
         bail!("this computer already has chapters or study history; an export is only brought back into an empty app");
     }
+    // Read to its end before anything is unpacked: a cut-off archive brings back nothing rather than a part.
+    whole(archive)?;
     fs::create_dir_all(root)?;
     let mut tar = tar::Archive::new(GzDecoder::new(File::open(archive).with_context(|| format!("opening {}", archive.display()))?));
     let mut files = 0;
@@ -171,6 +185,71 @@ mod tests {
         assert!(!back.join("chapters/ch-one/.MASTERY.md.tmp-1").exists());
         // Work that is already there is never overwritten.
         assert!(restore(&path, &back).is_err());
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+        /// Whatever the work holds (any bytes, any names, empty files, deep folders, cards with
+        /// code, the Vim settings): an export brought back is the same, file for file and byte
+        /// for byte, and a cut-off archive is refused rather than taken as whole.
+        #[test]
+        fn any_work_comes_back_from_an_export_byte_for_byte(
+            files in proptest::collection::btree_map(
+                ("(chapters|log|history)", proptest::collection::vec("[a-zA-Z0-9 _.é日-]{1,12}", 1..4)),
+                proptest::collection::vec(proptest::prelude::any::<u8>(), 0..600),
+                1..14,
+            ),
+            cards in "(## Front\n[ -~]{1,40}\n## Back\n```c\n[ -~\t]{0,40}\n```\n){0,3}",
+            vimrc in "[ -~\n]{0,80}",
+            cut in 1usize..400,
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("data");
+            let mut written = std::collections::BTreeMap::new();
+            for ((top, parts), bytes) in &files {
+                let parts: Vec<String> = parts.iter().map(|p| p.trim().trim_matches('.').to_string()).filter(|p| !p.is_empty() && !p.ends_with('~') && p.strip_suffix(".swp").is_none() && !p.contains(".tmp-")).collect();
+                if parts.is_empty() { continue; }
+                let path = root.join(top).join(parts.join("/"));
+                // A name already used as a folder (or the other way round) is not a file that can exist.
+                if path.is_dir() || fs::create_dir_all(path.parent().unwrap()).is_err() || fs::write(&path, bytes).is_err() { continue; }
+                written.insert(path.strip_prefix(&root).unwrap().to_path_buf(), bytes.clone());
+            }
+            for (name, text) in [("CARDS.md", &cards), (crate::vimrc::NAME, &vimrc)] {
+                fs::create_dir_all(&root).unwrap();
+                fs::write(root.join(name), text).unwrap();
+                written.insert(PathBuf::from(name), text.clone().into_bytes());
+            }
+            // Scratch files beside the work are not part of it.
+            fs::create_dir_all(root.join("chapters/x")).unwrap();
+            fs::write(root.join("chapters/x/.MASTERY.md.tmp-1"), "half").unwrap();
+            let (archive, n) = export(&root, &dir.path().join("out"), "t").unwrap();
+            proptest::prop_assert_eq!(n, written.len());
+            proptest::prop_assert_eq!(read_back(&archive, &root).unwrap(), n);
+            let back = dir.path().join("back");
+            proptest::prop_assert_eq!(restore(&archive, &back).unwrap(), n);
+            let mut found = std::collections::BTreeMap::new();
+            for name in PARTS {
+                let at = back.join(name);
+                if at.is_dir() {
+                    for f in walk(&at).unwrap() { found.insert(f.strip_prefix(&back).unwrap().to_path_buf(), fs::read(&f).unwrap()); }
+                } else if at.is_file() {
+                    found.insert(PathBuf::from(name), fs::read(&at).unwrap());
+                }
+            }
+            proptest::prop_assert_eq!(found, written);
+            // Nothing that exists is overwritten by a second restore.
+            if back.join("chapters").is_dir() || back.join("log").is_dir() {
+                proptest::prop_assert!(restore(&archive, &back).is_err());
+            }
+            // An archive cut short is not read back as a whole one.
+            let bytes = fs::read(&archive).unwrap();
+            let short = dir.path().join("short.tar.gz");
+            fs::write(&short, &bytes[..bytes.len().saturating_sub(cut).max(1)]).unwrap();
+            proptest::prop_assert!(read_back(&short, &root).is_err());
+            let nowhere = dir.path().join("nowhere");
+            proptest::prop_assert!(restore(&short, &nowhere).is_err());
+            proptest::prop_assert!(!nowhere.join("chapters").exists() && !nowhere.join("CARDS.md").exists(), "part of a cut-off archive was unpacked");
+        }
     }
 
     #[test]

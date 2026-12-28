@@ -1,7 +1,7 @@
 //! The answer sheet: whatever the learner wrote is the answer. An optional
 //! `## Confusions` heading splits off things they want pointers on.
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Sheet {
     pub answer: String,
     pub confusions: String,

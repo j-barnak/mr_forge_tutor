@@ -101,7 +101,7 @@ proptest! {
         let card = after(&s, &events, KEYS[k], g, now);
         let due = card.due.unwrap();
         prop_assert!(due > now, "due {due} is not after {now}");
-        prop_assert!(due <= now + Duration::days(max as i64), "due {due} is past the longest wait of {max} days");
+        prop_assert!(due <= now + Duration::days(i64::from(max)), "due {due} is past the longest wait of {max} days");
         let m = card.memory.unwrap();
         prop_assert!(m.stability.is_finite() && m.stability > 0.0 && m.difficulty.is_finite() && (1.0..=10.0).contains(&m.difficulty), "{m:?}");
     }
@@ -239,4 +239,85 @@ fn asking_for_more_retention_brings_topics_back_sooner() {
     let due = |r: f32| State::replay(&events, &sched(&Config { desired_retention: r, ..Config::default() })).cards["ch/D1"].due.unwrap();
     assert!(due(0.95) <= due(0.90) && due(0.90) <= due(0.80));
     assert!(due(0.95) < due(0.80));
+}
+
+/// FSRS-6 written out from its published formulas, apart from the library the app uses,
+/// so the two can be held against each other. `w` are the 21 parameters.
+mod by_the_book {
+    pub fn recall(w: &[f32], days: f64, s: f64) -> f64 {
+        let decay = -f64::from(w[20]);
+        let factor = 0.9f64.powf(1.0 / decay) - 1.0;
+        (1.0 + factor * days / s).powf(decay)
+    }
+
+    fn first_difficulty(w: &[f32], g: f64) -> f64 {
+        f64::from(w[4]) - (f64::from(w[5]) * (g - 1.0)).exp() + 1.0
+    }
+
+    /// Stability and difficulty after the first answer.
+    pub fn first(w: &[f32], g: usize) -> (f64, f64) {
+        (f64::from(w[g - 1]).clamp(0.001, 36_500.0), first_difficulty(w, g as f64).clamp(1.0, 10.0))
+    }
+
+    /// Stability and difficulty after an answer `days` (one or more) after the last.
+    pub fn next(w: &[f32], (s, d): (f64, f64), g: usize, days: f64) -> (f64, f64) {
+        let par = |i: usize| f64::from(w[i]);
+        let kept = recall(w, days, s);
+        let stability = if g == 1 {
+            let forgot = par(11) * d.powf(-par(12)) * ((s + 1.0).powf(par(13)) - 1.0) * ((1.0 - kept) * par(14)).exp();
+            forgot.min(s / (par(17) * par(18)).exp())
+        } else {
+            let hard = if g == 2 { par(15) } else { 1.0 };
+            let easy = if g == 4 { par(16) } else { 1.0 };
+            s * (par(8).exp() * (11.0 - d) * s.powf(-par(9)) * ((1.0 - kept) * par(10)).exp_m1() * hard).mul_add(easy, 1.0)
+        };
+        let moved = d + -par(6) * (g as f64 - 3.0) * (10.0 - d) / 9.0;
+        let difficulty = (1.0 - par(7)).mul_add(moved, par(7) * first_difficulty(w, 4.0));
+        (stability.clamp(0.001, 36_500.0), difficulty.clamp(1.0, 10.0))
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+    /// For any run of answers a day or more apart, the memory the app holds for a topic is
+    /// the one the FSRS-6 formulas give, and so is the chance of recall it shows.
+    #[test]
+    fn the_schedule_is_fsrs_6_by_its_formulas(steps in proptest::collection::vec((grade(), 1i64..200), 1..14), later in 0i64..400) {
+        let cfg = Config::default();
+        let s = sched(&cfg);
+        let w = &cfg.fsrs_parameters;
+        let number = |g: Grade| match g { Grade::Fail => 1, Grade::Partial => 2, Grade::Pass => 3, Grade::Easy => 4 };
+        let mut events = vec![added(0, "ch/D1")];
+        let mut at = t0();
+        let mut expected: Option<(f64, f64)> = None;
+        for (i, (g, days)) in steps.iter().enumerate() {
+            expected = Some(expected.map_or_else(
+                || by_the_book::first(w, number(*g)),
+                |memory| {
+                    at += Duration::days(*days);
+                    by_the_book::next(w, memory, number(*g), *days as f64)
+                },
+            ));
+            events.push(review(10 + i, at, "ch/D1", *g));
+            let card = State::replay(&events, &s).cards["ch/D1"].clone();
+            let got = card.memory.unwrap();
+            let (stability, difficulty) = expected.unwrap();
+            prop_assert!((f64::from(got.stability) - stability).abs() <= 0.002f64.mul_add(stability, 0.002), "answer {}: stability {} here, {} by the formulas", i + 1, got.stability, stability);
+            prop_assert!((f64::from(got.difficulty) - difficulty).abs() <= 0.01, "answer {}: difficulty {} here, {} by the formulas", i + 1, got.difficulty, difficulty);
+            // The formulas' own memory carries on from the app's, so one rounding does not grow into a difference.
+            expected = Some((f64::from(got.stability), f64::from(got.difficulty)));
+            let shown = f64::from(s.recall(&card, at + Duration::days(later)).unwrap());
+            let by_formula = by_the_book::recall(w, later as f64, f64::from(got.stability));
+            prop_assert!((shown - by_formula).abs() < 0.002, "recall {} days on: {} here, {} by the formulas", later, shown, by_formula);
+            // Due on the day recall reaches what was asked for (whole days, at least one, never past the longest wait).
+            let wait = (card.due.unwrap() - at).num_days();
+            if wait >= 2 && wait < i64::from(cfg.maximum_interval) {
+                let on_the_day = by_the_book::recall(w, wait as f64, f64::from(got.stability));
+                let a_day_on = by_the_book::recall(w, wait as f64 + 1.0, f64::from(got.stability));
+                let a_day_before = by_the_book::recall(w, wait as f64 - 1.0, f64::from(got.stability));
+                let asked = f64::from(cfg.desired_retention);
+                prop_assert!(a_day_before > asked - 1e-4 && a_day_on < asked + 1e-4, "due after {wait} days: recall is {a_day_before} the day before, {on_the_day} on it, {a_day_on} after; asked for {asked}");
+            }
+        }
+    }
 }

@@ -42,6 +42,57 @@ sync, `git`.
 
 ### Ubuntu 22.04, 24.04, 26.04
 
+One line installs the system libraries, the app with its own Neovim, and the
+launcher entry and icon, natively for your user (i3 or sway, X11 or Wayland).
+Use the script named for your release:
+
+```sh
+wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Install2204.sh | bash   # Ubuntu 22.04
+wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Install2404.sh | bash   # Ubuntu 24.04
+wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Install2604.sh | bash   # Ubuntu 26.04
+```
+
+Running it again updates to the latest release. From a checkout:
+
+```sh
+./Install2404.sh                 # install, or update
+./Install2404.sh --check         # check an install
+./Uninstall2404.sh               # take it off again
+```
+
+An install or update never touches your study data, settings, Vim settings or
+API key. If the app was installed with `cargo binstall` before, that copy is
+left where it is; the launcher opens the newly installed one, on the same data.
+
+### macOS 11 and later (Apple Silicon)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/InstallMacAll.sh | bash
+```
+
+That downloads the latest release, checks it starts on your Mac, puts
+`MrForgeFire.app` in Applications and clears the download quarantine (the app
+is ad-hoc signed, not notarized). Running it again updates. From a checkout,
+`./InstallMacAll.sh --build` builds it for the Mac you are on, Intel included.
+
+### Uninstall
+
+Each install has its way back, and each is safe to run twice. None of them
+touches your study data, settings, Vim settings or API key; installing again
+picks them up.
+
+```sh
+./Uninstall2204.sh    # or Uninstall2404.sh, Uninstall2604.sh; also work as a wget one-liner
+./UninstallMacAll.sh  # macOS (or drag the app to the Trash)
+mr_forge_fire uninstall-launcher && cargo uninstall mr_forge_fire    # cargo binstall
+```
+
+The bundle carries the app, its fonts and its own Neovim. The only things it
+expects from the system are WebKitGTK (present on GNOME desktops) and, for
+sync, `git`.
+
+### Ubuntu 22.04, 24.04, 26.04
+
 One script installs the system libraries, the app with its own Neovim, and the
 launcher entry and icon, natively for your user. Safe to run again.
 
@@ -125,12 +176,23 @@ From then on it syncs by itself at start, after each change and every two minute
 3. Write topics as bullets on the left
 4. `/done`
 
+A new chapter is **work in progress** however it was made (`/new`, `/mastery <title>`,
+`/text <title>`, `a` on the chapter list): it is marked `WIP`, listed under
+*In progress* at the top of the chapter list, and its topics are not asked.
+Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never do.
+`/wip` takes a finished chapter back out while you rework it.
+
 **Study**
 - `/next`: this chapter, in order
 - `/drill [chapter or tag]`: mixed, spaced
 - `/drill-code [chapter or tag]`: answer, then write code
 - `/review`: what is due
 - Answer, `Alt+Enter`, grade
+- Any of these while a question is open switches to it: the open question is set
+  aside without a grade (what you had written is shown once more); an answer the
+  tutor has already read takes its suggested grade, and `/undo` takes that back
+- `/stop` (`/exit`, `Alt+.`) leaves whatever is open
+- `/here` (`Alt+?`): what you can do right now, from where you are
 
 **Refine a chapter**
 - `Alt+m` or `/mastery`: edit the topics; `/excerpt`: edit the chapter text; `:w` saves
@@ -142,13 +204,13 @@ From then on it syncs by itself at start, after each change and every two minute
 - `Enter`: open · `e`: edit · `q`: quiz everything in the book or section
 - `m`: move (then pick where, `Enter`) · drag a row onto a book, or between rows to order
 - `r`: rename · `u`: take the last move back
-- `d`: delete a chapter (asks first); `/removed` brings it back whole
+- `d`: delete a chapter, at once; `u` or `/undo` takes it back, `/removed` brings it back whole at any time
 - The first row continues the chapter you were in; `r`, `m`, `d` work on it too
 
 **Never lose anything**
 - Every save of topics or text is kept for good, on every computer that syncs
 - `/history`: the versions of this chapter; `/history <number>` brings one back
-- `/verify`: checks every chapter and every kept version, and says so in plain words
+- `/verify`: checks every chapter and every kept version, and says so in plain words, chapter by chapter (it changes nothing)
 - A file that goes missing or empty is put back from the last version, at start and after each sync
 - One backup archive a day, apart from the data folder and from sync
 
@@ -157,7 +219,8 @@ From then on it syncs by itself at start, after each change and every two minute
 - History written by a newer version is kept and said so ("Update to see it"), never called damage
 - While it is there, the older copy leaves books, sections and moves alone
 - Each history record carries a checksum, so real damage is told apart and counted in `/verify`
-- Per-computer things (Vim settings, unsaved text, the open chapter) never sync, on Linux or macOS
+- Your Vim settings sync like everything else; changed on two computers, yours stay in use and the other's are put underneath, commented out
+- Per-computer things (unsaved text, the open chapter) never sync, on Linux or macOS
 
 **Anki**
 1. `Alt+c`: card from the current question
@@ -168,7 +231,22 @@ From then on it syncs by itself at start, after each change and every two minute
 **Another computer**
 1. `cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire`
 2. `/remote https://github.com/j-barnak/mr-forge-fire-progress.git`
-3. Sync is automatic from then on: at start, after each change, and every two minutes
+3. Sync is automatic from then on: at start, right after each `:w` (in the background, the editor never waits), after each change, and every two minutes
+
+**To do**
+- `/todo` (`Alt+9`): your list in a pane; `/todo read chapter 5` adds an item from anywhere
+- `Enter` ticks or unticks a line, `o` starts the next item, `:w` saves and syncs, `:q` closes the pane
+- Changed on two computers, the two lists become one: every item of both, and anything ticked on either is ticked
+
+**Schedule fitted to you**
+- `/fit check`: how well the schedule's predictions match what you actually recalled
+- `/fit`: once you have 300 reviews that came a day or more apart, fits the schedule to your own
+  history; it is adopted only if it predicts reviews it has not seen better than the standard one
+- `/fit standard`: back to the standard schedule. Nothing in your history changes either way
+
+**The tutor on your topics**
+- `/links`: suggests which topics build on which and which are easily confused; `/links take` writes them as tags
+- `/steps`: breaks the topic you just missed into smaller questions (never answers); `/steps take` puts them in front of it
 
 **Back up**
 - `/export`: one archive in Downloads
@@ -176,6 +254,8 @@ From then on it syncs by itself at start, after each change and every two minute
 
 **Vim**
 - `:w` saves, `:q` closes the pane, `:wq` both
+- Closing by habit is safe: `:q`, `:q!`, `:qa`, `:wqa`, `:x`, `ZZ`, `ZQ`, `Ctrl+w c` close a side pane or go back from
+  editing to studying; in a study pane they save, close nothing and say so. No way of quitting loses a pane or its text
 - `:next`, `:drill`, `:done`, `:text` … app commands at Vim's `:` line
 - `y` copies to the system clipboard, `p` pastes what you copied; `d` and `c` leave the clipboard alone
 - `/vimrc`: your own settings
@@ -222,7 +302,9 @@ The app takes only `Alt+<key>` and `Ctrl+Shift+P`; everything else goes to Vim.
 | `Alt+c` `Alt+a` `Alt+v` | card from the topic under the cursor, ask the tutor for a Front and Back, vet the card |
 | `Alt+g` then `1`–`4` | grade from any pane |
 | `Alt+;` | leader: which-key strip |
-| `Alt+.` | stop the tutor |
+| `Alt+.` | stop the tutor, or leave the open question |
+| `Alt+?` | what you can do here |
+| `Alt+9` | the to-do list |
 
 Your Vim settings live in a small vimrc of your own (`:Forge <command>` runs any
 app command from a mapping).
@@ -255,11 +337,19 @@ computer through the AnkiConnect add-on (code `2055492159`); `/send all` sends
 everything vetted. Cards are only ever added or updated: nothing is deleted
 from Anki and its schedule is never touched.
 
+Code in a card reaches Anki exactly as written: a fenced block is shown in a
+monospaced font on a dark panel, with its indentation, blank lines and syntax
+colours; `inline code` is monospaced too. A card is in Anki once: each send is
+read back and compared, and a send that was cut short is taken up again
+instead of adding a second note. A note you made yourself is never changed.
+
 ## Development
 
 ```sh
 cargo run                    # the app
 cargo test -p forge-core     # scheduling, parsing, sync, import; random sequences of book and chapter changes
+cargo clippy --workspace --all-targets   # clippy's all, pedantic, nursery and cargo sets, as errors
+tests/robust.sh              # full disk, kill -9 in the middle of a save
 tests/e2e/run.sh             # drives the real app headless (needs sway and grim)
 QUICK=1 tests/e2e/run.sh     # without the deep lanes
 ```

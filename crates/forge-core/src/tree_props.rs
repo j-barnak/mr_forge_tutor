@@ -40,7 +40,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (n.clone(), proptest::option::of(n.clone()), proptest::option::of(n.clone())).prop_map(|(a, b, c)| Op::MoveShelf(a, b, c)),
         3 => (n.clone(), any::<bool>()).prop_map(|(a, b)| Op::Nudge(a, b)),
         2 => n.clone().prop_map(Op::DeleteChapter),
-        2 => n.clone().prop_map(Op::RestoreChapter),
+        2 => n.prop_map(Op::RestoreChapter),
         2 => Just(Op::Undo),
     ]
 }
@@ -60,8 +60,8 @@ fn sched() -> Scheduler {
 }
 
 impl Desk {
-    fn new(device: &'static str, start_minute: i64) -> Desk {
-        Desk { device, events: vec![], chapters: vec![], undo: vec![], clock: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap() + Duration::minutes(start_minute), made: 0 }
+    fn new(device: &'static str, start_minute: i64) -> Self {
+        Self { device, events: vec![], chapters: vec![], undo: vec![], clock: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap() + Duration::minutes(start_minute), made: 0 }
     }
     fn state(&self) -> State {
         State::replay(&self.events, &sched())
@@ -75,7 +75,7 @@ impl Desk {
         self.state().shelf_paths().into_values().collect()
     }
     fn items(&self) -> Vec<String> {
-        rows(&self.state(), &self.chapters).iter().filter(|r| r.kind != Kind::Unfiled).map(|r| r.item()).collect()
+        rows(&self.state(), &self.chapters).iter().filter(|r| r.kind != Kind::Unfiled).map(Row::item).collect()
     }
     /// Carry out one operation the way the app does. Returns false when it was refused or had nothing to act on.
     fn run(&mut self, op: &Op) -> bool {

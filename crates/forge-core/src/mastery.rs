@@ -22,7 +22,7 @@ static BUILD_TOPIC: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Topic {
     pub text: String,
     pub tags: Vec<String>,
@@ -32,7 +32,7 @@ pub struct Topic {
     pub build: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct MasteryDoc {
     /// Chapter-level tags from the `Tags:` line, as written.
     pub tags: Vec<String>,
@@ -153,7 +153,7 @@ pub fn parse(text: &str) -> MasteryDoc {
 /// Strip `#Tag::Sub` tokens from a bullet; returns the text and the normalised tags.
 fn split_tags(text: &str) -> (String, Vec<String>) {
     // Tags are only recognised in the prose before any code.
-    let (head, code) = text.split_once("\n").map_or((text, ""), |(h, c)| (h, c));
+    let (head, code) = text.split_once('\n').map_or((text, ""), |(h, c)| (h, c));
     let tags = TAG_TOKEN.captures_iter(head).map(|c| norm_tag(&c[1])).collect();
     let clean = TAG_TOKEN.replace_all(head, "");
     let mut out = clean.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -190,7 +190,7 @@ pub fn chapter_path(doc: &MasteryDoc) -> Vec<String> {
     doc.tags
         .iter()
         .map(|t| t.split("::").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect::<Vec<_>>())
-        .max_by_key(|parts| parts.len())
+        .max_by_key(std::vec::Vec::len)
         .unwrap_or_default()
 }
 
@@ -199,7 +199,7 @@ pub fn with_tags(text: &str, tags: &str) -> String {
     let line = format!("Tags: {}", tags.trim());
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let mut in_fence = false;
-    for l in lines.iter_mut() {
+    for l in &mut lines {
         if l.trim_start().starts_with("```") {
             in_fence = !in_fence;
         }
@@ -282,21 +282,18 @@ fn sync_kind(state: &State, chapter: &str, kind: &str, prefix: &str, topics: &[&
             .map(|c| (similarity(&c.item, &topic.text), c))
             .filter(|(s, _)| *s > 0.5)
             .max_by(|a, b| a.0.total_cmp(&b.0));
-        match best {
-            Some((_, card)) => {
-                used.insert(&card.key);
-                out.push(Event::CardEdited { key: card.key.clone(), item: topic.text.clone(), tags: topic.tags.clone() });
-            }
-            None => {
-                next += 1;
-                out.push(Event::CardAdded {
-                    key: format!("{chapter}/{prefix}{next}"),
-                    kind: kind.to_string(),
-                    item: topic.text.clone(),
-                    tags: topic.tags.clone(),
-                    source: None,
-                });
-            }
+        if let Some((_, card)) = best {
+            used.insert(&card.key);
+            out.push(Event::CardEdited { key: card.key.clone(), item: topic.text.clone(), tags: topic.tags.clone() });
+        } else {
+            next += 1;
+            out.push(Event::CardAdded {
+                key: format!("{chapter}/{prefix}{next}"),
+                kind: kind.to_string(),
+                item: topic.text.clone(),
+                tags: topic.tags.clone(),
+                source: None,
+            });
         }
     }
     for card in existing {
@@ -344,7 +341,7 @@ mod tests {
     #[test]
     fn a_chapter_sits_under_its_most_specific_tag() {
         assert_eq!(chapter_path(&parse("Tags: OS, OS::OSTEP::IO\n\n## Topics\n- a?\n")), vec!["OS", "OSTEP", "IO"]);
-        assert!(chapter_path(&parse("## Topics\n- a?\n")).is_empty());
+        assert_eq!(chapter_path(&parse("## Topics\n- a?\n")).len(), 0);
         let retagged = with_tags("Tags: OS\n\n## Topics\n- a?\n", "OS::OSTEP::IO");
         assert_eq!(retagged, "Tags: OS::OSTEP::IO\n\n## Topics\n- a?\n");
         assert_eq!(with_tags("## Topics\n- a?\n", "Crypto::CryptoHack"), "Tags: Crypto::CryptoHack\n\n## Topics\n- a?\n");
@@ -353,7 +350,7 @@ mod tests {
         assert_eq!(moved, "Tags: Hardware, Systems::OSTEP\n\n## Topics\n- a?\n");
         assert_eq!(chapter_path(&parse(&moved)).join("::"), "Systems::OSTEP");
         assert_eq!(chapter_path(&parse(&with_place("## Topics\n- a?\n", "A::B"))).join("::"), "A::B");
-        assert!(chapter_path(&parse(&with_place(&moved, ""))).is_empty());
+        assert_eq!(chapter_path(&parse(&with_place(&moved, ""))).len(), 0);
         for (text, to) in [("Tags: OS, OS::OSTEP::IO\n", "OS"), ("Tags: A::B, C::D\n", "E::F"), ("Tags: A::B, C::D\n", "Z")] {
             // Whatever the tags were, the chapter ends up where it was put (a second pass settles ties).
             let once = with_place(text, to);
@@ -400,8 +397,8 @@ mod tests {
         assert_eq!(d1.history.len(), 1, "the review made before the rewording still counts");
         assert_eq!(d1.due, before.due, "and so does its schedule");
         assert!(!state.cards["ch/D2"].retired);
-        let live: Vec<&str> = state.live_cards().filter(|c| c.kind == "drill").map(|c| c.item.as_str()).collect();
-        assert_eq!(live.len(), 4);
+        let live = state.live_cards().filter(|c| c.kind == "drill").count();
+        assert_eq!(live, 4);
         assert!(state.cards["ch/D3"].is_new() && state.cards["ch/D4"].is_new(), "added questions start fresh");
     }
 

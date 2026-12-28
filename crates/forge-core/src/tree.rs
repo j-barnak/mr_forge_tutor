@@ -56,7 +56,7 @@ pub fn check_name(name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Book,
     Section,
@@ -66,7 +66,7 @@ pub enum Kind {
 }
 
 /// One line of the tree, in the order it is shown.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub kind: Kind,
     pub depth: usize,
@@ -182,10 +182,7 @@ pub fn children(state: &State, chapters: &[(String, String)], parent_path: &str)
 
 /// An item as an order keeps it: a section by its own name, so a move of its parent does not lose it.
 fn order_entry(item: &str) -> String {
-    match item.strip_prefix("s:") {
-        Some(path) => format!("s:{}", key(name(path))),
-        None => item.to_string(),
-    }
+    item.strip_prefix("s:").map_or_else(|| item.to_string(), |path| format!("s:{}", key(name(path))))
 }
 
 /// Entries that make every book and section stand on its own, so that one does
@@ -333,7 +330,7 @@ pub fn nudge(state: &State, chapters: &[(String, String)], item: &str, by: i32) 
     if to < 0 || to >= items.len() as i32 {
         return Ok(Change::default());
     }
-    let mut next = items.clone();
+    let mut next = items;
     next.swap(at, to as usize);
     let had = state.order.get(&key(&parent_path)).cloned().unwrap_or_default();
     Ok(Change { apply: vec![Event::Ordered { parent: parent_path.clone(), items: next }], undo: vec![Event::Ordered { parent: parent_path, items: had }] })
@@ -354,10 +351,10 @@ mod tests {
     }
 
     impl World {
-        fn new() -> World {
+        fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let log = Log::open(dir.path(), "t").unwrap();
-            World { _dir: dir, log, sched: Scheduler::new(&Config::default()).unwrap(), chapters: vec![] }
+            Self { _dir: dir, log, sched: Scheduler::new(&Config::default()).unwrap(), chapters: vec![] }
         }
         fn state(&self) -> State {
             State::replay(&self.log.events, &self.sched)
@@ -407,7 +404,7 @@ mod tests {
         w.run(gone);
         let gone = remove_shelf(&w.state(), "OSTEP").unwrap();
         w.run(gone);
-        assert!(w.shown().is_empty());
+        assert_eq!(w.shown().len(), 0);
         // The removed chapter comes back with the place it had.
         w.log.append(Event::ChapterRemoved { chapter: "vm".into(), removed: false }).unwrap();
         assert_eq!(w.shown(), ["OSTEP", "  Virtualization", "    VM"]);
@@ -477,7 +474,7 @@ mod tests {
         w.log.append(Event::ChapterRemoved { chapter: "io".into(), removed: true }).unwrap();
         let gone = w.state();
         assert_eq!(gone.live_cards().count(), 0);
-        assert!(w.shown().is_empty());
+        assert_eq!(w.shown().len(), 0);
         assert!(gone.removed.contains_key("io"));
         w.log.append(Event::ChapterRemoved { chapter: "io".into(), removed: false }).unwrap();
         let back = w.state();

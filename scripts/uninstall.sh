@@ -28,6 +28,15 @@ main() {
   for d in "$DEST" "$DEST.new" "$DEST.old"; do
     if [ -e "$d" ]; then rm -rf "$d"; found=1; fi
   done
+  # A copy installed another way (cargo) stays, and gets the launcher back if it can start here.
+  local other="${CARGO_HOME:-$HOME/.cargo}/bin/mr_forge_fire"
+  if [ -x "$other" ]; then
+    if [ ! -f "$ENTRY" ] && "$other" --version >/dev/null 2>&1 && "$other" install-launcher >/dev/null 2>&1; then
+      echo "Left alone: the copy installed with cargo ($other). Your launcher opens that one now."
+    else
+      echo "Left alone: the copy installed with cargo ($other). 'cargo uninstall mr_forge_fire' removes it."
+    fi
+  fi
   if command -v update-desktop-database >/dev/null; then update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1 || true; fi
   if [ $found = 1 ]; then echo "Mr. Forge Fire is uninstalled."; else echo "Mr. Forge Fire is not installed here; nothing to remove."; fi
   echo "Your study data, settings and API key are as they were. Installing again picks them up."

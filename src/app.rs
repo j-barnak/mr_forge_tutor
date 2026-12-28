@@ -15,7 +15,7 @@ use forge_core::tutor::{GoalProposal, Tutor};
 
 use crate::nvim::NvimClient;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pane {
     Mastery,
     Answer,
@@ -26,43 +26,46 @@ pub enum Pane {
     Today,
     Home,
     Vimrc,
+    Todo,
 }
 
 impl Pane {
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
-            Pane::Mastery => "Topics",
-            Pane::Answer => "Answer",
-            Pane::Tutor => "Tutor",
-            Pane::Excerpt => "Excerpt",
-            Pane::Cards => "Anki",
-            Pane::Goals => "Goals",
-            Pane::Today => "Today",
-            Pane::Home => "Chapters",
-            Pane::Vimrc => "Vim settings",
+            Self::Mastery => "Topics",
+            Self::Answer => "Answer",
+            Self::Tutor => "Tutor",
+            Self::Excerpt => "Excerpt",
+            Self::Cards => "Anki",
+            Self::Goals => "Goals",
+            Self::Today => "Today",
+            Self::Home => "Chapters",
+            Self::Vimrc => "Vim settings",
+            Self::Todo => "To do",
         }
     }
-    pub fn is_side(self) -> bool {
-        matches!(self, Pane::Excerpt | Pane::Cards | Pane::Goals | Pane::Today | Pane::Home | Pane::Vimrc)
+    pub const fn is_side(self) -> bool {
+        matches!(self, Self::Excerpt | Self::Cards | Self::Goals | Self::Today | Self::Home | Self::Vimrc | Self::Todo)
     }
     /// Element that takes keyboard focus for this pane.
-    pub fn dom_id(self) -> &'static str {
+    pub const fn dom_id(self) -> &'static str {
         match self {
-            Pane::Mastery => "ed-mastery",
-            Pane::Answer => "ed-answer",
-            Pane::Tutor => "prompt",
-            Pane::Cards => "ed-cards",
-            Pane::Excerpt => "side-excerpt",
-            Pane::Goals => "side-goals",
-            Pane::Home => "side-home",
-            Pane::Vimrc => "ed-vimrc",
-            _ => "side-today",
+            Self::Mastery => "ed-mastery",
+            Self::Answer => "ed-answer",
+            Self::Tutor => "prompt",
+            Self::Cards => "ed-cards",
+            Self::Excerpt => "side-excerpt",
+            Self::Goals => "side-goals",
+            Self::Home => "side-home",
+            Self::Vimrc => "ed-vimrc",
+            Self::Todo => "ed-todo",
+            Self::Today => "side-today",
         }
     }
 }
 
 /// How the window is laid out.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
     /// Topics, answer and tutor side by side.
     Study,
@@ -70,7 +73,7 @@ pub enum Layout {
     Mastery,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     User,
     Tutor,
@@ -81,7 +84,7 @@ pub enum Kind {
 }
 
 /// One block in the tutor log.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Entry {
     pub kind: Kind,
     pub label: String,
@@ -92,7 +95,7 @@ pub struct Entry {
 }
 
 /// The question on the sheet.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Question {
     pub key: String,
     pub text: String,
@@ -108,7 +111,7 @@ pub struct Question {
     pub started: Instant,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Pending {
     pub q: Question,
     pub answer: String,
@@ -121,7 +124,7 @@ pub struct Pending {
 }
 
 /// Where the session is. Every phase says what the next keystroke means.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Phase {
     Idle,
     /// The tutor is working.
@@ -185,6 +188,9 @@ pub struct App {
     pub syncing: Signal<bool>,
     pub layout: Signal<Layout>,
     pub ed_vimrc: Signal<Option<NvimClient>>,
+    pub ed_todo: Signal<Option<NvimClient>>,
+    /// The to-do list as the editor holds it.
+    pub todo_text: Signal<String>,
     /// The chapter open before this one, for the back-and-forth key.
     pub prev_chapter: Signal<Option<String>>,
     /// The leader key was pressed: the which-key strip is up.
@@ -215,14 +221,25 @@ pub struct App {
     pub vetting: Signal<bool>,
     /// What the tutor suggested for a card, waiting to be taken or dropped.
     pub suggestion: Signal<Option<Suggestion>>,
+    /// Links or steps the tutor proposed, until taken or dropped.
+    pub proposal: Signal<Option<Proposal>>,
     /// Whether Anki answered the last time it was asked. `None` before the first try.
     pub anki_up: Signal<Option<bool>>,
     /// Log entries that take back the last move, rename or new book in the chapter tree.
     pub undo: Signal<Vec<Event>>,
 }
 
+/// What the tutor proposed for a chapter's topics, waiting to be taken or dropped. Nothing of it is written until taken.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Proposal {
+    /// Links between topics, each with the line shown for it.
+    Links { chapter: String, links: Vec<(forge_core::links::Link, String)> },
+    /// Smaller questions leading up to the topic at `place` (1-based, in the order written).
+    Steps { chapter: String, topic: String, steps: Vec<String> },
+}
+
 /// A tutor's suggestion for one card. Nothing of it is in the card until the learner takes it.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Suggestion {
     /// Position of the card in the card file.
     pub card: usize,
@@ -240,7 +257,7 @@ pub const NEWER: &str = "Some of your history was written by a newer version of 
 const HELD: &str = "Books, sections and moves are held until you update: some of your history was written by a newer version of Mr. Forge Fire, and this copy cannot see all of the arrangement. Studying and saving work as usual. Nothing is lost.";
 
 impl App {
-    pub fn new(ws: Workspace) -> App {
+    pub fn new(ws: Workspace) -> Self {
         let device = Local::device_id();
         let cfg = ws.config();
         let log = Log::open(&ws.log_dir(), &device).expect("the log folder must be readable");
@@ -251,7 +268,7 @@ impl App {
         // Land on the Home page from the first frame when there is more than one
         // chapter, so it never flashes the study view first.
         let many = ws.chapters().len() > 1;
-        App {
+        Self {
             cards_text: Signal::new(std::fs::read_to_string(ws.cards()).unwrap_or_default()),
             ws: Signal::new(ws),
             cfg: Signal::new(cfg),
@@ -285,6 +302,8 @@ impl App {
             syncing: Signal::new(false),
             layout: Signal::new(Layout::Study),
             ed_vimrc: Signal::new(None),
+            ed_todo: Signal::new(None),
+            todo_text: Signal::new(String::new()),
             prev_chapter: Signal::new(None),
             leader: Signal::new(false),
             queued: Signal::new(None),
@@ -308,6 +327,7 @@ impl App {
             cards_pick: Signal::new(None),
             vetting: Signal::new(false),
             suggestion: Signal::new(None),
+            proposal: Signal::new(None),
             anki_up: Signal::new(None),
             undo: Signal::new(Vec::new()),
         }
@@ -349,7 +369,7 @@ impl App {
     pub fn replay(&self) {
         let mut state = self.state;
         let mut next = State::replay(&self.log.peek().events, &self.sched());
-        next.no_text = state.peek().no_text.clone();
+        next.no_text.clone_from(&state.peek().no_text);
         state.set(next);
     }
 
@@ -455,6 +475,8 @@ impl App {
     }
 
     pub fn focus(&self, pane: Pane) {
+        // Numbered, so that of two requests made in a row the later one wins however they arrive.
+        static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         // A pane the current mode does not show hands over to the one that stands in for it.
         let pane = match (pane, *self.layout.peek()) {
             (Pane::Mastery, Layout::Study) => Pane::Answer,
@@ -493,8 +515,6 @@ impl App {
             Pane::Cards if *self.cards_list.peek() => "cards-list",
             _ => pane.dom_id(),
         };
-        // Numbered, so that of two requests made in a row the later one wins however they arrive.
-        static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         document::eval(&format!("window.forgeFocus && window.forgeFocus({id:?}, {n})"));
     }
@@ -536,12 +556,12 @@ impl App {
 
     /// Every editor that is running right now.
     pub fn editors(&self) -> Vec<NvimClient> {
-        [self.ed_left, self.ed_answer, self.ed_cards, self.ed_excerpt, self.ed_vimrc].iter().filter_map(|e| self.live(*e)).collect()
+        [self.ed_left, self.ed_answer, self.ed_cards, self.ed_excerpt, self.ed_vimrc, self.ed_todo].iter().filter_map(|e| Self::live(*e)).collect()
     }
 
     /// The editor of a pane, if it is running. A pane that was closed leaves none: its file is then worked on directly.
-    pub fn live(&self, editor: Signal<Option<NvimClient>>) -> Option<NvimClient> {
-        editor.peek().clone().filter(|c| c.alive())
+    pub fn live(editor: Signal<Option<NvimClient>>) -> Option<NvimClient> {
+        editor.peek().clone().filter(super::nvim::NvimClient::alive)
     }
 
     /// Every version of every text ever saved. It lives in the data folder, so it syncs.
@@ -598,7 +618,7 @@ impl App {
         if !ws.has_text(chapter) {
             return Some("needs text");
         }
-        let topics = std::fs::read_to_string(ws.mastery(chapter)).map(|t| forge_core::mastery::parse(&t).topics.len()).unwrap_or(0);
+        let topics = std::fs::read_to_string(ws.mastery(chapter)).map_or(0, |t| forge_core::mastery::parse(&t).topics.len());
         (topics == 0).then_some("needs topics")
     }
 

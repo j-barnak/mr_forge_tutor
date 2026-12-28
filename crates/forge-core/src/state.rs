@@ -25,9 +25,9 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    pub fn new(cfg: &Config) -> Result<Scheduler> {
+    pub fn new(cfg: &Config) -> Result<Self> {
         let fsrs = FSRS::new(&cfg.fsrs_parameters).map_err(|e| anyhow!("FSRS parameters: {e}"))?;
-        Ok(Scheduler {
+        Ok(Self {
             fsrs,
             retention: cfg.desired_retention,
             max_interval: cfg.maximum_interval,
@@ -100,7 +100,7 @@ impl Scheduler {
             card.step = true;
             card.due = Some(at + Duration::minutes(self.relearn_minutes));
         } else {
-            let days = (chosen.interval.round() as i64).clamp(1, self.max_interval as i64);
+            let days = (chosen.interval.round() as i64).clamp(1, i64::from(self.max_interval));
             card.step = false;
             card.due = Some(at + Duration::days(days));
         }
@@ -127,7 +127,7 @@ pub struct Memory {
 }
 
 /// One past answer on a card, kept small for stats.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Past {
     pub at: DateTime<Utc>,
     pub grade: Grade,
@@ -154,18 +154,18 @@ pub enum Mastery {
 }
 
 impl Mastery {
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            Mastery::New => "new",
-            Mastery::Shaky => "shaky",
-            Mastery::Solid => "solid",
-            Mastery::Mastered => "mastered",
+            Self::New => "new",
+            Self::Shaky => "shaky",
+            Self::Solid => "solid",
+            Self::Mastered => "mastered",
         }
     }
 }
 
 /// What "mastered" requires of one card.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MasteryRule {
     /// Passes on this many different days.
     pub pass_days: usize,
@@ -174,14 +174,14 @@ pub struct MasteryRule {
 }
 
 impl MasteryRule {
-    pub fn from_config(cfg: &Config) -> MasteryRule {
-        MasteryRule { pass_days: cfg.mastery_pass_days.max(1), span_days: cfg.mastery_span_days.max(0) }
+    pub fn from_config(cfg: &Config) -> Self {
+        Self { pass_days: cfg.mastery_pass_days.max(1), span_days: cfg.mastery_span_days.max(0) }
     }
 }
 
 impl Default for MasteryRule {
     fn default() -> Self {
-        MasteryRule { pass_days: 2, span_days: 0 }
+        Self { pass_days: 2, span_days: 0 }
     }
 }
 
@@ -208,7 +208,7 @@ pub struct Card {
 }
 
 impl Card {
-    pub fn is_new(&self) -> bool {
+    pub const fn is_new(&self) -> bool {
         self.history.is_empty() && self.memory.is_none()
     }
 
@@ -243,7 +243,7 @@ impl Card {
     /// Days between the first and the latest pass.
     pub fn pass_span_days(&self) -> i64 {
         let mut days = self.history.iter().filter(|p| p.grade.is_pass() && !p.aided).map(|p| local_date(p.at));
-        match (days.next(), days.last()) {
+        match (days.next(), days.next_back()) {
             (Some(first), Some(last)) => (last - first).num_days(),
             _ => 0,
         }
@@ -251,7 +251,7 @@ impl Card {
 
     /// Passed on enough different days, far enough apart, and not missed since.
     pub fn spaced(&self, rule: MasteryRule) -> bool {
-        self.last_grade().is_some_and(|g| g.is_pass())
+        self.last_grade().is_some_and(super::events::Grade::is_pass)
             && self.pass_days() >= rule.pass_days
             && self.pass_span_days() >= rule.span_days
     }
@@ -329,13 +329,16 @@ pub struct State {
     pub order: BTreeMap<String, Vec<String>>,
     /// Lowercase old path -> what a book or section was renamed to.
     pub renamed: BTreeMap<String, String>,
+    /// Answers stamped earlier than their topic (a clock that was set back, or
+    /// another computer's wrong clock): held until the topic appears, then counted.
+    early: BTreeMap<String, Vec<Envelope>>,
 }
 
 impl State {
-    pub fn replay(events: &[Envelope], sched: &Scheduler) -> State {
+    pub fn replay(events: &[Envelope], sched: &Scheduler) -> Self {
         // A review that was taken back is left out, as if it had never been graded.
         let taken_back = crate::events::taken_back(events);
-        let mut state = State::default();
+        let mut state = Self::default();
         for env in events {
             if !taken_back.contains(env.id.as_str()) {
                 state.apply(env, sched);
@@ -374,16 +377,21 @@ impl State {
                     history: vec![],
                     elaborations: vec![],
                 });
-                card.kind = kind.clone();
-                card.item = item.clone();
-                card.tags = tags.clone();
-                card.source = source.clone();
+                card.kind.clone_from(kind);
+                card.item.clone_from(item);
+                card.tags.clone_from(tags);
+                card.source.clone_from(source);
                 card.retired = false;
+                if let Some(held) = self.early.remove(key) {
+                    for early in &held {
+                        self.apply(early, sched);
+                    }
+                }
             }
             Event::CardEdited { key, item, tags } => {
                 if let Some(card) = self.cards.get_mut(key) {
-                    card.item = item.clone();
-                    card.tags = tags.clone();
+                    card.item.clone_from(item);
+                    card.tags.clone_from(tags);
                     card.retired = false;
                 }
             }
@@ -401,7 +409,9 @@ impl State {
                 }
             }
             Event::Review(r) => {
-                let (Some(card), Some(grade)) = (self.cards.get_mut(&r.key), r.grade) else {
+                let Some(grade) = r.grade else { return };
+                let Some(card) = self.cards.get_mut(&r.key) else {
+                    self.early.entry(r.key.clone()).or_default().push(env.clone());
                     return;
                 };
                 let past = Past {
@@ -456,7 +466,7 @@ impl State {
                 let mut hops = 0;
                 while !self.shelves.contains_key(&key(&from)) && !self.place.values().any(|p| under(p, &from)) {
                     match self.renamed.get(&key(&from)) {
-                        Some(next) if hops < 16 => from = next.clone(),
+                        Some(next) if hops < 16 => from.clone_from(next),
                         _ => return,
                     }
                     hops += 1;
@@ -493,7 +503,7 @@ impl State {
                             items.retain(|i| *i != new);
                         }
                         for item in items.iter_mut().filter(|i| **i == old) {
-                            *item = new.clone();
+                            item.clone_from(&new);
                         }
                     } else {
                         items.retain(|i| *i != old);
@@ -572,7 +582,7 @@ mod tests {
         // Nothing of it is picked by a drill, by the next-in-order question, or counted as due.
         for scope in [crate::drill::Scope::All, crate::drill::Scope::Chapter("ch".into())] {
             assert!(crate::drill::pick(&state, &sched, &scope, Utc::now(), &[], 0.5).is_none());
-            assert!(crate::drill::pool(&state, &scope).is_empty());
+            assert_eq!(crate::drill::pool(&state, &scope).len(), 0);
         }
         state.no_text.clear();
         assert_eq!(state.live_cards().count(), 1, "back in rotation once the text is there");

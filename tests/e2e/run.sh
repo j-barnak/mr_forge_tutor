@@ -8,7 +8,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=${E2E_DIR:-$(mktemp -d)}
-rm -rf "$W"/h "$W"/n "$W"/m "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/deep-* "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
+rm -rf "$W"/w "$W"/r "$W"/e "$W"/h "$W"/n "$W"/m "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/deep-* "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 [ -d "$ROOT/Sample/BookDojo" ] || { echo "skipped: the end-to-end suite imports Sample/BookDojo, which is not part of the repository"; exit 0; }
 # E2E_BIN=<test build> runs that copy instead of building one (used where there is no toolchain).
@@ -229,6 +229,8 @@ session h flow_home.js http://127.0.0.1:9 ""
 # Two sessions that start from nothing (a remote of their own means no import).
 session r flow_readback.js http://127.0.0.1:9 "" "$W/r/none.git"
 session e flow_method.js http://127.0.0.1:9 "" "$W/e/none.git"
+# Work in progress by default, a save that syncs by itself, every way of closing a pane, the to-do list.
+session w flow_new.js http://127.0.0.1:9 ""
 [ -n "$LANES" ] && wait $LANES
 kill $SWAYS $MOCK 2>/dev/null
 unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE

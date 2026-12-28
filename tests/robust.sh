@@ -18,4 +18,26 @@ bwrap --dev-bind / / --size 262144 --tmpfs "$D" --setenv FORGE_FULL_DISK_DIR "$D
 STATUS=${PIPESTATUS[0]}
 rmdir "$D" 2>/dev/null
 [ "$STATUS" = 0 ] && echo "full disk: saves fail loudly, nothing already saved is lost" || echo "full disk check FAILED"
+
+# The app killed in the middle of saving, many times over, at moments nobody chose.
+# After each kill: the text is one whole version, at least the last one reported
+# saved; kept versions match their checksums; history has every record reported.
+cargo build -q -p forge-core --example crash_writer 2>/dev/null || { echo "could not build the crash writer"; exit 1; }
+W="$ROOT/target/debug/examples/crash_writer"
+C=$(mktemp -d)
+KILLS=${KILLS:-60}; BAD=0; LAST=0
+for i in $(seq 1 "$KILLS"); do
+  "$W" write "$C" > "$C/out" 2>/dev/null &
+  PID=$!
+  # Somewhere between at once and 120 ms later.
+  sleep "0.$(printf '%03d' $(( (i * 37 + RANDOM) % 120 )))"
+  kill -9 "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+  N=$(tail -n 1 "$C/out" 2>/dev/null | tr -cd '0-9'); N=${N:-$LAST}
+  [ "$N" -lt "$LAST" ] && N=$LAST
+  LAST=$N
+  "$W" check "$C" "$N" > "$C/check" 2>&1 || { BAD=$((BAD + 1)); echo "kill $i:"; cat "$C/check"; }
+done
+tail -n 1 "$C/check"
+rm -rf "$C"
+[ "$BAD" = 0 ] && echo "killed mid-save $KILLS times: every save reported was whole afterwards, nothing damaged" || { echo "kill-mid-save check FAILED ($BAD of $KILLS)"; STATUS=1; }
 exit "$STATUS"

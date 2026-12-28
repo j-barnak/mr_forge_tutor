@@ -44,15 +44,15 @@ impl Config {
     /// Read settings one at a time: a value this version cannot use leaves that
     /// one setting at its default and the rest as saved. `None` if the text is
     /// not settings at all. The flag says whether any value was left out.
-    pub fn read(text: &str) -> Option<(Config, bool)> {
-        if let Ok(cfg) = serde_json::from_str::<Config>(text) {
+    pub fn read(text: &str) -> Option<(Self, bool)> {
+        if let Ok(cfg) = serde_json::from_str::<Self>(text) {
             return Some((cfg, false));
         }
         let serde_json::Value::Object(saved) = serde_json::from_str(text).ok()? else { return None };
-        let serde_json::Value::Object(mut good) = serde_json::to_value(Config::default()).ok()? else { return None };
+        let serde_json::Value::Object(mut good) = serde_json::to_value(Self::default()).ok()? else { return None };
         for (key, value) in saved {
             let before = good.insert(key.clone(), value);
-            if serde_json::from_value::<Config>(serde_json::Value::Object(good.clone())).is_err() {
+            if serde_json::from_value::<Self>(serde_json::Value::Object(good.clone())).is_err() {
                 match before {
                     Some(v) => good.insert(key, v),
                     None => good.remove(&key),
@@ -65,7 +65,7 @@ impl Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config {
+        Self {
             desired_retention: 0.95,
             maximum_interval: 365,
             relearn_minutes: 10,
@@ -80,13 +80,13 @@ impl Default for Config {
             auto_sync: true,
             theme: "dark".to_string(),
             reduce_motion: false,
-            later: Default::default(),
+            later: std::collections::BTreeMap::default(),
         }
     }
 }
 
 /// Paths inside one data folder.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
     pub root: PathBuf,
 }
@@ -112,8 +112,8 @@ impl Workspace {
     }
 
     /// Open the folder, creating the skeleton on first run.
-    pub fn open(root: &Path) -> Result<Workspace> {
-        let ws = Workspace { root: root.to_path_buf() };
+    pub fn open(root: &Path) -> Result<Self> {
+        let ws = Self { root: root.to_path_buf() };
         fs::create_dir_all(ws.log_dir()).with_context(|| format!("creating {}", root.display()))?;
         fs::create_dir_all(ws.chapters_dir())?;
         write_if_missing(&ws.answer(), "")?;
@@ -137,6 +137,9 @@ impl Workspace {
     pub fn goals(&self) -> PathBuf {
         self.root.join("GOALS.md")
     }
+    pub fn todo(&self) -> PathBuf {
+        self.root.join(crate::todo::NAME)
+    }
     pub fn cards(&self) -> PathBuf {
         self.root.join("CARDS.md")
     }
@@ -154,7 +157,7 @@ impl Workspace {
     }
 
     pub fn config(&self) -> Config {
-        fs::read_to_string(self.config_path()).ok().and_then(|s| Config::read(&s)).map(|(cfg, _)| cfg).unwrap_or_default()
+        fs::read_to_string(self.config_path()).ok().and_then(|s| Config::read(&s)).map_or_default(|(cfg, _)| cfg)
     }
 
     /// Settings that cannot be read are set aside, so the next save does not
@@ -185,7 +188,7 @@ impl Workspace {
         let mut out: Vec<String> = fs::read_dir(self.chapters_dir())
             .into_iter()
             .flatten()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|e| e.path().is_dir())
             .filter_map(|e| e.file_name().into_string().ok())
             .collect();

@@ -3,14 +3,14 @@ every editor state against every operation, every pair of pane actions, and
 seeded random walks. One check per case, pair or step; a failure names it."""
 import glob, json, os, re, sys
 
-EDITOR_IDS = {"ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-cards": "cards", "ed-vimrc": "vimrc"}
+EDITOR_IDS = {"ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-cards": "cards", "ed-vimrc": "vimrc", "ed-todo": "todo"}
 # The element that has the keyboard, for each pane the app says is focused.
 FOCUS_IDS = {
     "Mastery": {"ed-mastery"}, "Answer": {"ed-answer"}, "Tutor": {"prompt"}, "Goals": {"side-goals"}, "Today": {"side-today"},
-    "Home": {"side-home", "home-filter", "home-ask"}, "Vimrc": {"ed-vimrc"}, "Cards": {"ed-cards", "cards-list", "card-suggestion"},
+    "Home": {"side-home", "home-filter", "home-ask"}, "Vimrc": {"ed-vimrc"}, "Todo": {"ed-todo"}, "Cards": {"ed-cards", "cards-list", "card-suggestion"},
     "Excerpt": {"ed-excerpt", "side-excerpt"},
 }
-PANE_NAMES = {"Mastery": "Topics", "Answer": "Answer", "Tutor": "Tutor", "Excerpt": "Excerpt", "Cards": "Anki", "Goals": "Goals", "Today": "Today", "Home": "Chapters", "Vimrc": "Vim settings"}
+PANE_NAMES = {"Mastery": "Topics", "Answer": "Answer", "Tutor": "Tutor", "Excerpt": "Excerpt", "Cards": "Anki", "Goals": "Goals", "Today": "Today", "Home": "Chapters", "Vimrc": "Vim settings", "Todo": "To do"}
 
 
 def load(path):

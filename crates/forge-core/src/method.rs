@@ -75,9 +75,9 @@ pub struct Graph {
 }
 
 impl Graph {
-    pub fn build(state: &State) -> Graph {
+    pub fn build(state: &State) -> Self {
         let cards: Vec<&Card> = state.live_cards().filter(|c| c.kind == "drill").collect();
-        let mut graph = Graph::default();
+        let mut graph = Self::default();
         if !cards.iter().any(|c| c.tags.iter().any(|t| is_link(t))) {
             return graph;
         }
@@ -127,7 +127,7 @@ impl Graph {
                 return true;
             }
             if seen.insert(key) {
-                todo.extend(self.needs.get(key).into_iter().flatten().map(|k| k.as_str()));
+                todo.extend(self.needs.get(key).into_iter().flatten().map(std::string::String::as_str));
             }
         }
         false
@@ -150,7 +150,7 @@ impl Graph {
 
     /// Recalled, and not missed since: what comes after it may begin.
     pub fn known(card: &Card) -> bool {
-        card.memory.is_some() && !card.step && card.last_grade().is_none_or(|g| g.is_pass())
+        card.memory.is_some() && !card.step && card.last_grade().is_none_or(super::events::Grade::is_pass)
     }
 
     /// Why this topic must wait, if it must. Only a topic never asked can wait:
@@ -253,7 +253,7 @@ impl Graph {
         let mut pull = 1.0;
         // One recall that stands in for several due reviews.
         let covered = below.iter().filter(|c| Self::takes_credit(c) && self.is_due(state, c, now)).count().min(3);
-        pull *= 1.0 + 0.5 * covered as f32;
+        pull *= 0.5f32.mul_add(covered as f32, 1.0);
         // What it builds on is shaky: this one is checked sooner too.
         if below.iter().any(|c| !c.is_new() && !Self::known(c)) {
             pull *= 1.5;
@@ -282,7 +282,7 @@ pub fn usual_seconds(state: &State) -> Option<u32> {
 }
 
 /// A correct answer that took far longer than usual: known, but not yet fluent.
-pub fn slow(seconds: u32, usual: u32) -> bool {
+pub const fn slow(seconds: u32, usual: u32) -> bool {
     seconds > usual.saturating_mul(2) && seconds >= usual + 30
 }
 
@@ -321,10 +321,10 @@ mod tests {
     }
 
     impl World {
-        fn new(cards: &[(&str, &[&str])]) -> World {
-            let mut w = World { events: vec![], sched: sched() };
+        fn new(cards: &[(&str, &[&str])]) -> Self {
+            let mut w = Self { events: vec![], sched: sched() };
             for (key, tags) in cards {
-                w.push(t0() - Duration::days(1), Event::CardAdded { key: key.to_string(), kind: "drill".into(), item: format!("q {key}"), tags: tags.iter().map(|t| t.to_string()).collect(), source: None });
+                w.push(t0() - Duration::days(1), Event::CardAdded { key: key.to_string(), kind: "drill".into(), item: format!("q {key}"), tags: tags.iter().map(ToString::to_string).collect(), source: None });
             }
             w
         }
@@ -537,11 +537,14 @@ mod tests {
     const N: usize = 7;
 
     fn key(i: usize) -> String {
-        format!("{}/D{}", if i % 2 == 0 { "a" } else { "b" }, i)
+        format!("{}/D{}", if i.is_multiple_of(2) { "a" } else { "b" }, i)
     }
 
+    /// The tags of each topic, and the answers given: which topic, the grade, the days since.
+    type Made = (Vec<Vec<String>>, Vec<(usize, Grade, i64)>);
+
     /// Topics with arbitrary links (circles and dangling names included) and an arbitrary history.
-    fn world() -> impl Strategy<Value = (Vec<Vec<String>>, Vec<(usize, Grade, i64)>)> {
+    fn world() -> impl Strategy<Value = Made> {
         let tag = prop_oneof![
             (0usize..N).prop_map(|i| format!("name::n{i}")),
             (0usize..N + 2).prop_map(|i| format!("after::n{i}")),
@@ -673,14 +676,9 @@ mod tests {
         }
         /// Answer topic `i` now: whether it was recalled.
         fn answer(&mut self, i: usize, now: DateTime<Utc>) -> bool {
-            let ok = match self.recall(i, now) {
-                None => true, // first met: learned from the chapter text
-                Some(p) => self.chance() < p,
-            };
-            let gain = match self.recall(i, now) {
-                None => 1.0,
-                Some(p) => 1.0 + 2.4 * (1.0 - p).max(0.05).sqrt(),
-            };
+            // First met: learned from the chapter text.
+            let ok = self.recall(i, now).is_none_or(|p| self.chance() < p);
+            let gain = self.recall(i, now).map_or(1.0, |p| 2.4f64.mul_add((1.0 - p).max(0.05).sqrt(), 1.0));
             self.strength[i] = if ok { (self.strength[i] * gain).min(400.0) } else { (self.strength[i] * 0.4).max(0.5) };
             self.last[i] = Some(now);
             if ok {
@@ -691,8 +689,8 @@ mod tests {
                     let mut next = vec![];
                     for b in level {
                         if let (Some(last), Some(p)) = (self.last[b], self.recall(b, now)) {
-                            let gain = 1.0 + 2.4 * (1.0 - p).max(0.05).sqrt();
-                            self.strength[b] = (self.strength[b] * (1.0 + share * (gain - 1.0))).min(400.0);
+                            let gain = 2.4f64.mul_add((1.0 - p).max(0.05).sqrt(), 1.0);
+                            self.strength[b] = (self.strength[b] * share.mul_add(gain - 1.0, 1.0)).min(400.0);
                             self.last[b] = Some(last + Duration::seconds(((now - last).num_seconds() as f64 * share) as i64));
                         }
                         next.extend(self.below[b].clone());
@@ -715,11 +713,11 @@ mod tests {
         let name = |i: usize| format!("c{}/D{}", i / len, i % len + 1);
         let mut w = World { events: vec![], sched: sched() };
         let mut below = vec![vec![]; n];
-        for i in 0..n {
+        for (i, under) in below.iter_mut().enumerate() {
             let mut tags = vec![format!("name::t{i}")];
             if i % len > 0 {
                 tags.push(format!("after::t{}", i - 1));
-                below[i].push(i - 1);
+                under.push(i - 1);
             }
             if !linked {
                 tags.clear();
@@ -749,11 +747,11 @@ mod tests {
             // New topics: three a day, chosen by the app.
             for k in 0..3 {
                 let g = Graph::build(&state);
-                let Some(card) = drill::pick_where(&state, &w.sched, &Scope::All, now, &[], learner.chance() as f32, |c| c.is_new()) else { break };
+                let Some(card) = drill::pick_where(&state, &w.sched, &Scope::All, now, &[], learner.chance() as f32, Card::is_new) else { break };
                 let (key, i) = (card.key.clone(), index[&card.key]);
                 // Met before what it builds on was ever learned: it does not stick.
                 let unready = learner.below[i].iter().any(|b| learner.last[*b].is_none());
-                locked_served += g.wait(&state, card, now).is_some() as usize;
+                locked_served += usize::from(g.wait(&state, card, now).is_some());
                 let ok = learner.answer(i, now) && !unready;
                 if unready {
                     learner.strength[i] = 0.5;
@@ -824,12 +822,12 @@ mod tests {
                 let card = drill::pick(&state, &w.sched, &Scope::All, t0(), &recent, learner.chance() as f32).unwrap();
                 if let Some(last) = recent.last() {
                     total += 1;
-                    same += (state.cards[last].chapter == card.chapter) as usize;
+                    same += usize::from(state.cards[last].chapter == card.chapter);
                 }
                 recent.push(card.key.clone());
             }
         }
-        let rate = same as f64 / total as f64;
+        let rate = same as f64 / f64::from(total);
         // Chosen blindly, one question in four (less the repeat) would stay in the same chapter.
         assert!(rate < 0.16, "the next question stayed in the same chapter {:.1}% of the time", rate * 100.0);
     }

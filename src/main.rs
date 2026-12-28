@@ -38,6 +38,7 @@ The data folder is $FORGE_DATA, or the OS data dir's mr_forge_fire
 (~/.local/share on Linux, ~/Library/Application Support on macOS).";
 
 fn main() {
+    use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first() {
         std::process::exit(match cli(cmd, &args[1..]) {
@@ -53,15 +54,14 @@ fn main() {
     // copies), so nothing depends on this running.
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        let at = info.location().map_or_default(|l| format!("{}:{}", l.file(), l.line()));
+        let what = info.payload().downcast_ref::<&str>().map(std::string::ToString::to_string).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
         let note = format!("{} ({}) · {at} · {}", env!("CARGO_PKG_VERSION"), env!("FORGE_BUILD"), what.lines().next().unwrap_or_default());
         let dir = forge_core::config::Local::dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("stopped"), note);
         before(info);
     }));
-    use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
     // A normal start puts the app in the launcher; a run on other data (a test, a trial) leaves the desktop alone.
     if std::env::var_os("FORGE_DATA").is_none() {
         let _ = launcher::ensure();
@@ -104,7 +104,23 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
         }
         ("sync", _) => {
             Workspace::open(&root)?;
-            println!("{}", rt.block_on(sync::sync(&root, &app::host_name()))?.summary());
+            let report = rt.block_on(sync::sync_with(&root, &app::host_name(), nvim::starter_vimrc))?;
+            for (_, theirs) in report.kept.iter().filter(|(path, _)| path == forge_core::vimrc::NAME) {
+                forge_core::vimrc::keep_other(&root, theirs, nvim::starter_vimrc);
+            }
+            nvim::ensure_vimrc();
+            // Nothing the other computer wrote is dropped: the to-do lists become one, any other text goes to the history.
+            let history = forge_core::safe::History::new(root.join("history"), &forge_core::config::Local::device_id());
+            for (path, theirs) in report.kept.iter().filter(|(path, _)| path != forge_core::vimrc::NAME) {
+                if path == forge_core::todo::NAME {
+                    let at = root.join(path);
+                    let merged = forge_core::todo::merge(&std::fs::read_to_string(&at).unwrap_or_default(), theirs);
+                    forge_core::safe::write_atomic(&at, &merged)?;
+                } else {
+                    history.keep(path, theirs, "other computer", chrono::Utc::now())?;
+                }
+            }
+            println!("{}", report.summary());
         }
         ("import", Some(flag)) if flag == "--dry-run" => {
             let dir = args.get(1).ok_or_else(|| anyhow::anyhow!("{USAGE}"))?;
@@ -167,7 +183,7 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
         }
         ("check-tutor", _) => rt.block_on(check_tutor())?,
         // One real question on one of your own chapters, checked against its own text. Reads only.
-        ("check-pair", slug) => rt.block_on(check_pair(&Workspace::open(&root)?, slug.map(|s| s.as_str()).unwrap_or("")))?,
+        ("check-pair", slug) => rt.block_on(check_pair(&Workspace::open(&root)?, slug.map_or("", std::string::String::as_str)))?,
         ("check-anki", _) => rt.block_on(check_anki(&Workspace::open(&root)?.config()))?,
         ("-V" | "--version" | "version", _) => println!("{} ({})", env!("CARGO_PKG_VERSION"), env!("FORGE_BUILD")),
         ("-h" | "--help" | "help", _) => println!("{USAGE}"),
@@ -186,7 +202,7 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
             if matches!(name.as_str(), "chapters" | "log") || from.ends_with("chapters") || from.parent().is_some_and(|p| p.ends_with("chapters")) {
                 copy_tree(&src, &dst)?;
             }
-        } else if name.ends_with(".md") || name.ends_with(".json") || name.ends_with(".jsonl") {
+        } else if [".md", ".json", ".jsonl"].iter().any(|kind| name.ends_with(kind)) {
             std::fs::copy(&src, &dst)?;
         }
     }
@@ -195,7 +211,7 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
 
 /// One short round with the live tutor, using the stored key. Prints what
 /// came back; never the key.
-/// One real card through AnkiConnect: added, read back, changed, read back again.
+/// One real card through `AnkiConnect`: added, read back, changed, read back again.
 /// It goes to a deck of its own and is left there; the app never deletes from Anki.
 async fn check_anki(cfg: &forge_core::config::Config) -> anyhow::Result<()> {
     use forge_core::anki::Anki;
@@ -210,7 +226,7 @@ async fn check_anki(cfg: &forge_core::config::Config) -> anyhow::Result<()> {
     let text = stamp_vetted(&text, &card, "today");
     let card = parse(&text).remove(0);
     anyhow::ensure!(card.state() == CardState::Vetted, "the card should be vetted");
-    let id = anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type).await?;
+    let id = anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type, false, &[]).await?.id();
     let (front, back, deck) = anki.read_back(id).await?;
     println!("added to deck {deck}");
     anyhow::ensure!(deck == "MrForgeFire::Test" && (front.contains("1 &lt;&lt; 3") || front.contains("1 << 3")), "the note read back differs: {deck}: {front}");
@@ -222,7 +238,7 @@ async fn check_anki(cfg: &forge_core::config::Config) -> anyhow::Result<()> {
     anyhow::ensure!(card.state() == CardState::ToVet, "a changed card should wait to be vetted again");
     let text = stamp_vetted(&text, &card, "today");
     let card = parse(&text).remove(0);
-    let again = anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type).await?;
+    let again = anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type, false, &[]).await?.id();
     let (_, back, _) = anki.read_back(again).await?;
     anyhow::ensure!(again == id, "the update made a second note");
     anyhow::ensure!(back.contains("doubles three times"), "the update did not arrive: {back}");
@@ -434,7 +450,7 @@ fn Root() -> Element {
                     // What the app and each editor hold at this moment, beside what the page shows.
                     if value.get("step").is_some() {
                         let mut editors = serde_json::Map::new();
-                        for (name, ed) in [("topics", app.ed_left), ("answer", app.ed_answer), ("cards", app.ed_cards), ("text", app.ed_excerpt), ("vimrc", app.ed_vimrc)] {
+                        for (name, ed) in [("topics", app.ed_left), ("answer", app.ed_answer), ("cards", app.ed_cards), ("text", app.ed_excerpt), ("vimrc", app.ed_vimrc), ("todo", app.ed_todo)] {
                             let client = ed.peek().clone();
                             if let Some(c) = client {
                                 if let Some(p) = c.probe().await {
@@ -456,6 +472,8 @@ fn Root() -> Element {
                             "palette": *app.palette.peek(),
                             "chapters": app.chapters(),
                             "removed": app.state.peek().removed.keys().cloned().collect::<Vec<_>>(),
+                            "wip": app.state.peek().wip.iter().cloned().collect::<Vec<_>>(),
+                            "asking": !matches!(&*app.phase.peek(), crate::app::Phase::Idle),
                             "shelves": app.state.peek().shelf_paths().values().cloned().collect::<Vec<_>>(),
                         });
                     }

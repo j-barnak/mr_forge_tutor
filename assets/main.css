@@ -59,6 +59,8 @@ button { font: inherit; color: inherit; }
 .app.mastery.texting .col.left { display: none; }
 .app.mastery.texting .col.side { grid-column: 1 / -1; }
 .row .w.wip { color: var(--grade-partial); }
+.emblem { flex: 0 0 auto; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; line-height: 14px; padding: 0 5px; border-radius: 3px; color: var(--grade-partial); border: 1px solid var(--grade-partial); }
+.home-list .row.shelf.wip-sec .t { color: var(--grade-partial); }
 /* The chapter tree: a subject, what is under it, then its chapters. */
 .branch { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 2px; padding: 0 8px; font-size: 11px; line-height: 16px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
 .branch:first-child { margin-top: 2px; }

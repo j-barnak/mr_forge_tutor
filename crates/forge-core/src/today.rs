@@ -112,7 +112,7 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
     t.due.sort_by(|a, b| {
         b.relearning.cmp(&a.relearning).then(a.recall.unwrap_or(0.0).total_cmp(&b.recall.unwrap_or(0.0)))
     });
-    t.leeches.sort_by(|a, b| b.2.cmp(&a.2));
+    t.leeches.sort_by_key(|l| std::cmp::Reverse(l.2));
 
     // Walk the log once.
     // A grade that was taken back is not a review that happened.
@@ -154,23 +154,23 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
         *per_day.entry(day).or_default() += 1;
         if day == today {
             t.recalls_today += 1;
-            t.passes_today += grade.is_pass() as usize;
+            t.passes_today += usize::from(grade.is_pass());
         }
         // True retention: the first answer of the day on a card last seen on an earlier day.
         let first_today = seen_today.insert((key, day));
         if let Some(prev) = last_on_card.get(key) {
             if first_today && *prev < day && day > since(30) && !r.aided && !r.self_reported && !r.imported {
                 ret_n += 1;
-                ret_pass += grade.is_pass() as usize;
+                ret_pass += usize::from(grade.is_pass());
             }
         }
         last_on_card.insert(key, day);
         if day > since(7) && !r.imported {
-            passed_7d += grade.is_pass() as usize;
+            passed_7d += usize::from(grade.is_pass());
             let chapter = crate::state::split_key(key).0;
             if let Some(prev) = prev_chapter {
                 pairs += 1;
-                switches += (prev != chapter) as usize;
+                switches += usize::from(prev != chapter);
             }
             prev_chapter = Some(chapter);
             if grade == crate::events::Grade::Fail && r.confidence.is_some_and(|c| c >= 75) {
@@ -179,8 +179,8 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
         }
         if day > since(30) && grade.is_pass() && !r.imported {
             passes_30d += 1;
-            unaided_30d += (!r.aided) as usize;
-            t.self_reported_passes += r.self_reported as usize;
+            unaided_30d += usize::from(!r.aided);
+            t.self_reported_passes += usize::from(r.self_reported);
         }
         if let Some(c) = r.confidence {
             rated.push((c, grade.is_pass()));
@@ -198,7 +198,7 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
     t.unaided_share = (passes_30d > 0).then(|| unaided_30d as f32 / passes_30d as f32);
     let recent: Vec<&(u8, bool)> = rated.iter().rev().take(50).collect();
     if recent.len() >= 10 {
-        let conf = recent.iter().map(|(c, _)| *c as f32).sum::<f32>() / recent.len() as f32;
+        let conf = recent.iter().map(|(c, _)| f32::from(*c)).sum::<f32>() / recent.len() as f32;
         let acc = recent.iter().filter(|(_, p)| *p).count() as f32 / recent.len() as f32 * 100.0;
         t.calibration_gap = Some(conf - acc);
     }
@@ -216,7 +216,7 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
         / 60;
 
     // Regularity: days with at least one graded recall. No streak, so no "streak lost".
-    let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
+    let monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
     t.days_this_week = per_day.range(monday..=today).count() as u32;
     let grid_start = monday - Duration::weeks(11);
     let mut day = grid_start;
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!((t.recalls_today, t.passes_today), (1, 1), "one answer, graded once in the end");
         assert_eq!(state.cards["a/D1"].history.len(), 1);
         assert!(t.due.is_empty(), "a good answer is not due again today");
-        assert!(t.leeches.is_empty());
+        assert_eq!(t.leeches.len(), 0);
     }
 
     #[test]
@@ -321,6 +321,6 @@ mod tests {
         assert_eq!(t.true_retention, None);
         assert_eq!(t.calibration_gap, None);
         assert_eq!(t.interleave_mix, None);
-        assert!(t.due.is_empty());
+        assert_eq!(t.due.len(), 0);
     }
 }

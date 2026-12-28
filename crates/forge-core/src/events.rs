@@ -26,69 +26,71 @@ pub enum Grade {
 }
 
 impl Grade {
-    pub fn rating(self) -> u32 {
+    pub const fn rating(self) -> u32 {
         match self {
-            Grade::Fail => 1,
-            Grade::Partial => 2,
-            Grade::Pass => 3,
-            Grade::Easy => 4,
+            Self::Fail => 1,
+            Self::Partial => 2,
+            Self::Pass => 3,
+            Self::Easy => 4,
         }
     }
 
-    pub fn from_rating(r: u32) -> Grade {
+    pub const fn from_rating(r: u32) -> Self {
         match r {
-            1 => Grade::Fail,
-            2 => Grade::Partial,
-            4 => Grade::Easy,
-            _ => Grade::Pass,
+            1 => Self::Fail,
+            2 => Self::Partial,
+            4 => Self::Easy,
+            _ => Self::Pass,
         }
     }
 
-    pub fn is_pass(self) -> bool {
-        matches!(self, Grade::Pass | Grade::Easy)
+    pub const fn is_pass(self) -> bool {
+        matches!(self, Self::Pass | Self::Easy)
     }
 
-    pub fn symbol(self) -> &'static str {
+    pub const fn symbol(self) -> &'static str {
         match self {
-            Grade::Fail => "❌",
-            Grade::Partial => "🟡",
-            Grade::Pass => "✅",
-            Grade::Easy => "✅✅",
+            Self::Fail => "❌",
+            Self::Partial => "🟡",
+            Self::Pass => "✅",
+            Self::Easy => "✅✅",
         }
     }
 
     /// The name on the grade buttons, the same four as every spaced-repetition tool.
-    pub fn word(self) -> &'static str {
+    pub const fn word(self) -> &'static str {
         match self {
-            Grade::Fail => "Again",
-            Grade::Partial => "Hard",
-            Grade::Pass => "Good",
-            Grade::Easy => "Easy",
+            Self::Fail => "Again",
+            Self::Partial => "Hard",
+            Self::Pass => "Good",
+            Self::Easy => "Easy",
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            Grade::Fail => "fail",
-            Grade::Partial => "partial",
-            Grade::Pass => "pass",
-            Grade::Easy => "easy",
+            Self::Fail => "fail",
+            Self::Partial => "partial",
+            Self::Pass => "pass",
+            Self::Easy => "easy",
         }
     }
 
-    pub fn parse(s: &str) -> Option<Grade> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_lowercase().as_str() {
-            "fail" | "again" | "gap" | "1" => Some(Grade::Fail),
-            "partial" | "hard" | "2" => Some(Grade::Partial),
-            "pass" | "good" | "solid" | "3" => Some(Grade::Pass),
-            "easy" | "4" => Some(Grade::Easy),
+            "fail" | "again" | "gap" | "1" => Some(Self::Fail),
+            "partial" | "hard" | "2" => Some(Self::Partial),
+            "pass" | "good" | "solid" | "3" => Some(Self::Pass),
+            "easy" | "4" => Some(Self::Easy),
             _ => None,
         }
     }
 }
 
 /// One graded answer.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+// Each flag is a field of the saved record format.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct Review {
     /// `<chapter>/<id>`, e.g. `ostep-36/D4`.
     pub key: String,
@@ -249,8 +251,9 @@ pub struct Envelope {
     pub event: Event,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
+/// Serde hands the field over by reference, whatever its size.
+fn is_zero<T: PartialEq + Default>(n: &T) -> bool {
+    *n == T::default()
 }
 
 /// What one line of a log file turned out to be.
@@ -284,14 +287,13 @@ pub fn read_line(line: &str) -> Line {
     }
     // A sealed line must match its checksum exactly, whatever it holds.
     let tail = SEAL.len() + 10;
-    let mut sealed = false;
-    if line.len() > tail && line.is_char_boundary(line.len() - tail) && line[line.len() - tail..].starts_with(SEAL) && line.ends_with("\"}") {
+    let sealed = line.len() > tail && line.is_char_boundary(line.len() - tail) && line[line.len() - tail..].starts_with(SEAL) && line.ends_with("\"}");
+    if sealed {
         let (open, rest) = line.split_at(line.len() - tail);
         let sum = &rest[SEAL.len()..SEAL.len() + 8];
         if u32::from_str_radix(sum, 16).ok() != Some(crc32c::crc32c(open.as_bytes())) {
             return Line::Damaged;
         }
-        sealed = true;
     }
     let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(line) else {
         return Line::Damaged;
@@ -329,7 +331,7 @@ pub struct Log {
 
 impl Log {
     /// Load every `*.jsonl` under `dir`. Unreadable lines are skipped, never fatal.
-    pub fn open(dir: &Path, device: &str) -> Result<Log> {
+    pub fn open(dir: &Path, device: &str) -> Result<Self> {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let mut events = Vec::new();
         let (mut damaged, mut newer) = (0, 0);
@@ -352,7 +354,7 @@ impl Log {
         }
         events.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
         events.dedup_by(|a, b| a.id == b.id);
-        Ok(Log { dir: dir.to_path_buf(), device: device.to_string(), events, damaged, newer })
+        Ok(Self { dir: dir.to_path_buf(), device: device.to_string(), events, damaged, newer })
     }
 
     pub fn append(&mut self, event: Event) -> Result<Envelope> {
@@ -530,7 +532,7 @@ mod tests {
         let line = sealed_line();
         assert!(matches!(read_line(&line), Line::Event(_)));
         for at in 0..line.len() {
-            for with in [b'x', b'0', b' ', b'"', b'}'] {
+            for with in *b"x0 \"}" {
                 let mut bytes = line.clone().into_bytes();
                 if bytes[at] == with {
                     continue;
@@ -643,7 +645,7 @@ mod tests {
                             bytes[at] = if bytes[at] == b'#' { b'%' } else { b'#' };
                             String::from_utf8(bytes).unwrap()
                         }
-                        Kind::Cut(at) => { damaged += 1; sealed[..1 + at % (sealed.len() - 1)].to_string() }
+                        Kind::Cut(at) => { damaged += 1; sealed[..=at % (sealed.len() - 1)].to_string() }
                         Kind::Junk(text) => { if !text.trim().is_empty() { damaged += 1; } text.clone() }
                         Kind::Blank => String::new(),
                     };

@@ -1,4 +1,4 @@
-//! Dry run of the BookDojo import into a throwaway folder:
+//! Dry run of the `BookDojo` import into a throwaway folder:
 //! `cargo run -p forge-core --example import_check -- <bookdojo> <out>`
 use forge_core::{
     config::Workspace,
@@ -24,20 +24,20 @@ fn main() -> anyhow::Result<()> {
                 Event::CardAdded { key, item, .. } => {
                     add += 1;
                     if add <= 5 {
-                        println!("  add    {key}: {item:.80}")
+                        println!("  add    {key}: {item:.80}");
                     }
                 }
                 Event::CardEdited { key, item, tags } => {
                     edit += 1;
                     if edit <= 5 {
                         let old = &state.cards[&key];
-                        println!("  edit   {key}: {item:.70} {tags:?}\n     was: {:.70} {:?}", old.item, old.tags)
+                        println!("  edit   {key}: {item:.70} {tags:?}\n     was: {:.70} {:?}", old.item, old.tags);
                     }
                 }
                 Event::CardRetired { key } => {
                     retire += 1;
                     if retire <= 5 {
-                        println!("  retire {key}: {:.80}", state.cards[&key].item)
+                        println!("  retire {key}: {:.80}", state.cards[&key].item);
                     }
                 }
                 _ => {}

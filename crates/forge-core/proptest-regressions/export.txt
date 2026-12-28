@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 80b17486d375e8d3dcbaeba1ed529e4747daa6786b0310b508b2a17ab4c6d2e4 # shrinks to files = {("chapters", ["_"]): []}, cards = "", vimrc = "[9=\"'X4EV&#.\n-|`\\+@=\n\n\\)", cut = 9

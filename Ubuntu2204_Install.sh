@@ -69,6 +69,15 @@ uninstall() {
   for d in "$DEST" "$DEST.new" "$DEST.old"; do
     if [ -e "$d" ]; then rm -rf "$d"; found=1; fi
   done
+  # A copy installed another way (cargo) stays, and gets the launcher back if it can start here.
+  local other="${CARGO_HOME:-$HOME/.cargo}/bin/mr_forge_fire"
+  if [ -x "$other" ]; then
+    if [ ! -f "$ENTRY" ] && "$other" --version >/dev/null 2>&1 && "$other" install-launcher >/dev/null 2>&1; then
+      say "Left alone: the copy installed with cargo ($other). Your launcher opens that one now."
+    else
+      say "Left alone: the copy installed with cargo ($other). 'cargo uninstall mr_forge_fire' removes it."
+    fi
+  fi
   if command -v update-desktop-database >/dev/null; then update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1 || true; fi
   if [ $found = 1 ]; then say "Mr. Forge Fire is uninstalled."; else say "Mr. Forge Fire is not installed here; nothing to remove."; fi
   say "Your study data, settings and API key are as they were. Installing again picks them up."
@@ -218,6 +227,11 @@ chmod +x "$BIN/mr-forge-fire"
 "$DEST/mr_forge_fire" install-launcher >/dev/null
 
 check || fail "the install did not pass its own check (above)"
+# An earlier copy from cargo is not removed; the launcher now opens the one just installed.
+OTHER="${CARGO_HOME:-$HOME/.cargo}/bin/mr_forge_fire"
+if [ -x "$OTHER" ]; then
+  say "An earlier copy installed with cargo is still at $OTHER; it was left alone. The launcher and 'mr-forge-fire' open the copy just installed, on the same study data."
+fi
 say "Installed Mr. Forge Fire $("$DEST/mr_forge_fire" --version)."
 say "Open “Mr. Forge Fire” from your launcher, or run: mr-forge-fire"
 case ":$PATH:" in *":$BIN:"*) ;; *) say "Note: $BIN is not on your PATH yet; log out and in again, or add it." ;; esac
