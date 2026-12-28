@@ -33,9 +33,22 @@ function Tree($dir) {
   return ((Get-ChildItem -LiteralPath $dir -Recurse -File | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash + ' ' + $_.FullName }) -join "`n")
 }
 function Leftovers { return @(Get-ChildItem -LiteralPath $Dest -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*.old-*' }) }
-# What Windows lists under Settings > Apps for this user under the app's name.
+# What Windows Installer has on record for this user under the app's name, with its version.
 function OnRecord {
-  return @(Get-ChildItem -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -eq 'Mr. Forge Fire' })
+  $found = @()
+  $installer = New-Object -ComObject WindowsInstaller.Installer
+  $type = $installer.GetType()
+  $products = $type.InvokeMember('Products', 'GetProperty', $null, $installer, $null)
+  $count = $products.GetType().InvokeMember('Count', 'GetProperty', $null, $products, $null)
+  for ($i = 0; $i -lt $count; $i++) {
+    $code = [string]$products.GetType().InvokeMember('Item', 'GetProperty', $null, $products, @($i))
+    $name = ''
+    try { $name = [string]$type.InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($code, 'InstalledProductName')) } catch { }
+    if ($name -eq 'Mr. Forge Fire') {
+      $found += [pscustomobject]@{ Code = $code; DisplayVersion = [string]$type.InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($code, 'VersionString')) }
+    }
+  }
+  return $found
 }
 function StopApp {
   Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -116,7 +129,7 @@ if ($alive) {
   Check 'an update to a later version while it is open goes through' ($r.Code -eq 0 -and $r.Out -match 'Installed Mr. Forge Fire 99\.0\.0') $r.Out
   Check 'the open app is still running afterwards' (-not $app.HasExited)
   $stillEditing = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $Dest 'nvim'), [StringComparison]::OrdinalIgnoreCase) })
-  Check "and so is its editor (found $($stillEditing.Count))" ($stillEditing.Count -ge 1) (($stillEditing | ForEach-Object Path) -join ' ')
+  Check "and so are its editors (found $($stillEditing.Count) of $($editors.Count))" ($stillEditing.Count -eq $editors.Count -and $editors.Count -ge 1) (($stillEditing | ForEach-Object Path) -join ' ')
   Check 'the new copy is in place beside it, and Windows lists the later version only' ((Test-Path -LiteralPath $Exe) -and @(OnRecord).Count -eq 1 -and @(OnRecord)[0].DisplayVersion -eq '99.0.0') ((@(OnRecord) | ForEach-Object DisplayVersion) -join ' ')
   $r = Run $Install @('-Check')
   Check 'and the install passes its check' ($r.Code -eq 0) $r.Out

@@ -21,6 +21,13 @@ fn main() {
     // On Windows the program carries its icon, its name and version as Windows shows them
     // (Explorer, the taskbar, installed apps), and its manifest.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // Windows gives a program's first thread 1 MB of stack where Linux and macOS give
+        // 8 MB, and the interface's futures are large: the same 8 MB here.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        } else {
+            println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
+        }
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/logo.ico");
         res.set("ProductName", "Mr. Forge Fire");

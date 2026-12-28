@@ -13,6 +13,11 @@
                   DowngradeErrorMessage="A newer version of Mr. Forge Fire is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Windows Installer never closes programs on its own account, in an install or when a
+         later version removes this one: the app may be open while it updates itself, and
+         its editors hold what is being written. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
     <!-- What draws the app. Windows 11 has it; on Windows 10 it may need installing first. -->
     <Property Id="WEBVIEWALL">
       <RegistrySearch Id="WebViewAll" Root="HKLM" Type="raw" Name="pv"

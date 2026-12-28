@@ -22,15 +22,23 @@ $Exe = Join-Path $Dest 'mr_forge_fire.exe'
 function Test-AppOpen {
   return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path -ieq $Exe) }).Count -gt 0
 }
-# What Windows has on record as installed for this user under the app's name: the product codes.
+# What Windows Installer has on record for this user under the app's name: the product codes.
 function Get-Installed {
   $codes = @()
-  foreach ($hive in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall') {
-    Get-ChildItem -Path $hive -ErrorAction SilentlyContinue | ForEach-Object {
-      $entry = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
-      if ($entry.DisplayName -eq 'Mr. Forge Fire' -and $_.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') { $codes += $_.PSChildName }
+  try {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $type = $installer.GetType()
+    $products = $type.InvokeMember('Products', 'GetProperty', $null, $installer, $null)
+    $count = $products.GetType().InvokeMember('Count', 'GetProperty', $null, $products, $null)
+    for ($i = 0; $i -lt $count; $i++) {
+      $code = [string]$products.GetType().InvokeMember('Item', 'GetProperty', $null, $products, @($i))
+      $name = ''
+      foreach ($property in 'InstalledProductName', 'ProductName') {
+        if (-not $name) { try { $name = [string]$type.InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($code, $property)) } catch { } }
+      }
+      if ($name -eq 'Mr. Forge Fire') { $codes += $code }
     }
-  }
+  } catch { }
   return $codes
 }
 # One run of Windows Installer, without windows: its exit code. 0 and 3010 are success.
