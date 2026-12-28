@@ -220,8 +220,9 @@ mod tests {
                 written.insert(PathBuf::from(name), text.clone().into_bytes());
             }
             // Scratch files beside the work are not part of it.
-            fs::create_dir_all(root.join("chapters/x")).unwrap();
-            fs::write(root.join("chapters/x/.MASTERY.md.tmp-1"), "half").unwrap();
+            // (In a folder no generated name can be: those have no `+`.)
+            fs::create_dir_all(root.join("chapters/x+y")).unwrap();
+            fs::write(root.join("chapters/x+y/.MASTERY.md.tmp-1"), "half").unwrap();
             let (archive, n) = export(&root, &dir.path().join("out"), "t").unwrap();
             proptest::prop_assert_eq!(n, written.len());
             proptest::prop_assert_eq!(read_back(&archive, &root).unwrap(), n);

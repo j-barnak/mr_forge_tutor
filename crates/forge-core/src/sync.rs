@@ -744,6 +744,12 @@ mod tests {
             // Two at the same moment, on the same folder. Either may be told to wait its turn; neither may harm anything.
             let (one, two) = tokio::join!(sync(&a, "dev-a"), sync(&a, "dev-a"));
             assert!(one.is_ok() && two.is_ok(), "{one:?} {two:?}");
+            // Nothing written here is ever harmed, whichever of the two got its turn.
+            assert!(count(&a) >= 2 + round, "round {round}: a record of this computer's is gone");
+            // And if they kept each other from finishing, the next sync does.
+            if count(&a) < 3 + round {
+                assert!(sync(&a, "dev-a").await.unwrap().problem.is_none());
+            }
             assert_eq!(count(&a), 3 + round, "round {round}");
         }
         let r = sync(&a, "dev-a").await.unwrap();
