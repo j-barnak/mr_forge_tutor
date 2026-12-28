@@ -11,10 +11,10 @@ def check(what, ok, got=""):
     fails += 0 if ok else 1
 def steps(name):
     path = os.path.join(W, f"report-{name}.jsonl")
-    return {d.get("step"): d for d in map(json.loads, open(path))} if os.path.exists(path) else {}
+    return {d.get("step"): d for d in map(json.loads, open(path, encoding="utf-8"))} if os.path.exists(path) else {}
 def read(*parts):
     path = os.path.join(W, "data", *parts)
-    return open(path).read() if os.path.exists(path) else ""
+    return open(path, encoding="utf-8").read() if os.path.exists(path) else ""
 first, second = steps("first"), steps("second")
 def at(run, step):
     r = run.get(step)
@@ -22,7 +22,7 @@ def at(run, step):
         check(f"reached step {step}", False, "the run stopped before it: " + ", ".join(list(run)[-3:]))
     return r
 
-version = subprocess.run([BIN, "--version"], capture_output=True, text=True).stdout.strip()
+version = subprocess.run([BIN, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
 check("the app says which version and build it is", version and "(" in version, version)
 if (r := at(first, "s-start")):
     print("     running on: " + r.get("ua", "?"))
@@ -41,7 +41,7 @@ if (r := at(first, "s-new")):
 if at(first, "s-topics"):
     m = read("chapters", "smoke-chapter", "MASTERY.md")
     check("topics typed in the editor are on disk", "- What does a smoke test check?" in m and "- Why is it run first?" in m, m[-200:])
-    clip = open(os.path.join(W, "clipboard.txt")).read() if os.path.exists(os.path.join(W, "clipboard.txt")) else ""
+    clip = open(os.path.join(W, "clipboard.txt"), encoding="utf-8", errors="replace").read() if os.path.exists(os.path.join(W, "clipboard.txt")) else ""
     check("a line copied in the editor is on the system clipboard", "Why is it run first?" in clip, repr(clip[:120]))
 if (r := at(first, "s-start")):
     backend = {"i3": "x11", "sway-x": "x11", "sway": "wayland"}.get(MODE)
@@ -101,7 +101,7 @@ if (r := at(second, "r-verify")):
 at(second, "r-end")
 
 # What is on disk.
-events = [json.loads(l) for f in glob.glob(os.path.join(W, "data", "log", "*.jsonl")) for l in open(f) if l.strip()]
+events = [json.loads(l) for f in glob.glob(os.path.join(W, "data", "log", "*.jsonl")) for l in open(f, encoding="utf-8") if l.strip()]
 reviews = [e for e in events if e.get("type") == "review"]
 undone = {e["amends"] for e in reviews if e.get("amends")}
 kept = [e for e in reviews if not e.get("amends") and e.get("id") not in undone]
@@ -110,7 +110,7 @@ check("the answer's study time is recorded once", len([e for e in events if e.ge
 check("the answer that was typed is kept with its review", any("It checks that the thing starts." in (e.get("answer") or "") for e in reviews), [e.get("answer") for e in reviews])
 check("every line of history is sealed and reads back", all("id" in e and "at" in e for e in events) and len(events) > 5, len(events))
 check("the web view's own files are not in the study folder", not any(os.path.exists(os.path.join(W, "data", n)) for n in ("storage", "mediakeys", "WebKitCache", "localstorage")), os.listdir(os.path.join(W, "data")))
-out = subprocess.run([BIN, "path"], capture_output=True, text=True, env={**os.environ, "FORGE_DATA": os.path.join(W, "data"), "XDG_CONFIG_HOME": os.path.join(W, "config")}).stdout.strip()
+out = subprocess.run([BIN, "path"], capture_output=True, text=True, encoding="utf-8", errors="replace", env={**os.environ, "FORGE_DATA": os.path.join(W, "data"), "XDG_CONFIG_HOME": os.path.join(W, "config")}).stdout.strip()
 check("the app was working on the throwaway data only", os.path.realpath(out) == os.path.realpath(os.path.join(W, "data")), out)
 print(f"\nsmoke: {'passed' if fails == 0 else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)
