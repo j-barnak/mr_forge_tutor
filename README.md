@@ -235,7 +235,7 @@ Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never d
 3. Sync is automatic from then on: at start, right after each `:w` (in the background, the editor never waits), after each change, and every two minutes
 
 **To do**
-- `/update`: look for a newer version and install it for the next start. The app also does this by itself when it starts; `/set auto-update false` turns that off
+- `/update`: look for a newer version and install it for the next start. The app also does this by itself when it starts; `/set auto-update false` turns that off. From a terminal: `mr_forge_fire update`
 - `/todo` (`Alt+9`): your list in a pane; `/todo read chapter 5` adds an item from anywhere
 - `Enter` ticks or unticks a line, `o` starts the next item, `:w` saves and syncs, `:q` closes the pane
 - Changed on two computers, the two lists become one: every item of both, and anything ticked on either is ticked

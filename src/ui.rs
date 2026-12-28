@@ -1446,7 +1446,6 @@ enum Ask {
 struct HomeUi {
     ask: Signal<Option<Ask>>,
     ask_text: Signal<String>,
-    confirm: Signal<Option<String>>,
     carry: Signal<Option<String>>,
     menu: Signal<Option<(f64, f64, Option<usize>)>>,
 }
@@ -1490,7 +1489,7 @@ fn home_menu(row: Option<&HomeRow>) -> Vec<(&'static str, &'static str, &'static
 
 /// One action on Home, whether it came from a key, the menu or a click.
 fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
-    let HomeUi { mut ask, mut ask_text, mut confirm, mut carry, mut menu } = ui;
+    let HomeUi { mut ask, mut ask_text, mut carry, mut menu } = ui;
     menu.set(None);
     let kind = row.map_or(9, |r| r.kind);
     // The arrangement is held while history from a later version is on disk: said
@@ -1533,7 +1532,6 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
         }
         ("delete", Some(r)) if matches!(kind, 0 | 3 | 6) => {
             // At once, and one key takes it back: no "are you sure?" to answer every time.
-            let _ = &mut confirm;
             let slug = r.slug.clone();
             session::go(app, async move { session::remove_chapter(app, &slug).await });
         }
@@ -1582,8 +1580,8 @@ fn HomeView() -> Element {
     let _ = (app.version)();
     let mut sel = use_signal(|| None::<usize>);
     let mut filter = use_signal(String::new);
-    let ui = HomeUi { ask: use_signal(|| None), ask_text: use_signal(String::new), confirm: use_signal(|| None), carry: use_signal(|| None), menu: use_signal(|| None) };
-    let HomeUi { mut ask, mut ask_text, mut confirm, mut carry, mut menu } = ui;
+    let ui = HomeUi { ask: use_signal(|| None), ask_text: use_signal(String::new), carry: use_signal(|| None), menu: use_signal(|| None) };
+    let HomeUi { mut ask, mut ask_text, mut carry, mut menu } = ui;
     let now = Utc::now();
     let rule = app.rule();
     let current = (app.chapter)();
@@ -1699,7 +1697,6 @@ fn HomeView() -> Element {
         Some(_) => "Rename to".to_string(),
         None => String::new(),
     };
-    let confirming = confirm().map(|slug| (app.title(&slug), session::delete_summary(app, &slug), slug));
     let menu_now = menu().map(|(x, y, i)| (x, y, i.and_then(|i| rows.get(i).cloned())));
     let rows_for_keys = rows.clone();
     rsx! {
@@ -1713,19 +1710,6 @@ fn HomeView() -> Element {
             onkeydown: move |e: KeyboardEvent| {
                 let row = rows_for_keys.get(at);
                 let mut step = |d: i32| { sel.set(Some((at as i32 + d).clamp(0, total as i32 - 1).max(0) as usize)); document::eval("window.forgeReveal && window.forgeReveal()"); };
-                // A delete waits for one answer; any key but y keeps the chapter.
-                let waiting = confirm.peek().clone();
-                if let Some(slug) = waiting {
-                    e.prevent_default();
-                    confirm.set(None);
-                    if e.key() == Key::Character("y".into()) {
-                        sel.set(Some(at.saturating_sub(1)));
-                        session::go(app, async move { session::remove_chapter(app, &slug).await });
-                    } else {
-                        app.say("Kept");
-                    }
-                    return;
-                }
                 let moving = carry.peek().clone();
                 match e.key() {
                     Key::Escape => {
@@ -1820,15 +1804,6 @@ fn HomeView() -> Element {
                         },
                     }
                     span { class: "dim", kbd { "Enter" } " keeps · " kbd { "Esc" } " cancels" }
-                }
-            }
-            if let Some((title, summary, _)) = &confirming {
-                div { class: "home-confirm",
-                    b { "Delete “{title}”?" }
-                    " {summary}. It leaves the rotation and this list; nothing is erased, and "
-                    code { "/removed" }
-                    " brings it back. "
-                    kbd { "y" } " deletes · any other key keeps it"
                 }
             }
             if rows.is_empty() {

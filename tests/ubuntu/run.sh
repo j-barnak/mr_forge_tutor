@@ -3,6 +3,7 @@
 #   tests/ubuntu/run.sh                 22.04, 24.04 and 26.04
 #   tests/ubuntu/run.sh 22.04           one release
 #   GUI=0 tests/ubuntu/run.sh           the install checks only, without the GUI suite
+#   INSIDE=update.sh tests/ubuntu/run.sh   the app updating itself from the real release page (needs the network)
 # Uses Docker if it is there, otherwise Podman. Nothing outside the containers
 # and the project's own dist/ and target/ folders is touched.
 set -euo pipefail
@@ -40,7 +41,7 @@ for v in $RELEASES; do
   "$ENGINE" run --rm \
     -v "$ROOT":/proj:ro -v "$OUT":/out:ro "${SAMPLE[@]}" \
     -e GUI="${GUI:-1}" -e UBUNTU="$v" \
-    "forge-test-$v" bash /proj/tests/ubuntu/inside.sh 2>&1 | tee "$OUT/ubuntu-$v.log" | grep -E '^(ok|FAIL|==|  )' || true
+    "forge-test-$v" bash "/proj/tests/ubuntu/${INSIDE:-inside.sh}" 2>&1 | tee "$OUT/ubuntu-$v.log" | grep -E '^(ok|FAIL|==|  )' || true
   if grep -q '^FAIL' "$OUT/ubuntu-$v.log" || ! grep -q '^== done' "$OUT/ubuntu-$v.log"; then status=1; echo "Ubuntu $v: FAILED (log: $OUT/ubuntu-$v.log)"; else echo "Ubuntu $v: passed"; fi
 done
 exit $status

@@ -58,6 +58,13 @@ pub fn installed(exe: &Path) -> Installed {
     }
 }
 
+/// The version this copy counts itself as: its own, unless a check says otherwise
+/// (`FORGE_UPDATE_CURRENT`, so an update from an older version can be tried for real).
+#[must_use]
+pub fn current(own: &str) -> String {
+    base("FORGE_UPDATE_CURRENT", own)
+}
+
 fn base(var: &str, default: &str) -> String {
     std::env::var(var).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
 }

@@ -4050,7 +4050,7 @@ async fn cmd_todo(app: App, arg: &str) {
 /// At start it is quiet unless there is something to say; asked for, it always answers.
 pub async fn update(app: App, asked: bool) {
     use forge_core::update::{install, installed, latest, newer, Installed};
-    let current = env!("CARGO_PKG_VERSION");
+    let current = &forge_core::update::current(env!("CARGO_PKG_VERSION"));
     let tag = match latest().await {
         Ok(tag) => tag,
         Err(e) => {

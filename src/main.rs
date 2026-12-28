@@ -31,6 +31,8 @@ const USAGE: &str = "Mr. Forge Fire: study by recall, with Vim.
   mr_forge_fire uninstall-launcher
                                 take the app and its icon out of your launcher; study data,
                                 settings and the app itself stay
+  mr_forge_fire update          install the latest release, the way this copy was installed
+                                (the app also does this by itself at start; /update inside it)
   mr_forge_fire path            print the data folder
   mr_forge_fire --version       print the version and build of this copy
 
@@ -185,6 +187,7 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
         // One real question on one of your own chapters, checked against its own text. Reads only.
         ("check-pair", slug) => rt.block_on(check_pair(&Workspace::open(&root)?, slug.map_or("", std::string::String::as_str)))?,
         ("check-anki", _) => rt.block_on(check_anki(&Workspace::open(&root)?.config()))?,
+        ("update", _) => rt.block_on(update_now())?,
         ("-V" | "--version" | "version", _) => println!("{} ({})", env!("CARGO_PKG_VERSION"), env!("FORGE_BUILD")),
         ("-h" | "--help" | "help", _) => println!("{USAGE}"),
         _ => anyhow::bail!("{USAGE}"),
@@ -510,4 +513,22 @@ fn Root() -> Element {
         style { {CSS} }
         ui::Shell {}
     }
+}
+
+/// `mr_forge_fire update`: what `/update` does in the app, from a terminal.
+async fn update_now() -> anyhow::Result<()> {
+    use forge_core::update::{current, install, installed, latest, newer, Installed};
+    let current = current(env!("CARGO_PKG_VERSION"));
+    let tag = latest().await?;
+    let version = tag.trim_start_matches('v');
+    if !newer(&current, &tag) {
+        println!("This is the latest version ({current})");
+        return Ok(());
+    }
+    let how = installed(&std::env::current_exe()?);
+    anyhow::ensure!(how != Installed::Other, "Version {version} is out; this is {current}. This copy was not put here by the installer or by cargo, so it is updated the way it was built.");
+    println!("Installing version {version}…");
+    install(how).await?;
+    println!("Version {version} is installed. Your study data and settings were not touched.");
+    Ok(())
 }

@@ -287,8 +287,7 @@ button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px
 .home-list .row.drop-after { box-shadow: inset 0 -2px 0 var(--focus-ring); }
 body.row-dragging, body.row-dragging * { cursor: grabbing !important; user-select: none; }
 .home-list.carrying .row.shelf.sel, .home-list.carrying .row.leaf.sel { box-shadow: inset 0 0 0 1px var(--focus-ring); }
-.home-ask, .home-confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-raised); font-size: 12px; }
-.home-confirm { display: block; line-height: 20px; }
+.home-ask { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-raised); font-size: 12px; }
 .home-ask input { flex: 1 1 16ch; min-width: 12ch; background: transparent; border: 0; outline: 0; color: var(--text-1); font: inherit; font-size: 13px; }
 .menu { position: fixed; z-index: 30; min-width: 190px; padding: 4px; background: var(--bg-overlay); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
 .menu .item { display: flex; align-items: center; gap: 16px; height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; cursor: default; white-space: nowrap; }
