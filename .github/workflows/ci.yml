@@ -1,14 +1,111 @@
 name: ci
+# Every push: the core tests everywhere, then the real app on each system it is
+# meant for. On Ubuntu it is installed with the installer, driven on a headless
+# display, and uninstalled again; on macOS the app bundle is built and driven.
 on:
   push:
     branches: [main]
   pull_request:
 jobs:
   core:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, macos-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Core tests
         run: cargo test -p forge-core
+
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build libraries and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev libdbus-1-dev pkg-config sway grim i3-wm xvfb xwayland
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The app's own tests
+        run: cargo test --bin mr_forge_fire
+      - name: Bundle
+        run: scripts/package.sh
+      - name: Install with the installer, twice
+        run: |
+          ./Ubuntu2204_Install.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
+          ./Ubuntu2204_Install.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
+          ./Ubuntu2204_Install.sh --check
+          ~/.local/bin/mr-forge-fire --version
+          desktop-file-validate ~/.local/share/applications/mr_forge_fire.desktop
+      - name: From nothing to a studied chapter, on sway (Wayland), sway with XWayland, and i3 (X11)
+        run: |
+          cargo build
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/debug/mr_forge_fire "$RUNNER_TEMP/bin/"
+          ln -sfn ~/.local/share/mr-forge-fire-app/nvim "$RUNNER_TEMP/bin/nvim"
+          SMOKE_DISPLAY=all SMOKE_BIN="$RUNNER_TEMP/bin/mr_forge_fire" SMOKE_DIR="$RUNNER_TEMP/smoke" tests/smoke/run.sh
+      - name: Uninstall
+        run: |
+          ./Ubuntu2204_Install.sh --uninstall
+          ! test -e ~/.local/share/mr-forge-fire-app
+          ! test -e ~/.local/bin/mr-forge-fire
+          ! test -e ~/.local/share/applications/mr_forge_fire.desktop
+          ! ./Ubuntu2204_Install.sh --check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/smoke/**/*.png
+            ${{ runner.temp }}/smoke/**/*.jsonl
+            ${{ runner.temp }}/smoke/**/*.log
+          if-no-files-found: ignore
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The app's own tests
+        run: cargo test --bin mr_forge_fire
+      - name: App bundle
+        run: |
+          scripts/package-macos.sh
+          dist/MrForgeFire.app/Contents/MacOS/mr_forge_fire --version
+          codesign --verify --deep dist/MrForgeFire.app
+      - name: From nothing to a studied chapter
+        run: |
+          cargo build
+          export PATH="$PWD/dist/MrForgeFire.app/Contents/Resources/nvim/bin:$PATH"
+          SMOKE_BIN="$PWD/target/debug/mr_forge_fire" SMOKE_DIR="$RUNNER_TEMP/smoke" tests/smoke/run.sh
+      - name: Uninstall
+        run: |
+          mkdir -p ~/Applications
+          cp -R dist/MrForgeFire.app ~/Applications/
+          ~/Applications/MrForgeFire.app/Contents/Resources/uninstall.sh
+          ! test -e ~/Applications/MrForgeFire.app
+          scripts/uninstall-macos.sh | grep -q 'not installed here'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/smoke/**/*.png
+            ${{ runner.temp }}/smoke/**/*.jsonl
+            ${{ runner.temp }}/smoke/**/*.log
+          if-no-files-found: ignore

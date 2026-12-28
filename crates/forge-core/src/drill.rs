@@ -7,6 +7,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::method::Graph;
 use crate::state::{tag_matches, Card, Scheduler, State};
 
 /// Which cards a drill draws from.
@@ -49,9 +50,11 @@ pub fn pool<'a>(state: &'a State, scope: &Scope) -> Vec<&'a Card> {
         .collect()
 }
 
-fn weight(card: &Card, sched: &Scheduler, now: DateTime<Utc>, recent: &[String], many_chapters: bool, state: &State) -> f32 {
-    let recall = sched.recall(card, now).unwrap_or(NEW_RECALL);
-    let mut w = (1.0 - recall).max(0.02);
+fn weight(card: &Card, sched: &Scheduler, now: DateTime<Utc>, recent: &[String], many_chapters: bool, state: &State, graph: &Graph) -> f32 {
+    // With links between topics, recalling one is part-practice of what it
+    // builds on; without any, this is the card's own recall and nothing more.
+    let recall = graph.recall(state, sched, card, now).unwrap_or(NEW_RECALL);
+    let mut w = (1.0 - recall).max(0.02) * graph.pull(state, card, now);
     if card.step {
         // Missed earlier this session: strongly preferred once its step is up,
         // held back until then so something else comes in between.
@@ -70,6 +73,13 @@ fn weight(card: &Card, sched: &Scheduler, now: DateTime<Utc>, recent: &[String],
         }
     }
     w
+}
+
+/// Why nothing in scope can be asked although topics are waiting: the first
+/// waiting topic and what it waits for.
+pub fn waiting<'a>(state: &'a State, scope: &Scope, now: DateTime<Utc>) -> Option<(&'a Card, crate::method::Wait<'a>)> {
+    let graph = Graph::build(state);
+    pool(state, scope).into_iter().find_map(|c| Some((c, graph.wait(state, c, now)?)))
 }
 
 /// A uniform random number in `[0, 1)` for [`pick`].
@@ -111,16 +121,24 @@ pub fn pick_where<'a>(
     roll: f32,
     keep: impl Fn(&Card) -> bool,
 ) -> Option<&'a Card> {
+    let graph = Graph::build(state);
     let mut cards = pool(state, scope);
     cards.retain(|c| keep(c));
+    // A new topic is not begun before what it comes after is recalled, nor on
+    // the day a look-alike was begun.
+    cards.retain(|c| graph.wait(state, c, now).is_none());
     if cards.len() > 1 {
         // Never the same card twice in a row.
         if let Some(last) = recent.last() {
             cards.retain(|c| &c.key != last);
+            // Nor a look-alike straight after it, while there is anything else.
+            if cards.iter().any(|c| !graph.alike(&c.key, last)) {
+                cards.retain(|c| !graph.alike(&c.key, last));
+            }
         }
     }
     let many = cards.iter().any(|c| c.chapter != cards[0].chapter);
-    let weights: Vec<f32> = cards.iter().map(|c| weight(c, sched, now, recent, many, state)).collect();
+    let weights: Vec<f32> = cards.iter().map(|c| weight(c, sched, now, recent, many, state, &graph)).collect();
     let total: f32 = weights.iter().sum();
     if cards.is_empty() || total <= 0.0 {
         return None;
@@ -145,10 +163,12 @@ pub fn pick_for_goal<'a>(
     now: DateTime<Utc>,
     recent: &[String],
 ) -> Option<&'a Card> {
+    let graph = Graph::build(state);
     let mut todo: Vec<&Card> = keys
         .iter()
         .filter_map(|k| state.cards.get(k))
         .filter(|c| !c.retired && !c.clean_today(now))
+        .filter(|c| graph.wait(state, c, now).is_none())
         .collect();
     todo.sort_by(|a, b| {
         let ra = sched.recall(a, now).unwrap_or(-1.0);

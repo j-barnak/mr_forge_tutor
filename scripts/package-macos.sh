@@ -15,6 +15,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-$ROOT/target}/release/mr_forge_fire" "$APP/Contents/MacOS/"
 cp "$ROOT/assets/fonts/"OFL-*.txt "$APP/Contents/Resources/"
+cp "$ROOT/scripts/uninstall-macos.sh" "$APP/Contents/Resources/uninstall.sh"
 
 # Neovim's official macOS build, under Contents/Resources (a large non-code
 # tree inside Contents/MacOS confuses codesign). editor_binary() in src/nvim.rs

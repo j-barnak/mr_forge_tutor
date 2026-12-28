@@ -57,3 +57,30 @@ pub fn ensure() -> anyhow::Result<Option<PathBuf>> {
     }
     Ok(wrote.then_some(entry))
 }
+
+/// Take the app out of the launcher: its entry and its icon, nothing else.
+/// Returns what was removed. Study data and settings are never touched.
+#[cfg(target_os = "macos")]
+pub fn remove() -> anyhow::Result<Vec<PathBuf>> {
+    Ok(Vec::new())
+}
+
+/// Take the app out of the launcher: its entry and its icon, nothing else.
+/// Returns what was removed. Study data and settings are never touched.
+#[cfg(not(target_os = "macos"))]
+pub fn remove() -> anyhow::Result<Vec<PathBuf>> {
+    let home = data_home().ok_or_else(|| anyhow::anyhow!("no home folder"))?;
+    let mut gone = Vec::new();
+    for path in [home.join("applications").join(format!("{ID}.desktop")), home.join("icons/hicolor/scalable/apps").join(format!("{ID}.svg"))] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => gone.push(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(anyhow::anyhow!("could not remove {}: {e}", path.display())),
+        }
+    }
+    if !gone.is_empty() {
+        let _ = std::process::Command::new("update-desktop-database").arg(home.join("applications")).output();
+        let _ = std::process::Command::new("gtk-update-icon-cache").args(["-q", "-t", "-f"]).arg(home.join("icons/hicolor")).output();
+    }
+    Ok(gone)
+}

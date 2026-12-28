@@ -28,6 +28,9 @@ const USAGE: &str = "Mr. Forge Fire: study by recall, with Vim.
                                 that is open, read it back and update it
   mr_forge_fire install-launcher
                                 add the app and its icon to your launcher (also done on first start)
+  mr_forge_fire uninstall-launcher
+                                take the app and its icon out of your launcher; study data,
+                                settings and the app itself stay
   mr_forge_fire path            print the data folder
   mr_forge_fire --version       print the version and build of this copy
 
@@ -45,6 +48,19 @@ fn main() {
             }
         });
     }
+    // If the app ever stops on a fault of its own, it leaves a short note for the
+    // next start. What was being typed is already kept as it is typed (the safety
+    // copies), so nothing depends on this running.
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        let note = format!("{} ({}) · {at} · {}", env!("CARGO_PKG_VERSION"), env!("FORGE_BUILD"), what.lines().next().unwrap_or_default());
+        let dir = forge_core::config::Local::dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("stopped"), note);
+        before(info);
+    }));
     use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
     // A normal start puts the app in the launcher; a run on other data (a test, a trial) leaves the desktop alone.
     if std::env::var_os("FORGE_DATA").is_none() {
@@ -138,6 +154,17 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
             None if cfg!(target_os = "macos") => println!("On macOS, Mr. Forge Fire is the app bundle itself. Keep MrForgeFire.app in /Applications and open it from Spotlight or Finder."),
             None => println!("Already in your launcher."),
         },
+        ("uninstall-launcher", _) => {
+            let gone = launcher::remove()?;
+            if cfg!(target_os = "macos") {
+                println!("On macOS there is no launcher entry: the app is MrForgeFire.app itself.");
+            } else if gone.is_empty() {
+                println!("Not in your launcher.");
+            }
+            for path in gone {
+                println!("Removed: {}", path.display());
+            }
+        }
         ("check-tutor", _) => rt.block_on(check_tutor())?,
         // One real question on one of your own chapters, checked against its own text. Reads only.
         ("check-pair", slug) => rt.block_on(check_pair(&Workspace::open(&root)?, slug.map(|s| s.as_str()).unwrap_or("")))?,
@@ -355,6 +382,12 @@ fn Root() -> Element {
                 let _ = tokio::task::spawn_blocking(move || history.adopt(&old)).await;
                 forge_core::config::Local::set("history-moved", "yes");
             }
+            // It stopped on a fault of its own last time: say so once, with what a report needs.
+            let stopped = forge_core::config::Local::dir().join("stopped");
+            if let Ok(note) = std::fs::read_to_string(&stopped) {
+                let _ = std::fs::remove_file(&stopped);
+                app.note(&format!("The app stopped unexpectedly last time. Everything saved is checked below, and text that was not yet saved is back in its editor.\n\n`{}`", note.trim()));
+            }
             session::verify(app, false).await;
             session::pair_check(app);
             // Books and sections: places are written down once, and files follow them (also finishes a move cut short).
@@ -416,6 +449,8 @@ fn Root() -> Element {
                             "side": format!("{:?}", *app.side.peek()),
                             "focus": format!("{:?}", *app.focus.peek()),
                             "home": *app.home.peek(),
+                            // What the window is drawn through: what the toolkit was told, else what the session offers.
+                            "backend": std::env::var("GDK_BACKEND").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|w| !w.is_empty()) { "wayland".into() } else { "x11".into() }),
                             "editing_text": *app.excerpt_edit.peek(),
                             "zoom": *app.zoom.peek(),
                             "palette": *app.palette.peek(),

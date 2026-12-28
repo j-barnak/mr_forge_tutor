@@ -15,7 +15,8 @@ t "nothing of the app is here before" bash -c '! test -e ~/.local/share/mr-forge
 t "a wrong option is refused and installs nothing" bash -c '! ./Ubuntu2204_Install.sh --nonsense && ! test -e ~/.local/share/mr-forge-fire-app'
 t "--check says so when nothing is installed" bash -c '! ./Ubuntu2204_Install.sh --check'
 t "a bundle that is not one is refused" bash -c 'echo junk > /tmp/junk.tar.gz; ! ./Ubuntu2204_Install.sh --from /tmp/junk.tar.gz && ! test -e ~/.local/share/mr-forge-fire-app/mr_forge_fire'
-./Ubuntu2204_Install.sh --from "$BUNDLE" > /tmp/install1.log 2>&1 && ok "the installer runs from scratch" || { bad "the installer runs from scratch"; tail -20 /tmp/install1.log | sed 's/^/  /'; }
+# The one-line install: the script piped into bash, as the README gives it.
+bash -s -- --from "$BUNDLE" < ./Ubuntu2204_Install.sh > /tmp/install1.log 2>&1 && ok "the installer runs from scratch, piped into bash as the one-line install does" || { bad "the installer runs from scratch"; tail -20 /tmp/install1.log | sed 's/^/  /'; }
 t "the app, its editor and the command are in place" test -x "$APP/mr_forge_fire" -a -x "$APP/nvim/bin/nvim" -a -x "$HOME/.local/bin/mr-forge-fire"
 t "every library the app loads is on the system" bash -c "! ldd $APP/mr_forge_fire $APP/nvim/bin/nvim | grep 'not found'"
 t "the app starts (--version)" "$HOME/.local/bin/mr-forge-fire" --version
@@ -24,6 +25,8 @@ t "the launcher entry is valid" desktop-file-validate "$ENTRY"
 t "the launcher entry starts this copy" bash -c "grep -q '^Exec=\"$APP/mr_forge_fire\"' $ENTRY"
 t "the launcher entry has its name, icon and window class" bash -c "grep -q '^Name=Mr. Forge Fire' $ENTRY && grep -q '^Icon=mr_forge_fire' $ENTRY && grep -q '^StartupWMClass=mr_forge_fire' $ENTRY && grep -q '^Terminal=false' $ENTRY"
 t "the icon is installed and is an image" bash -c "grep -q '<svg' ~/.local/share/icons/hicolor/scalable/apps/mr_forge_fire.svg"
+t "copy and paste have what they go through, on Wayland and on X11" bash -c "command -v wl-copy && command -v wl-paste && command -v xclip"
+t "the uninstaller is kept with the app" test -x "$APP/uninstall.sh"
 t "--check passes" ./Ubuntu2204_Install.sh --check
 t "nothing was installed as root outside the system packages" bash -c "! find ~/.local -user root | grep ."
 
@@ -39,6 +42,12 @@ after=$(cd "$DATA" && find . -type f -exec sha256sum {} + | sort)
 t "study data is byte for byte the same after installing again" test "$before" = "$after"
 t "--check still passes" ./Ubuntu2204_Install.sh --check
 t "no half-installed copies are left behind" bash -c "! ls -d ~/.local/share/mr-forge-fire-app.* 2>/dev/null | grep ."
+# A release that cannot start here (built for a newer system, or damaged) leaves the working copy alone.
+rm -rf /tmp/bad && mkdir -p /tmp/bad/mr-forge-fire/nvim/bin && printf '#!/bin/sh\nexit 1\n' > /tmp/bad/mr-forge-fire/mr_forge_fire && cp "$APP/nvim/bin/nvim" /tmp/bad/mr-forge-fire/nvim/bin/ && chmod +x /tmp/bad/mr-forge-fire/mr_forge_fire && tar -czf /tmp/bad.tar.gz -C /tmp/bad mr-forge-fire
+kept=$(sha256sum < "$APP/mr_forge_fire")
+t "a release that does not start here is refused, and says so" bash -c "! ./Ubuntu2204_Install.sh --from /tmp/bad.tar.gz > /tmp/bad.log 2>&1 && grep -q 'nothing was changed' /tmp/bad.log"
+t "the working copy is still there and still passes" bash -c "test '$kept' = \"\$(sha256sum < $APP/mr_forge_fire)\" && ./Ubuntu2204_Install.sh --check && ! ls -d $APP.* 2>/dev/null | grep ."
+t "--help works, also piped" bash -c "./Ubuntu2204_Install.sh --help | grep -q uninstall && bash -s -- --help < ./Ubuntu2204_Install.sh | grep -q uninstall"
 # A broken install is noticed and put right by running it again.
 rm -f "$APP/nvim/bin/nvim"
 t "--check notices a missing editor" bash -c '! ./Ubuntu2204_Install.sh --check'
@@ -52,7 +61,7 @@ echo "== the app on a display"
 # desktop it stays on; nothing in the app or the installer turns it off.
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 sudo apt-get update -qq >/dev/null 2>&1
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sway python3 git grim procps >/tmp/apt.log 2>&1 || { bad "test tools install"; tail -5 /tmp/apt.log; }
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sway python3 git grim procps gnome-keyring dbus-x11 i3-wm xvfb xwayland >/tmp/apt.log 2>&1 || { bad "test tools install"; tail -5 /tmp/apt.log; }
 export XDG_RUNTIME_DIR=/run/user/$(id -u); sudo mkdir -p "$XDG_RUNTIME_DIR"; sudo chown "$(id -u)" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 git config --global user.email learner@example.invalid; git config --global user.name learner; git config --global init.defaultBranch main
 printf 'output HEADLESS-1 resolution 1400x900\ndefault_border none\n' > /tmp/sway.conf
@@ -86,14 +95,29 @@ if [ -z "${WD:-}" ]; then bad "a headless display starts"; tail -5 /tmp/sway.log
 fi
 kill $SWAY 2>/dev/null; sleep 0.3
 
+# A key store, as a desktop session has one: a private bus and an unlocked, empty keyring.
+eval "$(dbus-launch --sh-syntax)"
+printf 'container-only' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
+# The test build, with the installed editor beside it as the bundle has it.
+mkdir -p /tmp/bin && cp /out/mr_forge_fire-debug /tmp/bin/mr_forge_fire && ln -sfn "$APP/nvim" /tmp/bin/nvim
+unset FORGE_DATA XDG_CONFIG_HOME
+
+# The same short session on each desktop the app is meant for: sway on Wayland
+# alone, sway with XWayland (both displays, as a sway session has them), and i3 on X11.
+for desk in sway sway-x i3; do
+  echo "== from nothing to a studied chapter on Ubuntu $UBUNTU, $desk"
+  SMOKE_DISPLAY=$desk SMOKE_BIN=/tmp/bin/mr_forge_fire SMOKE_DIR=/tmp/smoke-$desk bash /proj/tests/smoke/run.sh > /tmp/smoke-$desk.log 2>&1
+  grep FAIL /tmp/smoke-$desk.log | cut -c1-300 | sed 's/^/  /'
+  if grep -q '^smoke: passed' /tmp/smoke-$desk.log; then ok "smoke test on $desk: $(grep -c '^ok' /tmp/smoke-$desk.log) checks"; else bad "smoke test on $desk"; tail -5 /tmp/smoke-$desk.log | sed 's/^/  /'; fi
+done
+
 if [ "${GUI:-1}" = 1 ] && [ -d /proj/Sample/BookDojo ]; then
   echo "== the GUI suite on Ubuntu $UBUNTU"
-  unset FORGE_DATA XDG_CONFIG_HOME
-  # The test build, with the installed editor beside it as the bundle has it.
-  mkdir -p /tmp/bin && cp /out/mr_forge_fire-debug /tmp/bin/mr_forge_fire && ln -sfn "$APP/nvim" /tmp/bin/nvim
   QUICK=1 E2E_BIN=/tmp/bin/mr_forge_fire E2E_DIR=/tmp/e2e bash /proj/tests/e2e/run.sh > /tmp/e2e.log 2>&1
   grep FAIL /tmp/e2e.log | cut -c1-300 | sed 's/^/  /' | head -40
   line=$(grep -E '[0-9]+ of [0-9]+' /tmp/e2e.log | tail -1)
   if echo "$line" | grep -Eq '^\s*([0-9]+) of \1\b'; then ok "GUI suite: $line"; else bad "GUI suite: ${line:-did not finish}"; tail -5 /tmp/e2e.log | sed 's/^/  /'; fi
 fi
+# Last: taking it off again (this ends with nothing installed).
+bash /proj/tests/ubuntu/uninstall.sh | sed '$d'
 echo "== done"

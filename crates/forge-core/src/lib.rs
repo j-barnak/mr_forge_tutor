@@ -11,6 +11,7 @@ pub mod export;
 pub mod goals;
 pub mod import;
 pub mod mastery;
+pub mod method;
 pub mod safe;
 pub mod state;
 pub mod sync;

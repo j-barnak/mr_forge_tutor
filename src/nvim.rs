@@ -159,6 +159,24 @@ local function own_options_ok(b)
   return vim.bo[b].buftype == '' and not vim.bo[b].readonly and vim.bo[b].modifiable
 end
 -- Write the pane's text. Returns '' or what went wrong.
+-- After a save: is what reached the disk what the editor holds? Read back and compared, line for line.
+function ForgeReadBack(b)
+  local enc = vim.bo[b].fileencoding
+  if (enc ~= '' and enc ~= 'utf-8') or vim.bo[b].binary or vim.bo[b].bomb then return true end
+  local ok, disk = pcall(vim.fn.readfile, vim.api.nvim_buf_get_name(b), 'b')
+  if not ok then return false end
+  local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+  if disk[#disk] == '' then table.remove(disk) end
+  if #disk == 0 and #lines == 1 and lines[1] == '' then return true end
+  if #disk ~= #lines then return false end
+  local dos = vim.bo[b].fileformat == 'dos'
+  for i, l in ipairs(lines) do
+    local d = disk[i]
+    if dos then d = d:gsub('\r$', '') end
+    if d ~= l then return false end
+  end
+  return true
+end
 function ForgeWrite()
   local b = own()
   if not b then return 'the text is not loaded' end
@@ -174,8 +192,13 @@ function ForgeWrite()
   -- What was typed is written whatever happened to the file meanwhile: Vim never stops to ask.
   -- Every earlier state of the file is in the chapter's history.
   local ok, err = w('silent write!')
-  if ok then return '' end
-  return tostring(err)
+  if not ok then return tostring(err) end
+  if not ForgeReadBack(b) then
+    -- Still to be saved, as far as the editor is concerned: the file is not read over what was typed.
+    vim.bo[b].modified = true
+    return 'what reached the disk is not what the editor holds'
+  end
+  return ''
 end
 function ForgeAutosave()
   local b = own()
@@ -196,6 +219,12 @@ vim.api.nvim_create_autocmd({ 'InsertLeave', 'FocusLost', 'CursorHold', 'CursorH
 vim.api.nvim_create_autocmd('BufWritePost', {
   group = group, callback = function(a)
     if a.buf ~= vim.g.forge_buf then return end
+    if not ForgeReadBack(a.buf) then
+      -- A save typed by hand (:w) is read back too; the app then writes the text itself.
+      vim.bo[a.buf].modified = true
+      if not vim.g.forge_auto then vim.rpcnotify(0, 'forge_save_failed', 'what reached the disk is not what the editor holds') end
+      return
+    end
     vim.rpcnotify(0, 'forge_saved', vim.g.forge_auto, vim.api.nvim_buf_get_name(a.buf))
     -- The app says what was saved; Vim's own line would show where the file lives.
     vim.schedule(function() vim.cmd("echo ''") end)
@@ -653,7 +682,12 @@ impl NvimClient {
         };
         let file = self.file();
         if let Ok(text) = self.text().await {
-            if !file.as_os_str().is_empty() && forge_core::safe::write_atomic(&file, format!("{text}\n")).is_ok() {
+            let want = format!("{text}\n");
+            if !file.as_os_str().is_empty() && forge_core::safe::write_atomic(&file, &want).is_ok() {
+                // Read back here too: only text that is really on the disk counts as saved.
+                if std::fs::read_to_string(&file).ok().as_deref() != Some(want.as_str()) {
+                    return Err(anyhow!("what reached the disk is not what the editor holds"));
+                }
                 let _ = self.lua("ForgeReread()", vec![]).await;
                 return Ok(());
             }

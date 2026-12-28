@@ -102,6 +102,9 @@ pub struct Question {
     pub aided: bool,
     /// The learner grades this one (a build task, or no tutor available).
     pub self_graded: bool,
+    /// Drawn from several chapters at once: which one is not said until the
+    /// answer is in, so telling where it belongs is part of the recall.
+    pub mixed: bool,
     pub started: Instant,
 }
 
@@ -192,6 +195,8 @@ pub struct App {
     pub graded: Signal<Option<(String, Pending)>>,
     /// The answer being graded was graded once already and taken back: its study time is on record.
     pub regrading: Signal<bool>,
+    /// The question being chosen comes from a pool of several chapters.
+    pub mixed: Signal<bool>,
     /// A typed command is being carried out; the ones typed meanwhile wait here, in order.
     pub commanding: Signal<bool>,
     pub waiting: Signal<std::collections::VecDeque<String>>,
@@ -285,6 +290,7 @@ impl App {
             queued: Signal::new(None),
             graded: Signal::new(None),
             regrading: Signal::new(false),
+            mixed: Signal::new(false),
             commanding: Signal::new(false),
             waiting: Signal::new(std::collections::VecDeque::new()),
             sizes: Signal::new(
@@ -705,7 +711,8 @@ impl App {
         let now = Utc::now();
         let today = forge_core::state::local_date(now);
         let state = self.state.read();
-        let due = state.live_cards().filter(|c| c.kind == "drill" && c.is_due(now)).count();
+        let graph = forge_core::method::Graph::build(&state);
+        let due = state.live_cards().filter(|c| c.kind == "drill" && graph.is_due(&state, c, now)).count();
         let done = state
             .cards
             .values()

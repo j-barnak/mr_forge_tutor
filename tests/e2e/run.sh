@@ -226,6 +226,9 @@ session d2 flow_tree2.js http://127.0.0.1:9 "" "" d
 session n flow_newer.js http://127.0.0.1:9 ""
 # The Home page, one click to a chapter, and the prompt's Tab and Enter.
 session h flow_home.js http://127.0.0.1:9 ""
+# Two sessions that start from nothing (a remote of their own means no import).
+session r flow_readback.js http://127.0.0.1:9 "" "$W/r/none.git"
+session e flow_method.js http://127.0.0.1:9 "" "$W/e/none.git"
 [ -n "$LANES" ] && wait $LANES
 kill $SWAYS $MOCK 2>/dev/null
 unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE

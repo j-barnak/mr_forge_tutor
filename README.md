@@ -40,6 +40,23 @@ The bundle carries the app, its fonts and its own Neovim. The only things it
 expects from the system are WebKitGTK (present on GNOME desktops) and, for
 sync, `git`.
 
+### Ubuntu 22.04, 24.04, 26.04
+
+One script installs the system libraries, the app with its own Neovim, and the
+launcher entry and icon, natively for your user. Safe to run again.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Ubuntu2204_Install.sh | bash
+```
+
+That one line is the whole install. From a checkout, the same script:
+
+```sh
+./Ubuntu2204_Install.sh                 # download the latest release and install it
+./Ubuntu2204_Install.sh --check         # check an install
+./Ubuntu2204_Install.sh --uninstall     # take it off again
+```
+
 ### macOS (Apple Silicon)
 
 1. Download `mr-forge-fire-macos-arm64.zip` from the
@@ -58,6 +75,18 @@ To build the bundle yourself instead:
 ```sh
 scripts/package-macos.sh                # builds dist/MrForgeFire.app and the zip
 open dist/MrForgeFire.app
+```
+
+### Uninstall
+
+Each way of installing has its way back. None of them touches your study data,
+settings or API key; installing again picks them up.
+
+```sh
+./Ubuntu2204_Install.sh --uninstall                                  # Ubuntu script
+~/.local/share/mr-forge-fire-app/uninstall.sh                        # Linux bundle (install.sh)
+mr_forge_fire uninstall-launcher && cargo uninstall mr_forge_fire    # cargo binstall
+/Applications/MrForgeFire.app/Contents/Resources/uninstall.sh        # macOS (or drag the app to the Trash)
 ```
 
 The bundle carries the app, its fonts and its own Neovim, so nothing but `git`
@@ -152,6 +181,28 @@ From then on it syncs by itself at start, after each change and every two minute
 - `/vimrc`: your own settings
 - One text per pane: a split, a tab, help, a terminal or `q:` closes itself, and saving never depends on what Vim is showing
 - Prompt: `Up`/`Down` history, `Ctrl+w` word, `Ctrl+u` line, `Tab` completes
+
+## Topics that build on each other
+
+Optional. In a chapter's topics, a topic can be named, say what it comes after,
+and say what it is easily confused with:
+
+```
+- What does a page table map? #name::page-table
+- Why does a TLB make translation fast? #after::page-table
+- Paging or segmentation: which uses fixed sizes? #like::memory-split
+```
+
+- A new topic is not asked until what it comes after has been recalled.
+- Recalling a topic counts as part of a review of what it builds on, so those
+  come due later; a topic missed twice gets no such credit.
+- Topics marked alike are never begun on the same day or asked back to back.
+- `/drill all` does not say which chapter a question is from until you answer.
+- The grades are Again, Hard, Good, Easy (`1`–`4` or the buttons); `/undo`
+  takes the last grade back. A right answer far slower than your usual is
+  suggested as Hard.
+
+Topics without these tags behave exactly as before.
 
 ## Keys
 

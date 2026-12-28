@@ -8,6 +8,8 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 
 rm -rf "$DEST"; mkdir -p "$DEST" "$BIN" "$APPS"
 cp -r "$HERE/mr_forge_fire" "$HERE/nvim" "$DEST/"
+# Kept with the app, so it can be taken off again without the bundle.
+[ -f "$HERE/uninstall.sh" ] && cp "$HERE/uninstall.sh" "$DEST/"
 cat > "$BIN/mr-forge-fire" <<LAUNCH
 #!/bin/sh
 exec "$DEST/mr_forge_fire" "\$@"
@@ -17,3 +19,4 @@ chmod +x "$BIN/mr-forge-fire"
 rm -f "$APPS/mr-forge-fire.desktop"
 "$DEST/mr_forge_fire" install-launcher
 echo "Installed. Open “Mr. Forge Fire” from your launcher, or run: mr-forge-fire"
+echo "To take it off again: $DEST/uninstall.sh"

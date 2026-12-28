@@ -989,6 +989,46 @@ if glob.glob(os.path.join(ROOT, "deep-*")):
     import check_deep
     check_deep.run(ROOT, check)
 
+
+# ---- every save is read back: a write that does not land is noticed and repaired ----
+sr = session_steps("r")
+if sr("rb-end"):
+    topics = read("r", "data", "chapters", "readback-chapter", "MASTERY.md")
+    check("read back · a save made the ordinary way is on disk", "First topic, saved the ordinary way?" in topics, topics[-200:])
+    check("read back · the file was cut short behind a save by hand, and what was typed is on disk all the same", "Second topic, typed before a save by hand?" in topics, topics[-200:])
+    check("read back · the same when the save came from leaving the pane", "Third topic, typed before leaving the pane?" in topics, topics[-200:])
+    check("read back · the same when the save came from switching chapter", "Fourth topic, typed before switching chapter?" in topics, topics[-200:])
+    check("read back · the cut-short file never stood in for the text", topics.strip() != "cut" and topics.count("topic,") == 4, topics[-200:])
+    ed = sr("rb-by-hand")["editors"].get("topics", {})
+    check("read back · the editor still holds the text and counts it as saved", "Second topic" in ed.get("text", "") and ed.get("modified") is False, ed)
+    check("read back · no error was shown for it: the app put it right itself", not any(e.startswith("error") for st in ("rb-by-hand", "rb-on-leaving", "rb-on-switch") for e in sr(st)["feed"]), [e for e in sr("rb-on-switch")["feed"] if e.startswith("error")])
+    check("read back · /verify finds everything intact afterwards", any("Everything is intact" in e for e in sr("rb-verify")["feed"][-1:]), sr("rb-verify")["feed"][-1:])
+else:
+    check("read back · the session ran to its end", False)
+
+# ---- the study method: what comes after what ----
+se = session_steps("e")
+if se("me-end"):
+    ev = [json.loads(l) for f in glob.glob(os.path.join(ROOT, "e", "data", "log", "*.jsonl")) for l in open(f) if l.strip()]
+    item = {e["key"]: e.get("item", "") for e in ev if e.get("type") == "card_added"}
+    key_of = lambda words: next((k for k, v in item.items() if words in v), None)
+    table, tlb, fixed, frag = key_of("page table map"), key_of("TLB"), key_of("fixed sizes"), key_of("fragment externally")
+    revs = sorted([e for e in ev if e.get("type") == "review" and e.get("grade")], key=lambda e: e["at"])
+    first = lambda k, ok=False: next((e["at"] for e in revs if e["key"] == k and (not ok or e["grade"] in ("pass", "easy"))), None)
+    check("method · the links are kept as ordinary tags on the topic", any(e.get("type") == "card_added" and e["key"] == tlb and "after::page-table" in e.get("tags", []) for e in ev), [e.get("tags") for e in ev if e.get("key") == tlb][:1])
+    check("method · finishing a chapter points out a link that names nothing yet", any("no topic is named that yet" in e for e in se("me-top-done")["feed"][-1:]), se("me-top-done")["feed"][-1:])
+    check("method · and a topic that asks more than one question", any("asks more than one question" in e and "frame" in e for e in se("me-base-done")["feed"][-1:]), se("me-base-done")["feed"][-1:])
+    check("method · a chapter whose only topic is locked says what it waits for", any("Nothing to ask yet" in e and "page table map" in e and "not been recalled yet" in e for e in se("me-top-locked")["feed"][-1:]) and not se("me-top-locked")["question"], se("me-top-locked")["feed"][-1:])
+    check("method · the locked topic was asked only after what it comes after was recalled", first(table, True) and first(tlb) and first(tlb) > first(table, True), (first(table, True), first(tlb)))
+    check("method · two look-alike topics were not both begun on the same day", (first(fixed) is None) != (first(frag) is None), (first(fixed), first(frag)))
+    asked = [se(f"me-all-{i}").get("asked", "") for i in range(10)]
+    check("method · a mixed drill does not name the chapter before the answer", all(a.startswith("mixed · drill") for a in asked if a) and sum(1 for a in asked if a) >= 6, asked[:3])
+    check("method · a drill of one chapter does name it", se("me-top-open").get("asked", "").startswith("Method Top · drill"), se("me-top-open").get("asked"))
+    check("method · every answer was graded and counted", len(revs) >= 7 and "recalls today" in se("me-today")["side"], (len(revs), se("me-today")["side"][:120]))
+    check("method · /verify finds everything intact", any("Everything is intact" in e for e in se("me-verify")["feed"][-1:]), se("me-verify")["feed"][-1:])
+else:
+    check("method · the session ran to its end", False)
+
 print(f"{count - len(failed)} of {count} end-to-end checks passed")
 for f in failed:
     print("  FAIL", f)

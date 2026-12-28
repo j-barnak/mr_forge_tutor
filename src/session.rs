@@ -387,7 +387,10 @@ async fn ask_card(app: App, key: String, mode: &str, form: &str) {
     let code = form == "code";
     // In a coded drill the writing of code is the point, so the tutor still asks and reviews in words.
     let build = !code && (card.kind == "outcome" || mastery::is_build(&card.item));
-    let label = format!("{} · {mode}", app.title(&card.chapter));
+    // Asked from a mix of chapters, the question does not say which one it is from.
+    let mut mixed_now = app.mixed;
+    let mixed = std::mem::take(&mut *mixed_now.write());
+    let label = if mixed { format!("mixed · {mode}") } else { format!("{} · {mode}", app.title(&card.chapter)) };
     let mut self_graded = build;
     let form = form.to_string();
     let text = match app.tutor().filter(|_| !build) {
@@ -430,6 +433,7 @@ async fn ask_card(app: App, key: String, mode: &str, form: &str) {
         text,
         form,
         mode: mode.to_string(),
+        mixed,
         aided: false,
         self_graded,
         started: Instant::now(),
@@ -544,8 +548,18 @@ pub async fn confidence(app: App, value: Option<u8>) {
             Err(e) => app.error(&explain(&e)),
         }
     }
+    // Known is not yet fluent: a correct answer that took far longer than the
+    // learner's usual is suggested as Hard. The learner still decides.
+    let slow = forge_core::method::usual_seconds(&app.state.peek()).filter(|usual| forge_core::method::slow(pending.seconds, *usual));
+    if let (Some(usual), Some(Grade::Pass | Grade::Easy)) = (slow, pending.suggested) {
+        pending.suggested = Some(Grade::Partial);
+        app.note(&format!("Right, but it took {} against your usual {}: Hard is suggested, so it comes back sooner. Your call.", clock(pending.seconds), clock(usual)));
+    }
     if pending.suggested.is_none() {
-        app.say("Your call: 1 fail · 2 partial · 3 pass · 4 easy");
+        app.say(&match slow {
+            Some(usual) => format!("Your call: 1 Again · 2 Hard · 3 Good · 4 Easy · {} against your usual {}, so Hard if it was right", clock(pending.seconds), clock(usual)),
+            None => "Your call: 1 Again · 2 Hard · 3 Good · 4 Easy".to_string(),
+        });
     }
     app.set_phase(Phase::Grading(pending));
 }
@@ -769,9 +783,46 @@ async fn cmd_drill(app: App, arg: &str) {
         drill::pick(&state, &app.sched(), &scope, Utc::now(), &recent, drill::roll()).map(|c| c.key.clone())
     };
     match picked {
-        Some(key) => ask_card(app, key, "drill", "recall").await,
-        None => nothing_to_ask(app, &scope.label()),
+        Some(key) => {
+            let mut mixed = app.mixed;
+            mixed.set(spans_chapters(app, &scope));
+            ask_card(app, key, "drill", "recall").await
+        }
+        None => match waiting_note(app, &scope) {
+            Some(why) => app.note(&why),
+            None => nothing_to_ask(app, &scope.label()),
+        },
     }
+}
+
+/// Whether a drill over this scope draws from more than one chapter.
+fn spans_chapters(app: App, scope: &drill::Scope) -> bool {
+    let state = app.state.peek();
+    let pool = drill::pool(&state, scope);
+    !matches!(scope, drill::Scope::Chapter(_)) && pool.iter().any(|c| c.chapter != pool[0].chapter)
+}
+
+/// Seconds as a person says them: `50 s`, `2 min`.
+fn clock(seconds: u32) -> String {
+    if seconds < 90 { format!("{seconds} s") } else { format!("{} min", (seconds + 30) / 60) }
+}
+
+/// Topics are there but each waits on another: say which, in the learner's words.
+fn waiting_note(app: App, scope: &drill::Scope) -> Option<String> {
+    use forge_core::method::Wait;
+    let state = app.state.peek();
+    let short = |c: &Card| c.item.lines().next().unwrap_or_default().chars().take(70).collect::<String>();
+    let (card, wait) = drill::waiting(&state, scope, Utc::now())?;
+    Some(match wait {
+        Wait::Needs(first) => format!(
+            "Nothing to ask yet in {}. *{}* comes after *{}* ({}), which has not been recalled yet. `/drill all` reaches it.",
+            scope.label(), short(card), short(first), app.title(&first.chapter)
+        ),
+        Wait::Like(other) => format!(
+            "Nothing more to begin today in {}. *{}* is easily confused with *{}*, which was new today; it starts tomorrow.",
+            scope.label(), short(card), short(other)
+        ),
+    })
 }
 
 /// Why a drill found nothing: often a chapter whose text is missing.
@@ -818,8 +869,11 @@ async fn cmd_review(app: App) {
         let state = app.state.peek();
         let recent = app.recent.peek();
         let last_chapter = recent.last().map(|k| forge_core::state::split_key(k).0.to_string());
-        let mut due: Vec<&Card> = state.live_cards().filter(|c| c.kind == "drill" && c.is_due(now)).collect();
-        due.sort_by(|a, b| sched.recall(a, now).unwrap_or(0.0).total_cmp(&sched.recall(b, now).unwrap_or(0.0)));
+        let graph = forge_core::method::Graph::build(&state);
+        let mut due: Vec<&Card> = state.live_cards().filter(|c| c.kind == "drill" && graph.is_due(&state, c, now)).collect();
+        // Most forgotten first; of two as forgotten, the one whose recall also covers other due topics.
+        let need = |c: &Card| graph.recall(&state, &sched, c, now).unwrap_or(0.0) / graph.pull(&state, c, now);
+        due.sort_by(|a, b| need(a).total_cmp(&need(b)));
         // Most forgotten first, but switch chapter between questions when there is a choice.
         due.iter()
             .find(|c| Some(&c.chapter) != last_chapter.as_ref() && recent.last() != Some(&c.key))
@@ -1195,6 +1249,33 @@ async fn cmd_status(app: App, wip: bool) {
         Some(summary) => format!("Finished · {n} topics in rotation · {}", summary.trim_start_matches("Topics: ")),
         None => format!("Finished · {n} topics in rotation"),
     });
+    if let Some(advice) = method_advice(app, &chapter) {
+        app.note(&advice);
+    }
+}
+
+/// What the study method has to say about a chapter's topics: ones that ask
+/// too much for one recall, and links between topics that do not work.
+fn method_advice(app: App, chapter: &str) -> Option<String> {
+    let state = app.state.peek();
+    let short = |text: &str| text.lines().next().unwrap_or_default().chars().take(70).collect::<String>();
+    let mut lines = Vec::new();
+    for card in state.live_cards().filter(|c| c.chapter == chapter && c.kind == "drill") {
+        if let Some(why) = forge_core::method::load(&card.item) {
+            lines.push(format!("- *{}* {why}. One recall per topic sticks better: split it into bullets.", short(&card.item)));
+        }
+    }
+    let graph = forge_core::method::Graph::build(&state);
+    let mine = |key: &String| forge_core::state::split_key(key).0 == chapter;
+    for (key, label) in graph.unknown.iter().filter(|(k, _)| mine(k)) {
+        let item = state.cards.get(key).map(|c| short(&c.item)).unwrap_or_default();
+        lines.push(format!("- *{item}* comes after `{label}`, but no topic is named that yet (`#name::{label}` on the topic it builds on)."));
+    }
+    for (key, other) in graph.circles.iter().filter(|(k, o)| mine(k) || mine(o)) {
+        let item = |k: &String| state.cards.get(k).map(|c| short(&c.item)).unwrap_or_default();
+        lines.push(format!("- *{}* and *{}* each come after the other; one of the two links is left out.", item(key), item(other)));
+    }
+    (!lines.is_empty()).then(|| format!("Worth a look:\n\n{}", lines.into_iter().take(6).collect::<Vec<_>>().join("\n")))
 }
 
 /// One archive of everything the learner made, as a backup apart from sync.
@@ -2790,7 +2871,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             Phase::DumpPredict { .. } => check_dump(app, None).await,
             Phase::Grading(p) => match p.suggested {
                 Some(g) => apply_grade(app, g),
-                None => app.say("Your call: 1 fail · 2 partial · 3 pass · 4 easy"),
+                None => app.say("Your call: 1 Again · 2 Hard · 3 Good · 4 Easy"),
             },
             Phase::GoalDraft { .. } => save_goal(app),
             Phase::Awaiting(_) | Phase::Dumping { .. } => app.say("Alt+Enter submits the sheet"),
@@ -3017,7 +3098,10 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             });
             match hit {
                 Some(slug) => {
-                    open_chapter(app, slug).await;
+                    // Asked for by name from the Home page: the chapter is shown, not just chosen.
+                    if open_chapter(app, slug).await {
+                        app.leave_home();
+                    }
                 }
                 None => {
                     app.say(&format!("No single chapter matches “{arg}”"));
@@ -3275,7 +3359,7 @@ pub fn handle_key(app: App, key: &str) {
                 app.focus(Pane::Cards);
             }
         }
-        "g" => app.say("grade: 1 fail · 2 partial · 3 pass · 4 easy · Enter accepts"),
+        "g" => app.say("grade: 1 Again · 2 Hard · 3 Good · 4 Easy · Enter accepts"),
         ";" => {
             let mut leader = app.leader;
             leader.set(true);

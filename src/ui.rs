@@ -195,7 +195,7 @@ fn AnswerPane() -> Element {
     let phase = app.phase.read().clone();
     // The question sits above the editor; the editor holds only what you write.
     let (label, question) = match &phase {
-        Phase::Awaiting(q) | Phase::Confidence(q, ..) => (format!("{} · {}{}", topic_title(app, &q.key), q.mode, if q.aided { " · aided" } else { "" }), q.text.clone()),
+        Phase::Awaiting(q) | Phase::Confidence(q, ..) => (format!("{} · {}{}", if q.mixed { "mixed".to_string() } else { topic_title(app, &q.key) }, q.mode, if q.aided { " · aided" } else { "" }), q.text.clone()),
         Phase::Grading(p) => (format!("{} · {}", topic_title(app, &p.q.key), p.q.mode), p.q.text.clone()),
         Phase::Elaborating(p) => ("follow-up · answer in the prompt below".to_string(), p.follow_up.clone()),
         Phase::Dumping { scope, .. } | Phase::DumpPredict { scope, .. } => {
@@ -1521,11 +1521,12 @@ fn HomeView() -> Element {
     let needle = filter().to_lowercase();
     let written = |slug: &str| forge_core::mastery::parse(&std::fs::read_to_string(app.ws.peek().mastery(slug)).unwrap_or_default()).topics;
     let all_cards = cards::parse(&app.cards_text.read());
+    let graph = forge_core::method::Graph::build(&state);
     // What is known about one chapter: (topics, proven, due, cards made, what it still needs).
     let stat = |slug: &str| {
         let topics: Vec<_> = state.live_cards().filter(|c| c.chapter == slug && c.kind == "drill").collect();
         let proven = topics.iter().filter(|c| c.spaced(rule)).count();
-        let due = topics.iter().filter(|c| c.is_due(now)).count();
+        let due = topics.iter().filter(|c| graph.is_due(&state, c, now)).count();
         let wip = state.wip.contains(slug);
         let n = if wip { written(slug).len() } else { topics.len() };
         let badge = if state.no_text.contains(slug) {

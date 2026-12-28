@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Install Mr. Forge Fire on Ubuntu 22.04 (and newer), natively, for this user.
 #
+#   curl -fsSL https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Ubuntu2204_Install.sh | bash
+#                                           the same, with nothing downloaded first
 #   ./Ubuntu2204_Install.sh                 download the latest release and install it
 #   ./Ubuntu2204_Install.sh --from <file>   install from a bundle you already have
 #   ./Ubuntu2204_Install.sh --build         build from this checkout instead of downloading
 #   ./Ubuntu2204_Install.sh --check         only check an existing install
+#   ./Ubuntu2204_Install.sh --uninstall     take the app off this computer again
 #
 # It installs the system libraries the app needs (asks for sudo once), puts the
 # app and its editor under ~/.local, and adds the launcher entry and icon. It is
-# safe to run again, and it never touches your study data.
+# safe to run again, and it never touches your study data. Uninstalling removes
+# what it put there and nothing else: study data, settings, the API key and the
+# system libraries stay.
 set -euo pipefail
 
 REPO=j-barnak/mr_forge_tutor
@@ -29,18 +34,53 @@ while [ $# -gt 0 ]; do
     --from) MODE=from; FROM=${2:-}; [ -n "$FROM" ] || fail "--from needs the bundle file"; shift ;;
     --build) MODE=build ;;
     --check) MODE=check ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --uninstall) MODE=uninstall ;;
+    -h|--help) if [ -f "$0" ]; then sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; else echo "Options: --from <bundle>, --build, --check, --uninstall. See https://github.com/$REPO"; fi; exit 0 ;;
     *) fail "unknown option $1 (see --help)" ;;
   esac
   shift
 done
 
 [ "$(id -u)" != 0 ] || fail "run this as yourself, not as root; it asks for sudo when it needs it"
+
+# Take off this computer what an install put there: the app with its editor, the
+# command, and the launcher entry and icon. Nothing else is looked at.
+uninstall() {
+  local found=0 target
+  if pgrep -u "$(id -u)" -f "^$DEST/mr_forge_fire" >/dev/null 2>&1; then
+    printf 'Could not uninstall: Mr. Forge Fire is open. Close it and run this again.\n' >&2
+    exit 1
+  fi
+  # The launcher entry goes if it starts this copy, or a copy that is gone.
+  # One that starts another copy (say, from cargo) belongs to that copy.
+  if [ -f "$ENTRY" ]; then
+    target=$(grep -m1 '^Exec=' "$ENTRY" | cut -d= -f2- | sed -e 's/^"\([^"]*\)".*/\1/' -e 's/ .*//')
+    case "$target" in
+      "$DEST"/*) rm -f "$ENTRY" "$ICON"; found=1 ;;
+      *) if [ -x "$target" ]; then say "Left alone: the launcher entry, which starts another copy ($target)."
+         else rm -f "$ENTRY" "$ICON"; found=1; fi ;;
+    esac
+  fi
+  # The command goes only if it is the one an install wrote.
+  if [ -f "$BIN/mr-forge-fire" ]; then
+    if grep -q "mr-forge-fire-app/mr_forge_fire" "$BIN/mr-forge-fire" 2>/dev/null; then rm -f "$BIN/mr-forge-fire"; found=1
+    else say "Left alone: $BIN/mr-forge-fire, which this installer did not write."; fi
+  fi
+  for d in "$DEST" "$DEST.new" "$DEST.old"; do
+    if [ -e "$d" ]; then rm -rf "$d"; found=1; fi
+  done
+  if command -v update-desktop-database >/dev/null; then update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1 || true; fi
+  if [ $found = 1 ]; then say "Mr. Forge Fire is uninstalled."; else say "Mr. Forge Fire is not installed here; nothing to remove."; fi
+  say "Your study data, settings and API key are as they were. Installing again picks them up."
+}
+if [ "$MODE" = uninstall ]; then uninstall; exit 0; fi
+
 [ "$(uname -m)" = x86_64 ] || fail "the packaged app is for x86_64; on $(uname -m) use --build"
 . /etc/os-release 2>/dev/null || true
 [ "${ID:-}" = ubuntu ] || say "Note: this is written for Ubuntu; on ${PRETTY_NAME:-this system} it may need other package names."
 
-# What the app needs to run. Names are the same on 22.04, 24.04 and 26.04,
+# What the app needs to run (wl-clipboard and xclip are what copy and /paste
+# go through, on Wayland and on X11). Names are the same on 22.04, 24.04 and 26.04,
 # except where a newer release renamed a library (the alternatives below).
 WEBKIT_ALTS="libwebkit2gtk-4.1-0"
 GTK_ALTS="libgtk-3-0t64 libgtk-3-0"
@@ -87,6 +127,7 @@ check() {
   [ -z "$lost" ] || { say "libraries the app needs are missing:"; say "$lost"; return 1; }
   "$DEST/mr_forge_fire" --version >/dev/null 2>&1 || { say "the app does not start on this system (--version failed)"; "$DEST/mr_forge_fire" --version 2>&1 | head -5; return 1; }
   "$DEST/nvim/bin/nvim" --version >/dev/null 2>&1 || { say "the app's editor does not start on this system"; return 1; }
+  command -v wl-copy >/dev/null || command -v xclip >/dev/null || { say "nothing to copy and paste with is installed (wl-clipboard or xclip)"; return 1; }
   # The launcher entry is valid and starts this copy.
   if command -v desktop-file-validate >/dev/null; then
     desktop-file-validate "$ENTRY" || { say "the launcher entry is not valid"; return 1; }
@@ -112,7 +153,8 @@ fi
 # shellcheck disable=SC2046
 apt_install $(first_known $WEBKIT_ALTS) $(first_known $GTK_ALTS) $(first_known $SSL_ALTS) \
   $(first_known $XDO_ALTS) $(first_known $INDICATOR_ALTS) \
-  libdbus-1-3 git ca-certificates curl tar desktop-file-utils xdg-utils
+  libdbus-1-3 git ca-certificates curl tar desktop-file-utils xdg-utils \
+  wl-clipboard xclip
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -142,8 +184,14 @@ esac
 tar -xzf "$WORK/$BUNDLE" -C "$WORK" || fail "the bundle could not be unpacked"
 SRC="$WORK/mr-forge-fire"
 [ -x "$SRC/mr_forge_fire" ] && [ -x "$SRC/nvim/bin/nvim" ] || fail "the bundle is not complete"
-"$SRC/mr_forge_fire" --version >/dev/null 2>&1 \
-  || fail "this build does not start here: $("$SRC/mr_forge_fire" --version 2>&1 | head -3)"
+# The new copy must run on this system before it takes the place of the one
+# that is there: a release that does not start here changes nothing.
+lost=$(ldd "$SRC/mr_forge_fire" 2>&1 | grep -E 'not found' || true)
+if [ -n "$lost" ] || ! "$SRC/mr_forge_fire" --version >/dev/null 2>&1; then
+  [ -n "$lost" ] && say "$lost"
+  "$SRC/mr_forge_fire" --version 2>&1 | head -3 || true
+  fail "this copy of the app does not start on ${PRETTY_NAME:-this system}; nothing was changed. Try --build, which builds it here."
+fi
 
 # Put the new copy beside the old one, then swap, so a failure part-way leaves
 # the working install as it was.
@@ -152,6 +200,8 @@ rm -rf "$DEST.new"
 mkdir -p "$DEST.new"
 cp -r "$SRC/mr_forge_fire" "$SRC/nvim" "$DEST.new/"
 cp "$SRC"/OFL-*.txt "$DEST.new/" 2>/dev/null || true
+# Kept with the app, so it can be taken off again without this script.
+cp "$SRC/uninstall.sh" "$DEST.new/" 2>/dev/null || true
 rm -rf "$DEST.old"
 [ -d "$DEST" ] && mv "$DEST" "$DEST.old"
 mv "$DEST.new" "$DEST"

@@ -52,6 +52,13 @@ impl Scheduler {
         Some(self.fsrs.current_retrievability(mem, days))
     }
 
+    /// Recall now, had the card last been reviewed at `last` (its memory unchanged).
+    pub fn recall_since(&self, card: &Card, last: DateTime<Utc>, now: DateTime<Utc>) -> Option<f32> {
+        let mem = Self::memory(card)?;
+        let days = (now - last).num_seconds().max(0) as f32 / 86_400.0;
+        Some(self.fsrs.current_retrievability(mem, days))
+    }
+
     /// When the card would next come due under each grade, in words, for the
     /// grade buttons: fail, partial, pass, easy.
     pub fn preview(&self, card: &Card, now: DateTime<Utc>) -> [String; 4] {
@@ -129,6 +136,8 @@ pub struct Past {
     pub elaboration: bool,
     pub self_reported: bool,
     pub aided: bool,
+    /// How long the answer took, when it was timed.
+    pub seconds: Option<u32>,
 }
 
 /// How well a topic is known, by the two-different-days rule.
@@ -403,6 +412,7 @@ impl State {
                     elaboration: r.elaboration,
                     self_reported: r.self_reported,
                     aided: r.aided,
+                    seconds: r.seconds,
                 };
                 if r.elaboration {
                     card.elaborations.push(past);

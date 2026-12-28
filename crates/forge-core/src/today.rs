@@ -79,7 +79,8 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
     let today = local_date(now);
     let mut t = Tracker { desired_retention: sched.retention, week_target: 5, ..Default::default() };
 
-    // What is due.
+    // What is due, counting credit from linked topics.
+    let graph = crate::method::Graph::build(state);
     for card in state.live_cards().filter(|c| c.kind == "drill") {
         t.topics += 1;
         if card.is_new() {
@@ -93,7 +94,7 @@ pub fn compute(events: &[Envelope], state: &State, sched: &Scheduler, rule: Mast
         if card.lapses() >= 4 {
             t.leeches.push((card.key.clone(), card.item.clone(), card.lapses()));
         }
-        if card.is_due(now) {
+        if graph.is_due(state, card, now) {
             let overdue = card.due.map_or(0, |d| (today - local_date(d)).num_days().max(0));
             if overdue > 7 {
                 t.overdue_week += 1;
