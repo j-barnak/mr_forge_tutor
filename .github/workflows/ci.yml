@@ -297,7 +297,7 @@ jobs:
           - { part: editor-states-3, ed: "12 13 14 15 16", pane: "", fuzz: "", tutor: "" }
     name: walks (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -322,7 +322,8 @@ jobs:
           FUZZ_SEEDS: ${{ matrix.fuzz }}
           TUTOR_SEEDS: ${{ matrix.tutor }}
         run: |
-          E2E_BIN="$RUNNER_TEMP/bin/mr_forge_fire.exe" E2E_DIR="$RUNNER_TEMP/e2e" tests/e2e/run.sh | tee "$RUNNER_TEMP/e2e.log"
+          # Three apps at a time: each is a web view and two or three editors, on four cores.
+          LANES_AT_ONCE=3 E2E_BIN="$RUNNER_TEMP/bin/mr_forge_fire.exe" E2E_DIR="$RUNNER_TEMP/e2e" tests/e2e/run.sh | tee "$RUNNER_TEMP/e2e.log"
           # A run that checked nothing is not a pass.
           grep -Eq '^[1-9][0-9]* of [0-9]+ ' "$RUNNER_TEMP/e2e.log"
       - uses: actions/upload-artifact@v4

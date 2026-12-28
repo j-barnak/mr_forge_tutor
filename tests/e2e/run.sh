@@ -133,6 +133,15 @@ lane() {
   # The lane's folder exists from here on, so a lane that never got a display
   # shows up as a failed check instead of going missing.
   mkdir -p "$W/$name"
+  # LANES_AT_ONCE=<n>: no more than n lanes run side by side (for computers with few cores).
+  if [ -n "${LANES_AT_ONCE:-}" ]; then
+    while :; do
+      local alive=0 p
+      for p in $LANES; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done
+      [ "$alive" -lt "$LANES_AT_ONCE" ] && break
+      sleep 2
+    done
+  fi
   display
   [ -z "$WD" ] && display
   [ -z "$WD" ] && display

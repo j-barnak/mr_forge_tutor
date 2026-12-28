@@ -575,7 +575,7 @@ if grade_reqs:
     g = grade_reqs[0]["body"]
     system = g["system"]
     check("api: default model", g["model"] == "claude-opus-5-5", g["model"])
-    check("api: rules and excerpt in the system prompt, excerpt cached", "never do is supply the answer" in system[0]["text"] and "<excerpt" in system[1]["text"] and "DAN GARCIA" in system[1]["text"] and system[1].get("cache_control", {}).get("type") == "ephemeral", [b.get("cache_control") for b in system])
+    check("api: rules and excerpt in the system prompt, excerpt cached", "never do is supply the answer" in system[0]["text"] and "<excerpt" in system[1]["text"] and "Lecture 14.2 Computer Architecture" in system[1]["text"] and system[1].get("cache_control", {}).get("type") == "ephemeral", [b.get("cache_control") for b in system])
     check("api: verdict tool is strict and not forced", g["tools"][0].get("strict") is True and g.get("tool_choice", {"type": "auto"}).get("type") == "auto", g.get("tool_choice"))
     check("api: learner's answer sent for grading", "gate voltage decides" in g["messages"][0]["content"] if isinstance(g["messages"][0]["content"], str) else "gate voltage decides" in json.dumps(g["messages"]))
     check("api: refusal fallback enabled", g.get("fallbacks") == "default" and "server-side-fallback" in grade_reqs[0]["headers"].get("anthropic-beta", ""), (g.get("fallbacks"), grade_reqs[0]["headers"]))
