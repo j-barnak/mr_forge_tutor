@@ -70,7 +70,7 @@ $r = Run $Install @('-From', $Zip)
 Check 'the installer runs from scratch' ($r.Code -eq 0 -and $r.Out -match 'Installed Mr. Forge Fire') $r.Out
 Check 'the app is in place, with its own editor and its uninstaller' ((Test-Path -LiteralPath $Exe) -and (Test-Path -LiteralPath (Join-Path $Dest 'nvim\bin\nvim.exe')) -and (Test-Path -LiteralPath (Join-Path $Dest 'uninstall.ps1')))
 Check 'the Start Menu has it' (Test-Path -LiteralPath $Shortcut)
-Check 'Windows lists it once under installed apps, for this user' ((OnRecord).Count -eq 1) ((OnRecord | ForEach-Object DisplayVersion) -join ' ')
+Check 'Windows lists it once under installed apps, for this user' (@(OnRecord).Count -eq 1) ((@(OnRecord) | ForEach-Object DisplayVersion) -join ' ')
 $version = (& $Exe --version | Out-String).Trim()
 Check "the installed app answers with its version ($version)" ($LASTEXITCODE -eq 0 -and $version -match '^\d+\.\d+\.\d+')
 $r = Run $Install @('-Check')
@@ -80,7 +80,7 @@ Check 'the installed app works on the study folder it is given' ($where -ieq $en
 $first = Tree $Dest
 $r = Run $Install @('-From', $Zip)
 Check 'the installer runs a second time' ($r.Code -eq 0 -and $r.Out -match 'Installed Mr. Forge Fire') $r.Out
-Check 'and ends in the same install, listed once, with nothing set aside left behind' ((Tree $Dest) -eq $first -and (Leftovers).Count -eq 0 -and (OnRecord).Count -eq 1) ((Leftovers | ForEach-Object Name) -join ' ')
+Check 'and ends in the same install, listed once, with nothing set aside left behind' ((Tree $Dest) -eq $first -and @(Leftovers).Count -eq 0 -and @(OnRecord).Count -eq 1) ((Leftovers | ForEach-Object Name) -join ' ')
 Check 'study data and Vim settings are byte for byte the same after both' ((Mine) -eq $kept)
 
 Write-Output '== a damaged install is noticed and repaired'
@@ -95,6 +95,9 @@ $r = Run $Install @('-Check')
 Check 'running the installer again repairs both' ($r.Code -eq 0) $r.Out
 
 Write-Output '== with the app open'
+# The open app works on a study folder of its own here: it writes to the one it is given.
+$mine = $env:FORGE_DATA, $env:FORGE_LOCAL
+$env:FORGE_DATA = Join-Path $Work 'open-data'; $env:FORGE_LOCAL = Join-Path $Work 'open-local'
 $app = Start-Process -FilePath $Exe -PassThru
 Start-Sleep -Seconds 15
 $alive = -not $app.HasExited
@@ -111,31 +114,34 @@ if ($alive) {
   $r = Run $Install @('-From', $Next)
   Remove-Item Env:FORGE_UPDATE_RUNNING
   Check 'an update to a later version while it is open goes through' ($r.Code -eq 0 -and $r.Out -match 'Installed Mr. Forge Fire 99\.0\.0') $r.Out
-  Check 'the open app is still running afterwards, and so is its editor' ((-not $app.HasExited) -and @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $Dest 'nvim'), [StringComparison]::OrdinalIgnoreCase) }).Count -ge 1)
-  Check 'the new copy is in place beside it, and Windows lists the later version only' ((Test-Path -LiteralPath $Exe) -and (OnRecord).Count -eq 1 -and (OnRecord)[0].DisplayVersion -eq '99.0.0') ((OnRecord | ForEach-Object DisplayVersion) -join ' ')
+  Check 'the open app is still running afterwards' (-not $app.HasExited)
+  $stillEditing = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $Dest 'nvim'), [StringComparison]::OrdinalIgnoreCase) })
+  Check "and so is its editor (found $($stillEditing.Count))" ($stillEditing.Count -ge 1) (($stillEditing | ForEach-Object Path) -join ' ')
+  Check 'the new copy is in place beside it, and Windows lists the later version only' ((Test-Path -LiteralPath $Exe) -and @(OnRecord).Count -eq 1 -and @(OnRecord)[0].DisplayVersion -eq '99.0.0') ((@(OnRecord) | ForEach-Object DisplayVersion) -join ' ')
   $r = Run $Install @('-Check')
   Check 'and the install passes its check' ($r.Code -eq 0) $r.Out
   Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
   StopApp
   $r = Run $Install @('-From', $Next)
-  Check 'the next install, with the app closed, clears what the update set aside' ($r.Code -eq 0 -and (Leftovers).Count -eq 0) ($r.Out + ((Leftovers | ForEach-Object Name) -join ' '))
+  Check 'the next install, with the app closed, clears what the update set aside' ($r.Code -eq 0 -and @(Leftovers).Count -eq 0) ($r.Out + ((Leftovers | ForEach-Object Name) -join ' '))
   $again = Start-Process -FilePath $Exe -PassThru
   Start-Sleep -Seconds 10
   Check 'the updated app opens' (-not $again.HasExited)
   Stop-Process -Id $again.Id -Force -ErrorAction SilentlyContinue
   StopApp
 }
-if ((OnRecord).Count -ne 1 -or (OnRecord)[0].DisplayVersion -ne '99.0.0') { Run $Install @('-From', $Next) | Out-Null }
+$env:FORGE_DATA, $env:FORGE_LOCAL = $mine
+if (@(OnRecord).Count -ne 1 -or @(OnRecord)[0].DisplayVersion -ne '99.0.0') { Run $Install @('-From', $Next) | Out-Null }
 $before = Tree $Dest
 $r = Run $Install @('-From', $Zip)
 Check 'an older installer over a later version is refused, and says why' ($r.Code -eq 1 -and $r.Out -match 'as it was') $r.Out
-Check 'and what was installed is untouched and still passes its check' ((Tree $Dest) -eq $before -and (Run $Install @('-Check')).Code -eq 0 -and (OnRecord).Count -eq 1)
+Check 'and what was installed is untouched and still passes its check' ((Tree $Dest) -eq $before -and (Run $Install @('-Check')).Code -eq 0 -and @(OnRecord).Count -eq 1)
 Check 'study data and Vim settings are still byte for byte the same' ((Mine) -eq $kept)
 
 Write-Output '== uninstall'
 $r = Run $Uninstall
 Check 'the uninstaller removes the app' ($r.Code -eq 0 -and $r.Out -match 'is uninstalled') $r.Out
-Check 'nothing of the app is left: no folder, no shortcut, nothing listed under installed apps' (-not (Test-Path -LiteralPath $Dest) -and -not (Test-Path -LiteralPath $Shortcut) -and (OnRecord).Count -eq 0)
+Check 'nothing of the app is left: no folder, no shortcut, nothing listed under installed apps' (-not (Test-Path -LiteralPath $Dest) -and -not (Test-Path -LiteralPath $Shortcut) -and @(OnRecord).Count -eq 0)
 $r = Run $Uninstall
 Check 'a second time it finds nothing and is harmless' ($r.Code -eq 0 -and $r.Out -match 'not installed here') $r.Out
 $r = Run $Install @('-Check')

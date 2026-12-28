@@ -67,9 +67,14 @@ $Editor = Join-Path $Dest 'nvim\bin\nvim.exe'
 
 function Say($text) { Write-Output $text }
 function Stop-WithReason($text) { [Console]::Error.WriteLine("Could not install: $text"); exit 1 }
-# What a program prints, or nothing if it did not run.
+# What a program prints, or nothing if it did not run. (Through a pipe: PowerShell then
+# waits for a windowed program to finish, which it otherwise does not.)
 function Get-Answer($file, $arguments) {
-  try { $out = & $file @arguments 2>$null; if ($LASTEXITCODE -ne 0) { return $null }; return (($out | Out-String).Trim()) } catch { return $null }
+  try {
+    $out = (& $file @arguments 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
+    return $out
+  } catch { return $null }
 }
 function Test-WebView {
   foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',

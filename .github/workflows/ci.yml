@@ -196,7 +196,8 @@ jobs:
           FORGE_TEST_NEXT: "1"
         run: |
           scripts/package-windows.ps1
-          $v = & dist/mr-forge-fire/mr_forge_fire.exe --version
+          # Through a pipe, so that PowerShell waits for the windowed program's answer.
+          $v = (& dist/mr-forge-fire/mr_forge_fire.exe --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $v) { throw "the bundled app does not answer" }
           Write-Output "bundled: $v"
       - name: From nothing to a studied chapter
