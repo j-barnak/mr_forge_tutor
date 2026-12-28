@@ -50,6 +50,10 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/verify", "", "Check that nothing is lost: every chapter, every kept version against its checksum, backups, sync"),
     ("/vimrc", "", "Edit your Vim settings; saving applies them to every editor"),
     ("/todo", "[something to do]", "Your to-do list in a pane; with words, adds them as an item (Alt+9)"),
+    ("/confusions", "[what confuses you]", "What confuses you about this chapter, in a pane; with words, writes one down (Alt+8)"),
+    ("/resolve", "<number> <what settles it>", "Settle a confusion in your own words; it comes back later as a topic"),
+    ("/park", "<number>", "Set a confusion aside on purpose: it stays listed but no longer counts as open"),
+    ("/reopen", "<number>", "A confusion that was settled or parked is open again"),
     ("/home", "", "The Home page: all chapters on top, the tutor below"),
     ("/open", "[chapter]", "Switch chapter (no name: pick from the list)"),
     ("/new", "<title>", "Create a chapter"),
@@ -84,7 +88,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
 ];
 
 const KEYS_HELP: &str = "**Keys** (Alt layer; everything else goes to Vim)\n\n\
-`Alt+1` topics · `Alt+2` answer · `Alt+3` tutor prompt · `Alt+4` excerpt · `Alt+5` cards · `Alt+6` goals · `Alt+7` today\n\n\
+`Alt+1` topics · `Alt+2` answer · `Alt+3` tutor prompt · `Alt+4` excerpt · `Alt+5` cards · `Alt+6` goals · `Alt+7` today · `Alt+8` confusions · `Alt+9` to do\n\n\
 `Ctrl+h` `Ctrl+j` `Ctrl+k` `Ctrl+l` move between panes (from Vim normal mode and from lists; `Alt+` the same letters works everywhere) · `Alt+o` previous pane · `Alt+q` close side pane · `Alt+z` focus one pane\n\n\
 `Alt+0` chapters · `Alt+b` previous chapter · `Alt+m` write topics beside the book / back · `Alt+w` save as work in progress · `Alt+f` finish the chapter\n\n\
 `Alt+Enter` submit the answer (in Cards: send the card) · `Alt+n` /next · `Alt+d` /drill · `Alt+x` /drill-code · `Alt+r` /review · `Alt+c` /card · `Alt+t` /today\n\n\
@@ -187,7 +191,7 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
 }
 
 /// Names `run` also answers to, beside the ones in `COMMANDS`.
-const ALIASES: &[&str] = &["/retrieval-practice", "/go", "/close", "/edit", "/chapter", "/discard", "/cards", "/exit"];
+const ALIASES: &[&str] = &["/retrieval-practice", "/go", "/close", "/edit", "/chapter", "/discard", "/cards", "/exit", "/stuck", "/confused", "/settle"];
 
 /// What Enter does with a line typed at the prompt.
 #[derive(Debug, PartialEq, Eq)]
@@ -370,6 +374,8 @@ fn context(app: App, card: &Card) -> Context {
         topic: card.item.clone(),
         history,
         form: String::new(),
+        // What the learner says still confuses them here: the tutor aims at it and points to the text.
+        open_confusions: std::fs::read_to_string(ws.confusions(&card.chapter)).map_or_else(|_| Vec::new(), |t| forge_core::confusions::open(&t)),
     }
 }
 
@@ -1144,6 +1150,14 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
             }
         }
     }
+    // The confusions pane holds the outgoing chapter's file: it is saved, then let go of,
+    // so nothing written for one chapter can ever land in another's.
+    if let Some(c) = App::live(app.ed_confusions) {
+        if let Err(e) = c.save_checked().await {
+            app.error(&format!("Could not save the confusions of this chapter, so it stays open and nothing was switched. ({e})"));
+            return false;
+        }
+    }
     if let Some(old) = &old {
         app.keep_history(old, "saved");
         app.sync_mastery(old);
@@ -1158,6 +1172,10 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
             app.error(&format!("Could not open that chapter; you are still in the one you were in. ({e})"));
             return false;
         }
+    }
+    // The confusions pane goes with the chapter: its editor now holds the new chapter's file.
+    if !point_confusions(app, slug).await {
+        return false;
     }
     let (mut chapter, mut prev) = (app.chapter, app.prev_chapter);
     prev.set(old);
@@ -1295,6 +1313,13 @@ async fn cmd_status(app: App, wip: bool) {
     app.say(&changed.map_or_else(|| format!("Finished · {n} topics in rotation"), |summary| format!("Finished · {n} topics in rotation · {}", summary.trim_start_matches("Topics: "))));
     if let Some(advice) = method_advice(app, &chapter) {
         app.note(&advice);
+    }
+    let open = app.open_confusions(&chapter);
+    if open > 0 {
+        app.note(&format!(
+            "Finished, with {} still open. The chapter keeps its mark until they are settled or parked: `Alt+8` shows them, `/resolve <number> <what settles it>` settles one, `/park <number>` sets one aside.",
+            if open == 1 { "1 confusion".to_string() } else { format!("{open} confusions") }
+        ));
     }
 }
 
@@ -2042,6 +2067,12 @@ fn leave_chapter(app: App) {
     app.apply_layout(Layout::Study);
     chapter.set(None);
     ed.set(None);
+    let (mut ed_confusions, mut held) = (app.ed_confusions, app.confusions_text);
+    ed_confusions.set(None);
+    held.set(String::new());
+    if *app.side.peek() == Some(Pane::Confusions) {
+        app.close_side();
+    }
     Local::set("chapter", "");
     let mut v = app.version;
     *v.write() += 1;
@@ -2064,6 +2095,11 @@ pub async fn remove_chapter(app: App, chapter: &str) {
     }
     let title = app.title(chapter);
     if app.chapter.peek().as_deref() == Some(chapter) {
+        if let Some(c) = App::live(app.ed_confusions) {
+            if let Err(e) = c.save_checked().await {
+                return app.error(&format!("Could not save the confusions of this chapter, so it was not deleted. ({e})"));
+            }
+        }
         // What is on screen goes to disk first; if that fails nothing is deleted.
         let excerpt_open = *app.excerpt_edit.peek() && *app.side.peek() == Some(Pane::Excerpt);
         for (ed, what) in [(app.ed_left, "topics"), (app.ed_excerpt, "text")] {
@@ -2852,7 +2888,30 @@ async fn do_sync_now(app: App, announce: bool) {
                     app.note("Your to-do list was changed on this computer and on another. The two are now one list: every item of both, and anything ticked on either is ticked.");
                 }
             }
-            let texts: Vec<&(String, String)> = report.kept.iter().filter(|(path, _)| path != forge_core::vimrc::NAME && path != forge_core::todo::NAME).collect();
+            // Confusions written for the same chapter on both: one list, every line of both,
+            // and each confusion as far along as either computer took it.
+            let confusions_file = format!("/{}", forge_core::confusions::NAME);
+            let mut merged_confusions = 0;
+            for (file, theirs) in report.kept.iter().filter(|(path, _)| path.ends_with(&confusions_file)) {
+                let path = app.ws.peek().root.join(file);
+                let ours = std::fs::read_to_string(&path).unwrap_or_default();
+                let merged = forge_core::confusions::merge(&ours, theirs);
+                let _ = app.history().keep(file, theirs, "other computer", Utc::now());
+                if merged != ours && write_atomic(&path, &merged).is_ok() {
+                    let _ = app.history().keep(file, &merged, "both computers", Utc::now());
+                    merged_confusions += 1;
+                }
+            }
+            if merged_confusions > 0 {
+                if let Some(c) = App::live(app.ed_confusions) {
+                    let _ = c.reload().await;
+                }
+                let mut dirty = app.dirty;
+                *dirty.write() += 1;
+                app.refresh_confused();
+                app.note("Confusions were written for the same chapter on this computer and on another. They are now one list: every line of both, and each confusion as far along as either took it.");
+            }
+            let texts: Vec<&(String, String)> = report.kept.iter().filter(|(path, _)| path != forge_core::vimrc::NAME && path != forge_core::todo::NAME && !path.ends_with(&confusions_file)).collect();
             for (path, theirs) in &texts {
                 let _ = app.history().keep(path, theirs, "other computer", Utc::now());
             }
@@ -3584,6 +3643,10 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/wip" | "/done" => cmd_status(app, cmd == "/wip").await,
         "/history" => cmd_history(app, arg).await,
         "/todo" => cmd_todo(app, arg).await,
+        "/stuck" | "/confusions" | "/confused" => cmd_stuck(app, arg).await,
+        "/resolve" | "/settle" => cmd_settle(app, arg, forge_core::confusions::Status::Resolved).await,
+        "/park" => cmd_settle(app, arg, forge_core::confusions::Status::Parked).await,
+        "/reopen" => cmd_settle(app, arg, forge_core::confusions::Status::Open).await,
         "/vimrc" => {
             crate::nvim::ensure_vimrc();
             app.set_layout(Layout::Study);
@@ -3823,6 +3886,7 @@ pub fn handle_key(app: App, key: &str) {
         "6" => app.focus(Pane::Goals),
         "7" => app.focus(Pane::Today),
         "9" => run_quiet(app, "/todo".into()),
+        "8" => run_quiet(app, "/confusions".into()),
         "0" => app.go_home(),
         "m" => run_quiet(app, if *app.layout.peek() == Layout::Mastery { "/study".into() } else { "/mastery".into() }),
         "w" => run_quiet(app, "/wip".into()),
@@ -4004,6 +4068,214 @@ vim.api.nvim_create_autocmd('BufEnter', { callback = setup })
 setup()
 ";
 
+/// Keys of the Confusions pane: Enter moves the confusion the cursor is in one step on
+/// (open, settled, parked, open again). Writing is plain Vim, so a confusion can run as
+/// deep as it needs; only a bullet at the left edge starts a new one.
+pub const CONFUSIONS_LUA: &str = r"
+local function step()
+  local last = vim.api.nvim_win_get_cursor(0)[1]
+  local lines = vim.api.nvim_buf_get_lines(0, 0, last, false)
+  local at, code = nil, false
+  for i, line in ipairs(lines) do
+    local fence = line:match('^%s*```') ~= nil
+    if not code and not fence and (line:match('^[-*] ') or line == '-') then at = i end
+    if fence then code = not code end
+  end
+  if not at then return end
+  local line = lines[at]
+  local new
+  if line:match('^[-*] %[ ?%]') then new = line:gsub('^([-*] )%[ ?%]', '%1[x]', 1)
+  elseif line:match('^[-*] %[[xX]%]') then new = line:gsub('^([-*] )%[[xX]%]', '%1[~]', 1)
+  elseif line:match('^[-*] %[~%]') then new = line:gsub('^([-*] )%[~%]', '%1[ ]', 1)
+  elseif line == '-' then return
+  else new = line:gsub('^([-*]) ', '%1 [x] ', 1) end
+  vim.api.nvim_buf_set_lines(0, at - 1, at, false, { new })
+end
+local function setup()
+  vim.keymap.set('n', '<CR>', step, { buffer = true, silent = true })
+end
+vim.api.nvim_create_autocmd('BufEnter', { callback = setup })
+setup()
+";
+
+/// Point the confusions editor, if it is running, at a chapter's file. Saved first, so
+/// what was written stays with the chapter it was written for. False if it could not be done.
+pub async fn point_confusions(app: App, chapter: &str) -> bool {
+    let file = app.ws.peek().confusions(chapter);
+    if let Some(c) = App::live(app.ed_confusions) {
+        if !file.exists() {
+            let _ = write_atomic(&file, "");
+        }
+        if c.file() != file {
+            // (Opening another file saves the one that is open first.)
+            if let Err(e) = c.open_checked(&file).await {
+                app.error(&format!("Could not open that chapter's confusions; you are still in the chapter you were in. ({e})"));
+                return false;
+            }
+        }
+    }
+    let mut held = app.confusions_text;
+    held.set(std::fs::read_to_string(&file).unwrap_or_default());
+    true
+}
+
+/// The open chapter's confusions as they stand now: the editor's text if the pane is open, else the file.
+async fn confusions_now(app: App, chapter: &str) -> String {
+    if app.chapter.peek().as_deref() == Some(chapter) {
+        if let Some(c) = App::live(app.ed_confusions) {
+            if let Ok(text) = c.text().await {
+                return text;
+            }
+        }
+    }
+    std::fs::read_to_string(app.ws.peek().confusions(chapter)).unwrap_or_default()
+}
+
+/// Write a chapter's confusions, through the editor when the pane is open. What was
+/// there before is in the history first.
+async fn write_confusions(app: App, chapter: &str, text: &str, note: &str) -> bool {
+    let path = app.ws.peek().confusions(chapter);
+    let name = crate::app::confusions_name(chapter);
+    if let Ok(before) = std::fs::read_to_string(&path) {
+        let _ = app.history().keep(&name, &before, &format!("before {note}"), Utc::now());
+    }
+    let live = if app.chapter.peek().as_deref() == Some(chapter) { App::live(app.ed_confusions) } else { None };
+    // The command that asked for this says what happened; the save it causes says nothing over it.
+    let mut quiet = app.confusions_quiet;
+    quiet.set(true);
+    spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        quiet.set(false);
+    });
+    let through_editor = match &live {
+        Some(c) => c.set_text(text).await.is_ok() && c.save_checked().await.is_ok(),
+        None => false,
+    };
+    if !through_editor {
+        if let Err(e) = write_atomic(&path, text) {
+            app.error(&format!("Could not save the confusions, so nothing was changed: {e:#}"));
+            return false;
+        }
+        if let Some(c) = &live {
+            let _ = c.reload().await;
+        }
+    }
+    let _ = app.history().keep(&name, text, note, Utc::now());
+    if app.chapter.peek().as_deref() == Some(chapter) {
+        let mut held = app.confusions_text;
+        held.set(text.to_string());
+    }
+    app.refresh_confused();
+    let (mut v, mut dirty) = (app.version, app.dirty);
+    *v.write() += 1;
+    *dirty.write() += 1;
+    sync_after_save(app);
+    true
+}
+
+/// `/confusions` opens the chapter's confusions; `/confusions <words>` writes one down first.
+/// The file sits beside the chapter's topics and text, so it syncs, is in every
+/// export and backup, and has its history.
+async fn cmd_stuck(app: App, arg: &str) {
+    let Some(chapter) = chapter_or_note(app) else { return };
+    let path = app.ws.peek().confusions(&chapter);
+    if !path.exists() {
+        if let Err(e) = write_atomic(&path, "") {
+            return app.error(&format!("Could not start the confusions of this chapter: {e:#}"));
+        }
+    }
+    let words = arg.trim();
+    if !words.is_empty() {
+        let now = confusions_now(app, &chapter).await;
+        let new = forge_core::confusions::add(&now, words);
+        if !write_confusions(app, &chapter, &new, "confusion written down").await {
+            return;
+        }
+        let open = forge_core::confusions::counts(&new).0;
+        app.say(&format!("Written down · {open} open in {} · the tutor aims at them and points you to the text", app.title(&chapter)));
+    }
+    app.focus(Pane::Confusions);
+}
+
+/// The confusions of a chapter, numbered as `/resolve`, `/park` and `/reopen` count them.
+fn confusions_listed(text: &str) -> String {
+    use forge_core::confusions::Status;
+    forge_core::confusions::parse(text)
+        .iter()
+        .filter(|i| !(i.head.is_empty() && i.body.iter().all(|l| l.trim().is_empty())))
+        .enumerate()
+        .map(|(n, i)| format!("{}. {} {}", n + 1, match i.status { Status::Open => "open ·", Status::Parked => "parked ·", Status::Resolved => "settled ·" }, i.head))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `/resolve <n> <what settles it>`, `/park <n>`, `/reopen <n>`. Settling takes the
+/// learner's own words, and the confusion then joins the chapter's topics so it is
+/// asked again: what was worked out once is kept by being retrieved.
+async fn cmd_settle(app: App, arg: &str, to: forge_core::confusions::Status) {
+    use forge_core::confusions::{self, Status};
+    let Some(chapter) = chapter_or_note(app) else { return };
+    let now = confusions_now(app, &chapter).await;
+    let items: Vec<confusions::Item> = confusions::parse(&now).into_iter().filter(|i| !(i.head.is_empty() && i.body.iter().all(|l| l.trim().is_empty()))).collect();
+    let verb = match to {
+        Status::Resolved => "/resolve",
+        Status::Parked => "/park",
+        Status::Open => "/reopen",
+    };
+    if items.is_empty() {
+        return app.note("This chapter has no confusions written down. `/confusions <what confuses you>` writes one; `Alt+8` opens the pane.");
+    }
+    let mut words = arg.trim().splitn(2, char::is_whitespace);
+    let first = words.next().unwrap_or_default();
+    let (n, rest) = first.parse::<usize>().map_or_else(
+        |_| {
+            // With no number, the only one it can be: the single confusion not yet in that state.
+            let can: Vec<usize> = items.iter().enumerate().filter(|(_, i)| i.status != to).map(|(k, _)| k + 1).collect();
+            (if can.len() == 1 { Some(can[0]) } else { None }, arg.trim().to_string())
+        },
+        |n| (Some(n), words.next().unwrap_or_default().trim().to_string()),
+    );
+    let Some(n) = n.filter(|n| (1..=items.len()).contains(n)) else {
+        return app.note(&format!("Which one? `{verb} <number>`:\n\n{}", confusions_listed(&now)));
+    };
+    let item = &items[n - 1];
+    if item.status == to {
+        return app.say(&format!("“{}” is already {}", item.head, match to { Status::Resolved => "settled", Status::Parked => "parked", Status::Open => "open" }));
+    }
+    let new = match to {
+        Status::Resolved => {
+            if rest.is_empty() {
+                return app.note(&format!("Say what settles it, in your own words: `/resolve {n} <what settles it>`. Writing it out is what makes it stick; a tick alone does not.\n\n“{}”", item.head));
+            }
+            confusions::resolve(&now, n, &rest)
+        }
+        _ => confusions::set(&now, n, to),
+    };
+    let Some(new) = new else { return app.error("That confusion could not be changed; nothing was written.") };
+    if !write_confusions(app, &chapter, &new, match to { Status::Resolved => "confusion settled", Status::Parked => "confusion parked", Status::Open => "confusion reopened" }).await {
+        return;
+    }
+    let open = confusions::counts(&new).0;
+    let left = if open == 0 { "none left open".to_string() } else { format!("{open} still open") };
+    match to {
+        Status::Parked => app.say(&format!("Parked · {left} · /reopen {n} brings it back")),
+        Status::Open => app.say(&format!("Open again · {left}")),
+        Status::Resolved => {
+            // It becomes a topic, so it is asked again and graded against the text like any other.
+            let topics = topics_now(app, &chapter).await;
+            let added = match forge_core::mastery::add_topic(&topics, &confusions::as_topic(&item.head)) {
+                Some(with) => write_topics(app, &chapter, &with, "topic from a settled confusion").await,
+                None => false,
+            };
+            app.say(&if added {
+                format!("Settled · {left} · it is now a topic, so it is asked again later · delete that line in Topics if you would rather not")
+            } else {
+                format!("Settled · {left}")
+            });
+        }
+    }
+}
+
 /// `/todo` opens the list; `/todo <words>` adds an item first. The list is a file of its
 /// own in the study folder, so it syncs and is in every export and backup.
 async fn cmd_todo(app: App, arg: &str) {
@@ -4125,10 +4397,17 @@ pub fn here(app: App) -> String {
     match focus {
         Pane::Home => add("In the list", "`j` `k` move · `Enter` opens · `a` chapter · `s` section · `B` book · `m` move · `r` rename · `d` delete · `u` takes back · right-click or drag"),
         Pane::Cards => add("Cards", "`/card` from this topic · `Alt+v` vets · `Alt+Enter` sends to Anki · `Alt+5` list"),
+        Pane::Confusions => add("Your confusions about this chapter", "write each as a bullet, with as much under it as you like · `Enter` moves one on: open, settled, parked · `:w` saves and syncs · `/resolve <number> <what settles it>` settles one in your own words and brings it back later as a topic · `/park <number>` sets one aside"),
         Pane::Todo => add("The to-do list", "`Enter` ticks a line · `o` starts the next item · `:w` saves and syncs · `:q` closes the pane · `/todo <words>` adds from anywhere"),
         Pane::Mastery | Pane::Excerpt | Pane::Answer | Pane::Vimrc => add("In this editor", "Vim as usual · `:w` saves and syncs · `:q` never loses the pane or the text"),
         Pane::Tutor => add("At the prompt", "`/` then `Tab` completes a command · `Alt+p` lists them all"),
         Pane::Goals | Pane::Today => add("This side pane", "`Alt+q` or `:q` closes it"),
+    }
+    if let Some(c) = app.chapter.peek().as_ref() {
+        let open = app.open_confusions(c);
+        if open > 0 && focus != Pane::Confusions {
+            add(if open == 1 { "1 confusion is open here" } else { "Confusions are open here" }, "`Alt+8` shows them · `/resolve <number> <what settles it>` · `/park <number>`");
+        }
     }
     add("Move", "`Ctrl+h` `j` `k` `l` between panes · `Alt+z` zooms one · `Alt+;` every key · `/help` everything");
     if !app.undo.peek().is_empty() {

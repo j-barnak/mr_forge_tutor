@@ -12,7 +12,7 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
   const ctrl = (k) => key(k, { ctrlKey: true });
   const esc = async () => { key("Escape"); await wait(60); key("Escape"); await wait(120); };
   const ex = async (cmd, pause = 300) => { await keys(":" + cmd); key("Enter"); await wait(pause); };
-  const EDITORS = { "ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-todo": "todo" };
+  const EDITORS = { "ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-todo": "todo", "ed-confusions": "confusions" };
   const inEditor = () => EDITORS[(document.activeElement || {}).id];
   const closePalette = async () => { for (let i = 0; i < 3 && $(".palette"); i++) { key("Escape"); await wait(200); } };
   const say = async (text, pause = 700) => { await closePalette(); await prompt(text, pause); };
@@ -75,8 +75,8 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
     [3, "text", async () => { await say("/text", 700); }],
     [2, "excerpt", async () => { await say("/excerpt", 600); }],
     [3, "study", async () => { await say("/study", 500); }],
-    [2, "side pane", async () => { const c = one(["/goals", "/today", "/anki", "/vimrc", "/home", "/todo", "/chapters"]); await say(c, 800); return c; }],
-    [8, "alt key", async () => { await closePalette(); const k = one(["1", "2", "3", "4", "5", "6", "7", "0", "m", "h", "l", "j", "k", "o", "q", "z", "b", "9", ".", "?"]); alt(k); await wait(600); return k; }],
+    [2, "side pane", async () => { const c = one(["/goals", "/today", "/anki", "/vimrc", "/home", "/todo", "/chapters", "/confusions"]); await say(c, 800); return c; }],
+    [8, "alt key", async () => { await closePalette(); const k = one(["1", "2", "3", "4", "5", "6", "7", "0", "m", "h", "l", "j", "k", "o", "q", "z", "b", "9", "8", ".", "?"]); alt(k); await wait(600); return k; }],
     [3, "ctrl key", async () => { const k = one(["h", "j", "k", "l"]); if (inEditor()) await esc(); ctrl(k); await wait(400); return k; }],
     [1, "palette", async () => { alt("p"); await wait(400); if (rnd() < 0.5) { key("Escape"); await wait(250); } }],
     [2, "escape", async () => { key("Escape"); await wait(250); }],
@@ -220,6 +220,22 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
       if (what === 3) { const t = `F${seed} typed ${i}`; await keys("Go" + t); await esc(); await ex("w", 900); return { todoAdded: t }; }
       await ex(one(["q", "wq", "x", "close"]), 800);
       return "closed";
+    }],
+    [5, "confusions", async (i) => {
+      // Everything that can be done with a chapter's confusions, from the prompt and in the pane.
+      const what = int(9), n = 1 + int(4);
+      if (what === 0) { await say("/confusions", 900); return "opened"; }
+      if (what === 1 || what === 2) { const t = `F${seed}conf${i}q`; await say(`/confusions ${t} why`, 1300); return { confAdded: t }; }
+      if (what === 3) { await say(`/resolve ${n} because F${seed}why${i}`, 1300); return `resolve ${n}`; }
+      if (what === 4) { await say(one([`/park ${n}`, `/reopen ${n}`, "/resolve", "/park", `/resolve ${n}`]), 1100); return "status"; }
+      await closePalette(); alt("8"); await wait(1000);
+      if (inEditor() !== "confusions") return "the pane did not take the keyboard (no chapter open, or a list has it)";
+      await esc();
+      if (what === 5) { const t = `F${seed}typed${i}q`; await keys("Go"); key("Escape"); await wait(80); await keys("0DA- " + t + " typed"); await esc(); await ex("w", 1100); return { confTyped: t }; }
+      if (what === 6) { await keys(one(["gg", "G", "ggj"])); key("Enter"); await wait(250); await ex("w", 900); return "moved one on"; }
+      if (what === 7) { await keys("Go  deeper F" + seed + "d" + i); await esc(); return "wrote deeper, not saved"; }
+      await ex(one(["q", "wq", "x", "close", "q!", "w"]), 800);
+      return "way out";
     }],
     [4, "tutor pane", async () => {
       // Every way of studying, of leaving it, and of asking where one is, in any order.

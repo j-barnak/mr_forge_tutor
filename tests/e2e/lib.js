@@ -29,6 +29,8 @@ window.forgeFlow = async (body) => {
     mastery: grid("ed-mastery"),
     vimrc: grid("ed-vimrc"),
     todo: grid("ed-todo"),
+    confusions: grid("ed-confusions"),
+    confusedRows: [...document.querySelectorAll(".home-list .row")].filter((r) => r.querySelector(".confused")).map((r) => r.querySelector(".t").textContent + ": " + r.querySelector(".confused").textContent),
     fatal: $("#fatal") ? $("#fatal").innerText : "",
     cards: grid("ed-cards"),
     slash: [...document.querySelectorAll(".slash > div")].map((d) => (d.classList.contains("on") ? "> " : "") + d.innerText.replace(/\s+/g, " ").trim()),

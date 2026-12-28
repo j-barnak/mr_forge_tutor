@@ -46,7 +46,7 @@ fn PaneBox(pane: Pane, n: u8, title: String, right: String, class: Option<String
                 }
             },
             div { class: "pane-head",
-                span { class: "n", "{n}" }
+                if n < 10 { span { class: "n", "{n}" } }
                 span { class: "name", "{title}" }
                 span { class: "right", "{right}" }
             }
@@ -78,6 +78,13 @@ fn LeftPane() -> Element {
                 (format!("Topics · {}", app.title(c)), format!("{proven} of {} proven", topics.len()))
             }
         }
+    };
+    // Open confusions are said on the chapter itself, whatever else is true of it.
+    let open = chapter.as_ref().map_or(0, |c| (app.confused)().get(c).copied().unwrap_or(0));
+    let right = match open {
+        0 => right,
+        1 => format!("1 confusion open (Alt+8) · {right}"),
+        n => format!("{n} confusions open (Alt+8) · {right}"),
     };
     drop(state);
     rsx! {
@@ -218,6 +225,68 @@ fn TodoView() -> Element {
                 if !auto {
                     let (open, done) = forge_core::todo::counts(&app.todo_text.peek());
                     app.say(&format!("To-do list saved · {open} open, {done} done"));
+                    session::sync_after_save(app);
+                }
+            },
+            on_problem: move |text: String| editor_problem(app, &text),
+            on_mode: move |m: String| {
+                let mut mode = app.mode;
+                mode.set(m);
+            },
+            on_command: move |cmd: String| session::run(app, format!("/{}", cmd.trim_start_matches('/'))),
+        }
+    }
+}
+
+/// What confuses the learner about the open chapter, written in depth. One file
+/// for each chapter; the pane follows the chapter that is open.
+#[component]
+fn ConfusionsView() -> Element {
+    let app = use_context::<App>();
+    let Some(slug) = (app.chapter)() else {
+        return rsx! { div { id: "ed-confusions", class: "pane-body side-body", tabindex: "0", div { class: "empty", "No chapter open. Confusions belong to a chapter: open one first." } } };
+    };
+    let file = app.ws.peek().confusions(&slug);
+    if !file.exists() {
+        let _ = forge_core::safe::write_atomic(&file, "");
+    }
+    // However the chapter came to change, the pane ends up holding that chapter's file.
+    use_effect(use_reactive!(|slug| {
+        spawn(async move {
+            session::point_confusions(app, &slug).await;
+        });
+    }));
+    rsx! {
+        NvimPane {
+            id: "ed-confusions",
+            file,
+            on_ready: move |c: NvimClient| {
+                let mut ed = app.ed_confusions;
+                ed.set(Some(c.clone()));
+                let keys = c.clone();
+                spawn(async move {
+                    // Enter moves the confusion under the cursor on: open, settled, parked.
+                    let _ = keys.lua(session::CONFUSIONS_LUA, vec![]).await;
+                });
+                spawn(theme_editor(c, app.cfg.peek().theme.clone()));
+            },
+            on_text: move |text: String| {
+                let mut held = app.confusions_text;
+                held.set(text);
+            },
+            on_saved: move |auto: bool| {
+                let (mut dirty, mut version) = (app.dirty, app.version);
+                *dirty.write() += 1;
+                app.refresh_confused();
+                *version.write() += 1;
+                if !auto {
+                    if let Ok(text) = std::fs::read_to_string(app.ws.peek().confusions(&slug)) {
+                        let _ = app.history().keep(&crate::app::confusions_name(&slug), &text, "saved", chrono::Utc::now());
+                    }
+                    let (open, parked, settled) = forge_core::confusions::counts(&app.confusions_text.peek());
+                    if !*app.confusions_quiet.peek() {
+                        app.say(&format!("Confusions saved · {open} open, {parked} parked, {settled} settled"));
+                    }
                     session::sync_after_save(app);
                 }
             },
@@ -1429,6 +1498,8 @@ struct HomeRow {
     due: usize,
     made: usize,
     badge: String,
+    /// Confusions still open in this chapter.
+    confused: usize,
 }
 
 /// A name being typed on Home.
@@ -1610,6 +1681,7 @@ fn HomeView() -> Element {
         let made = all_cards.iter().filter(|c| session::card_chapter(c) == Some(slug)).count();
         (n, proven, due, made, badge)
     };
+    let confused = (app.confused)();
     let mut rows: Vec<HomeRow> = forge_core::tree::rows(&state, &titled)
         .into_iter()
         .map(|r| {
@@ -1620,9 +1692,10 @@ fn HomeView() -> Element {
                 item: if r.kind == Kind::Unfiled { String::new() } else { r.item() },
                 wip: r.kind == Kind::Chapter && state.wip.contains(&r.slug),
                 path: r.path,
-                slug: r.slug,
                 name: r.name,
                 depth: r.depth,
+                confused: confused.get(&r.slug).copied().unwrap_or(0),
+                slug: r.slug,
                 n, proven, due, made, badge,
             }
         })
@@ -1656,14 +1729,14 @@ fn HomeView() -> Element {
     } else if let Some(c) = current.as_ref().filter(|c| titled.iter().any(|(s, _)| s == *c)) {
         // The chapter you were in, first: one Enter picks it up.
         let (n, proven, due, made, badge) = stat(c);
-        rows.insert(0, HomeRow { kind: 0, wip: state.wip.contains(c), item: String::new(), path: state.place_of(c).to_string(), slug: c.clone(), name: app.title(c), depth: 0, n, proven, due, made, badge });
+        rows.insert(0, HomeRow { kind: 0, wip: state.wip.contains(c), item: String::new(), path: state.place_of(c).to_string(), slug: c.clone(), name: app.title(c), depth: 0, n, proven, due, made, badge, confused: confused.get(c).copied().unwrap_or(0) });
     }
     if needle.is_empty() {
         // Chapters still being written, together in one place near the top: each is also where it belongs in its book.
         let mut writing: Vec<HomeRow> = rows.iter().filter(|r| r.kind == 3 && r.wip).cloned().map(|r| HomeRow { kind: 6, item: String::new(), depth: 1, ..r }).collect();
         if !writing.is_empty() {
             let at = usize::from(rows.first().is_some_and(|r| r.kind == 0));
-            let head = HomeRow { kind: 5, wip: false, item: String::new(), path: String::new(), slug: String::new(), name: "In progress".to_string(), depth: 0, n: writing.len(), proven: 0, due: 0, made: 0, badge: String::new() };
+            let head = HomeRow { kind: 5, wip: false, item: String::new(), path: String::new(), slug: String::new(), name: "In progress".to_string(), depth: 0, n: writing.len(), proven: 0, due: 0, made: 0, badge: String::new(), confused: 0 };
             writing.insert(0, head);
             rows.splice(at..at, writing);
         }
@@ -1850,6 +1923,7 @@ fn HomeView() -> Element {
                         },
                         if row.kind == 0 { span { class: "w", "Continue" } }
                         if row.wip { span { class: "emblem", title: "Work in progress: its topics are not asked yet", "WIP" } }
+                        if row.confused > 0 { span { class: "confused", title: "Confusions you wrote down that are still open (Alt+8)", if row.confused == 1 { "1 CONFUSION" } else { "{row.confused} CONFUSIONS" } } }
                         span { class: "t", "{row.name}" }
                         if row.kind == 5 { span { class: "w", "{row.n}" } }
                         if row.kind == 3 && Some(&row.slug) == current.as_ref() { span { class: "w", "open" } }
@@ -1923,7 +1997,8 @@ fn SidePane(pane: Pane) -> Element {
         Pane::Cards => 5,
         Pane::Goals => 6,
         Pane::Home => 0,
-        Pane::Vimrc => 8,
+        Pane::Confusions => 8,
+        Pane::Vimrc => u8::MAX,
         Pane::Todo => 9,
         _ => 7,
     };
@@ -1943,6 +2018,10 @@ fn SidePane(pane: Pane) -> Element {
             let (open, done) = forge_core::todo::counts(&app.todo_text.read());
             format!("{open} open · {done} done · Enter ticks · :w saves")
         }
+        Pane::Confusions => {
+            let (open, parked, settled) = forge_core::confusions::counts(&app.confusions_text.read());
+            format!("{open} open · {parked} parked · {settled} settled · Enter moves one on · :w saves")
+        }
         _ => String::new(),
     };
     let title = pane.name().to_string();
@@ -1955,6 +2034,7 @@ fn SidePane(pane: Pane) -> Element {
                 Pane::Home => rsx! { HomeView {} },
                 Pane::Vimrc => rsx! { VimrcView {} },
                 Pane::Todo => rsx! { TodoView {} },
+                Pane::Confusions => rsx! { ConfusionsView {} },
                 _ => rsx! { TodayView {} },
             }
         }
@@ -1966,7 +2046,7 @@ fn StatusLine() -> Element {
     let app = use_context::<App>();
     let focus = (app.focus)();
     let editing_excerpt = focus == Pane::Excerpt && (app.excerpt_edit)();
-    let mode = if editing_excerpt || matches!(focus, Pane::Mastery | Pane::Answer | Pane::Cards | Pane::Vimrc | Pane::Todo) {
+    let mode = if editing_excerpt || matches!(focus, Pane::Mastery | Pane::Answer | Pane::Cards | Pane::Vimrc | Pane::Todo | Pane::Confusions) {
         match (app.mode)().as_str() {
             "insert" => "INSERT".to_string(),
             "visual" => "VISUAL".to_string(),

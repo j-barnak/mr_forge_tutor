@@ -300,6 +300,55 @@ pub fn remove_labels(text: &str, remove: &[String]) -> (String, Vec<String>) {
     (with_labels(text, &keep), out)
 }
 
+/// The topics with one more topic, written as the bullet `bullet` (`- words`).
+///
+/// It goes at the end when that makes it a topic; when the file ends in the
+/// goals, it goes in front of them. Every topic and goal already there is left
+/// as it was. `None` when the bullet would not be one topic, or no place works.
+#[must_use]
+pub fn add_topic(text: &str, bullet: &str) -> Option<String> {
+    let bullet = bullet.trim_end();
+    if !bullet.starts_with("- ") || bullet.contains('\n') {
+        return None;
+    }
+    let before = parse(text);
+    let works = |new: &str| {
+        let after = parse(new);
+        let same = |a: &[Topic], b: &[Topic]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.text == y.text && x.tags == y.tags);
+        same(&after.goals, &before.goals)
+            && after.tags == before.tags
+            && after.labels == before.labels
+            && after.status == before.status
+            && after.topics.len() == before.topics.len() + 1
+            && before.topics.iter().all(|t| after.topics.iter().any(|a| a.text == t.text && a.tags == t.tags))
+    };
+    let mut at_end = text.trim_end_matches('\n').to_string();
+    if !at_end.is_empty() {
+        at_end.push('\n');
+    }
+    at_end.push_str(bullet);
+    at_end.push('\n');
+    if works(&at_end) {
+        return Some(at_end);
+    }
+    // In front of a heading, last heading first: the nearest place above the goals that is among the topics.
+    let lines: Vec<&str> = text.lines().collect();
+    for i in (0..lines.len()).rev().filter(|i| lines[*i].starts_with('#')) {
+        let mut new: Vec<&str> = lines[..i].to_vec();
+        while new.last().is_some_and(|l| l.trim().is_empty()) {
+            new.pop();
+        }
+        new.push(bullet);
+        new.push("");
+        new.extend(&lines[i..]);
+        let candidate = new.join("\n") + "\n";
+        if works(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// The topics text filed under `path`: its most specific tag is replaced, the
 /// others stay. An empty path leaves the chapter untagged.
 pub fn with_place(text: &str, path: &str) -> String {
@@ -635,6 +684,67 @@ mod tests {
                         want.push(format!("{pad}```"));
                     }
                     prop_assert_eq!(topic.text.lines().map(str::to_string).collect::<Vec<_>>(), want, "the code is not in the question as written");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_topic_is_added_among_the_topics_wherever_the_file_ends() {
+        assert_eq!(add_topic("", "- New?").unwrap(), "- New?\n");
+        assert_eq!(add_topic("- One?\n\n", "- New?").unwrap(), "- One?\n- New?\n");
+        let goals_last = "## Topics\n\n- One?\n\n## Goals\n\n- I can do it\n";
+        assert_eq!(add_topic(goals_last, "- New?").unwrap(), "## Topics\n\n- One?\n- New?\n\n## Goals\n\n- I can do it\n");
+        let doc = parse(&add_topic(goals_last, "- New?").unwrap());
+        assert_eq!((doc.topics.len(), doc.goals.len()), (2, 1));
+        assert_eq!(add_topic("- One?", "not a bullet"), None);
+        assert_eq!(add_topic("- One?", "- two\nlines"), None);
+        // An unclosed code block at the end swallows anything after it: the topic goes above, or nowhere.
+        let open = "- One?\n```\ncode";
+        if let Some(new) = add_topic(open, "- New?") {
+            assert_eq!(parse(&new).topics.len(), 2);
+        }
+    }
+
+    mod add_props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn doc() -> impl Strategy<Value = String> {
+            let line = prop_oneof![
+                "[A-Za-z ?]{1,16}".prop_map(|t| format!("- {t}")),
+                "[A-Za-z ]{1,10}".prop_map(|t| format!("  - {t}")),
+                Just("```\n- code\n## Goals\n```".to_string()),
+                Just(String::new()),
+                Just("## Goals".to_string()),
+                Just("## Topics".to_string()),
+                "[A-Za-z]{1,8}".prop_map(|t| format!("## {t}")),
+                "[A-Za-z]{1,8}".prop_map(|t| format!("# {t}")),
+                Just("Status: WIP".to_string()),
+                "[a-z]{1,8}".prop_map(|t| format!("loose {t}")),
+            ];
+            (proptest::option::of("[A-Za-z]{1,6}(::[A-Za-z]{1,6}){0,2}"), proptest::collection::vec(line, 0..12))
+                .prop_map(|(tags, lines)| format!("{}{}\n", tags.map_or_default(|t| format!("Tags: {t}\n\n")), lines.join("\n")))
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 1500, ..ProptestConfig::default() })]
+            // Wherever the file ends (in goals, under any heading, after code), a new topic
+            // lands among the topics, and nothing that was there changes or moves section.
+            #[test]
+            fn a_new_topic_never_disturbs_the_others(text in doc(), words in "[A-Za-z]{1,8}( [a-z]{1,8}){0,3}\\?") {
+                let before = parse(&text);
+                let new = add_topic(&text, &format!("- {words}"));
+                prop_assert!(new.is_some(), "no place found in:\n{}", text);
+                let after = parse(&new.unwrap());
+                let words_of = |t: &[Topic]| t.iter().map(|t| (t.text.clone(), t.tags.clone())).collect::<Vec<_>>();
+                prop_assert_eq!(words_of(&after.goals), words_of(&before.goals));
+                prop_assert_eq!(&after.tags, &before.tags);
+                prop_assert_eq!(&after.status, &before.status);
+                prop_assert_eq!(after.topics.len(), before.topics.len() + 1);
+                prop_assert_eq!(after.topics.iter().filter(|t| t.text == words).count(), 1 + before.topics.iter().filter(|t| t.text == words).count());
+                for t in &before.topics {
+                    prop_assert!(after.topics.iter().any(|a| a.text == t.text && a.tags == t.tags), "{:?} changed", t);
                 }
             }
         }

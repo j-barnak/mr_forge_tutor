@@ -27,6 +27,7 @@ pub enum Pane {
     Home,
     Vimrc,
     Todo,
+    Confusions,
 }
 
 impl Pane {
@@ -42,10 +43,11 @@ impl Pane {
             Self::Home => "Chapters",
             Self::Vimrc => "Vim settings",
             Self::Todo => "To do",
+            Self::Confusions => "Confusions",
         }
     }
     pub const fn is_side(self) -> bool {
-        matches!(self, Self::Excerpt | Self::Cards | Self::Goals | Self::Today | Self::Home | Self::Vimrc | Self::Todo)
+        matches!(self, Self::Excerpt | Self::Cards | Self::Goals | Self::Today | Self::Home | Self::Vimrc | Self::Todo | Self::Confusions)
     }
     /// Element that takes keyboard focus for this pane.
     pub const fn dom_id(self) -> &'static str {
@@ -59,6 +61,7 @@ impl Pane {
             Self::Home => "side-home",
             Self::Vimrc => "ed-vimrc",
             Self::Todo => "ed-todo",
+            Self::Confusions => "ed-confusions",
             Self::Today => "side-today",
         }
     }
@@ -191,6 +194,13 @@ pub struct App {
     pub ed_todo: Signal<Option<NvimClient>>,
     /// The to-do list as the editor holds it.
     pub todo_text: Signal<String>,
+    /// The open chapter's confusions: their editor, and the text as it holds it.
+    pub ed_confusions: Signal<Option<NvimClient>>,
+    pub confusions_text: Signal<String>,
+    /// A command is writing the confusions and will say what it did: the save itself stays quiet.
+    pub confusions_quiet: Signal<bool>,
+    /// How many confusions each chapter still has open. Chapters with none are not in it.
+    pub confused: Signal<std::collections::BTreeMap<String, usize>>,
     /// The chapter open before this one, for the back-and-forth key.
     pub prev_chapter: Signal<Option<String>>,
     /// The leader key was pressed: the which-key strip is up.
@@ -258,6 +268,7 @@ const HELD: &str = "Books, sections and moves are held until you update: some of
 
 impl App {
     pub fn new(ws: Workspace) -> Self {
+        let confused = ws.confused();
         let device = Local::device_id();
         let cfg = ws.config();
         let log = Log::open(&ws.log_dir(), &device).expect("the log folder must be readable");
@@ -304,6 +315,10 @@ impl App {
             ed_vimrc: Signal::new(None),
             ed_todo: Signal::new(None),
             todo_text: Signal::new(String::new()),
+            ed_confusions: Signal::new(None),
+            confusions_text: Signal::new(String::new()),
+            confusions_quiet: Signal::new(false),
+            confused: Signal::new(confused),
             prev_chapter: Signal::new(None),
             leader: Signal::new(false),
             queued: Signal::new(None),
@@ -386,6 +401,7 @@ impl App {
                 next.no_text = ws.without_text();
                 state.set(next);
                 log.set(fresh);
+                self.refresh_confused();
                 self.history_notice(had.0, had.1);
             }
             Err(e) => self.error(&format!("Could not read the log: {e:#}")),
@@ -556,7 +572,7 @@ impl App {
 
     /// Every editor that is running right now.
     pub fn editors(&self) -> Vec<NvimClient> {
-        [self.ed_left, self.ed_answer, self.ed_cards, self.ed_excerpt, self.ed_vimrc, self.ed_todo].iter().filter_map(|e| Self::live(*e)).collect()
+        [self.ed_left, self.ed_answer, self.ed_cards, self.ed_excerpt, self.ed_vimrc, self.ed_todo, self.ed_confusions].iter().filter_map(|e| Self::live(*e)).collect()
     }
 
     /// The editor of a pane, if it is running. A pane that was closed leaves none: its file is then worked on directly.
@@ -591,6 +607,23 @@ impl App {
                 let _ = self.history().keep(&text_name(chapter), &text, note, at);
             }
         }
+        if let Ok(text) = std::fs::read_to_string(ws.confusions(chapter)) {
+            let _ = self.history().keep(&confusions_name(chapter), &text, note, at);
+        }
+    }
+
+    /// Look at the files again: which chapters have confusions still open.
+    pub fn refresh_confused(&self) {
+        let now = self.ws.peek().confused();
+        let mut confused = self.confused;
+        if *confused.peek() != now {
+            confused.set(now);
+        }
+    }
+
+    /// How many confusions a chapter still has open.
+    pub fn open_confusions(&self, chapter: &str) -> usize {
+        self.confused.peek().get(chapter).copied().unwrap_or(0)
     }
 
     /// Keep only the chapter text, when it alone was saved.
@@ -610,6 +643,7 @@ impl App {
         if state.peek().no_text != now {
             state.write().no_text = now;
         }
+        self.refresh_confused();
     }
 
     /// Which half of the chapter is missing, if any.
@@ -746,6 +780,10 @@ impl App {
 /// History name of a chapter's topics.
 pub fn text_name(chapter: &str) -> String {
     format!("chapters/{chapter}/EXCERPT.md")
+}
+
+pub fn confusions_name(chapter: &str) -> String {
+    format!("chapters/{chapter}/{}", forge_core::confusions::NAME)
 }
 
 pub fn topics_name(chapter: &str) -> String {

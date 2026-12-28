@@ -240,6 +240,17 @@ Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never d
 - `Enter` ticks or unticks a line, `o` starts the next item, `:w` saves and syncs, `:q` closes the pane
 - Changed on two computers, the two lists become one: every item of both, and anything ticked on either is ticked
 
+**Confusions**
+- `/confusions` (`Alt+8`): what confuses you about the open chapter, in a pane of its own beside the work. Each chapter has its own list
+- `/confusions why does the walk happen twice` writes one down from anywhere in the chapter. In the pane, write as much under it as you like: more lines, code, anything
+- A chapter with open confusions carries a filled `N CONFUSIONS` mark on the chapter list, apart from `WIP`, and the count sits in the Topics header
+- The tutor is told the open ones. When it asks, it aims the question so that a good answer has to face them; it does not explain them. When it grades, it points you to the part of the chapter text that deals with one, or says the text does not settle it. It never gives links or outside material
+- `/resolve 2 <what settles it>` settles one in your own words; a bare tick is not enough. The words are kept under it, and it becomes a topic of the chapter so it is asked again later (delete that line in Topics if you would rather not)
+- `/park 2` sets one aside without settling it: still listed, no longer counted or sent to the tutor. `/reopen 2` brings it back
+- In the pane, `Enter` moves the confusion under the cursor one step on: open, settled, parked, open. `:w` saves and syncs, `:q` closes the pane
+- `/done` still finishes a chapter with confusions open, and says so
+- Changed on two computers, the two lists become one: every confusion of both, every line under each, and each as far along as either had it
+
 **Schedule fitted to you**
 - `/fit check`: how well the schedule's predictions match what you actually recalled
 - `/fit`: once you have 300 reviews that came a day or more apart, fits the schedule to your own
@@ -306,6 +317,7 @@ The app takes only `Alt+<key>` and `Ctrl+Shift+P`; everything else goes to Vim.
 | `Alt+;` | leader: which-key strip |
 | `Alt+.` | stop the tutor, or leave the open question |
 | `Alt+?` | what you can do here |
+| `Alt+8` | the chapter's confusions |
 | `Alt+9` | the to-do list |
 
 Your Vim settings live in a small vimrc of your own (`:Forge <command>` runs any

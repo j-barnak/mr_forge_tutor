@@ -430,7 +430,7 @@ function ForgeKeys()
   vim.keymap.set('n', 'ZZ', '<Cmd>ForgeWq<CR>', { silent = true })
   vim.keymap.set('n', 'ZQ', '<Cmd>Forge close<CR>', { silent = true })
   for _, name in ipairs({ 'next', 'drill', 'review', 'submit', 'hint', 'skip', 'done', 'wip', 'study', 'text', 'mastery',
-                          'paste', 'card', 'vet', 'send', 'today', 'goals', 'home', 'focus', 'export', 'sync', 'new', 'help' }) do
+                          'paste', 'card', 'vet', 'send', 'today', 'goals', 'home', 'focus', 'export', 'sync', 'new', 'help', 'confusions', 'resolve', 'park', 'reopen', 'todo' }) do
     ex(name, 'Forge ' .. name)
   end
 end

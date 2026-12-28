@@ -132,6 +132,22 @@ pub fn set(text: &str, n: usize, status: Status) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// The file with the `n`th confusion resolved and what settled it written under it,
+/// in the learner's own words. `None` when there is no such confusion or no words.
+#[must_use]
+pub fn resolve(text: &str, n: usize, settled: &str) -> Option<String> {
+    let words = settled.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        return None;
+    }
+    let item = parse(text).into_iter().filter(|i| !blank(i)).nth(n.checked_sub(1)?)?;
+    let marked = set(text, n, Status::Resolved)?;
+    let mut lines: Vec<String> = marked.split('\n').map(str::to_string).collect();
+    // Under everything already written there, so the thinking stays in order.
+    lines.insert(item.line + 1 + item.body.len(), format!("  Settled: {words}"));
+    Some(lines.join("\n"))
+}
+
 /// What identifies a confusion across two computers: its first line, however it is spaced or cased.
 fn key(head: &str) -> String {
     head.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
@@ -244,6 +260,15 @@ mod tests {
         assert_eq!(set(&set(text, 1, Status::Resolved).unwrap(), 1, Status::Open).unwrap(), text);
         assert_eq!(set(text, 0, Status::Resolved), None);
         assert_eq!(set(text, 3, Status::Resolved), None);
+    }
+
+    #[test]
+    fn resolving_writes_what_settled_it_under_the_confusion() {
+        let text = "- [ ] one\n  a guess\n\n- [ ] two\n";
+        assert_eq!(resolve(text, 1, " it is  the second walk ").unwrap(), "- [x] one\n  a guess\n  Settled: it is the second walk\n\n- [ ] two\n");
+        assert_eq!(resolve(text, 2, "because").unwrap(), "- [ ] one\n  a guess\n\n- [x] two\n  Settled: because\n");
+        assert_eq!(resolve(text, 2, "  "), None, "not without the learner's own words");
+        assert_eq!(resolve(text, 3, "x"), None);
     }
 
     #[test]
@@ -362,6 +387,32 @@ mod tests {
             }
         }
 
+        // Resolving one confusion marks that one, adds one line under it, and moves nothing else.
+        #[test]
+        fn resolving_adds_one_line_and_changes_one_mark(text in file(), n in 1usize..8, why in "[a-z]{1,8}( [a-z]{1,8}){0,4}") {
+            let real: Vec<Item> = parse(&text).into_iter().filter(|i| !blank(i)).collect();
+            match resolve(&text, n, &why) {
+                None => prop_assert!(n > real.len()),
+                Some(new) => {
+                    let after: Vec<Item> = parse(&new).into_iter().filter(|i| !blank(i)).collect();
+                    prop_assert_eq!(after.len(), real.len());
+                    for (k, (a, b)) in real.iter().zip(&after).enumerate() {
+                        prop_assert_eq!(&a.head, &b.head);
+                        if k + 1 == n {
+                            prop_assert_eq!(b.status, Status::Resolved);
+                            let mut want = a.body.clone();
+                            want.push(format!("  Settled: {why}"));
+                            prop_assert_eq!(&b.body, &want);
+                        } else {
+                            prop_assert_eq!(b.status, a.status);
+                            prop_assert_eq!(&a.body, &b.body);
+                        }
+                    }
+                    prop_assert_eq!(new.lines().count(), text.lines().count() + 1);
+                }
+            }
+        }
+
         // Two computers, any two files: nothing either wrote is gone, no confusion goes
         // backwards, both orders agree on what is settled, and merging again changes nothing.
         #[test]
@@ -409,5 +460,371 @@ mod tests {
             prop_assert_eq!(doc.topics[1].tags.len(), 0);
             prop_assert_eq!(doc.topics[2].text.as_str(), "After?");
         }
+    }
+
+    /// What one of two computers does next.
+    #[derive(Debug, Clone)]
+    enum Step {
+        Write(usize, String),
+        Under(usize, usize, String),
+        Mark(usize, usize, usize),
+        Sync(usize),
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            3 => (0usize..2, "[a-z]{2,6}").prop_map(|(w, t)| Step::Write(w, t)),
+            2 => (0usize..2, 0usize..4, "[a-z]{2,6}").prop_map(|(w, n, t)| Step::Under(w, n, t)),
+            2 => (0usize..2, 0usize..4, 0usize..3).prop_map(|(w, n, s)| Step::Mark(w, n, s)),
+            3 => (0usize..2).prop_map(Step::Sync),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 30, ..ProptestConfig::default() })]
+        // Two computers write confusions for the same chapter, go deeper under them, settle,
+        // park and reopen them, and sync whenever they like, through real git. When both have
+        // synced they hold the same file, every line either wrote is in it, and it is in git.
+        #[test]
+        fn confusions_written_on_two_computers_end_as_one_list_with_nothing_lost(steps in proptest::collection::vec(step(), 1..16)) {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let remote = dir.path().join("remote.git");
+                crate::sync::git(dir.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]).await.unwrap();
+                let roots = [dir.path().join("a"), dir.path().join("b")];
+                let file = |w: usize| roots[w].join("chapters").join("one").join(NAME);
+                for (w, root) in roots.iter().enumerate() {
+                    std::fs::create_dir_all(file(w).parent().unwrap()).unwrap();
+                    std::fs::write(root.join("chapters").join("one").join("MASTERY.md"), "- A topic?\n").unwrap();
+                    crate::sync::set_remote(root, remote.to_str().unwrap()).await.unwrap();
+                }
+                let read = |w: usize| std::fs::read_to_string(file(w)).unwrap_or_default();
+                let sync = |w: usize| {
+                    let (root, path) = (roots[w].clone(), file(w));
+                    async move {
+                        let report = crate::sync::sync_with(&root, ["a", "b"][w], |t| t.trim().is_empty()).await.unwrap();
+                        assert_eq!(report.problem, None);
+                        // What the app does with the other side of a collision.
+                        for (name, theirs) in &report.kept {
+                            if name.ends_with(&format!("/{NAME}")) {
+                                let ours = std::fs::read_to_string(&path).unwrap_or_default();
+                                std::fs::write(&path, merge(&ours, theirs)).unwrap();
+                            }
+                        }
+                    }
+                };
+                let mut written: Vec<String> = Vec::new();
+                for (k, s) in steps.iter().enumerate() {
+                    match s {
+                        Step::Write(w, t) => {
+                            let words = format!("{t} {k}");
+                            std::fs::write(file(*w), add(&read(*w), &words)).unwrap();
+                            written.push(words);
+                        }
+                        Step::Under(w, n, t) => {
+                            let now = read(*w);
+                            if let Some(item) = parse(&now).get(*n) {
+                                let line = format!("  {t} under {k}");
+                                let mut lines: Vec<String> = now.lines().map(str::to_string).collect();
+                                lines.insert(item.line + 1, line.clone());
+                                std::fs::write(file(*w), lines.join("\n") + "\n").unwrap();
+                                written.push(line.trim().to_string());
+                            }
+                        }
+                        Step::Mark(w, n, to) => {
+                            if let Some(new) = set(&read(*w), n + 1, [Status::Open, Status::Parked, Status::Resolved][*to]) {
+                                std::fs::write(file(*w), new).unwrap();
+                            }
+                        }
+                        Step::Sync(w) => sync(*w).await,
+                    }
+                }
+                // What a collision merged is sent by the sync after it: a few rounds settle it.
+                for w in [0, 1, 0, 1, 0, 1] {
+                    sync(w).await;
+                }
+                let (a, b) = (read(0), read(1));
+                assert_eq!(a, b, "the two computers hold different confusions");
+                for line in &written {
+                    assert!(a.contains(line.as_str()), "lost {line:?} from\n{a}");
+                }
+                let heads: Vec<String> = parse(&a).iter().map(|i| key(&i.head)).collect();
+                assert_eq!(heads.iter().collect::<BTreeSet<_>>().len(), heads.len(), "a confusion is there twice:\n{a}");
+                if !a.is_empty() {
+                    let (_, saved) = crate::sync::git(&roots[0], &["show", &format!("origin/main:chapters/one/{NAME}")]).await.unwrap();
+                    assert_eq!(saved.trim_end(), a.trim_end(), "what git holds is not what is on disk");
+                }
+                let before = a;
+                sync(0).await;
+                sync(1).await;
+                assert_eq!(read(0), before, "it had not settled");
+                assert_eq!(read(1), before);
+            });
+        }
+    }
+
+    /// The plainest possible account of a chapter's confusions, to check the real one against.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Model(Vec<(String, Status, Vec<String>)>);
+
+    impl Model {
+        fn of(text: &str) -> Self {
+            Self(parse(text).into_iter().filter(|i| !blank(i)).map(|i| (i.head, i.status, i.body)).collect())
+        }
+    }
+
+    /// Everything a learner can do to the list, from the prompt or in the pane.
+    #[derive(Debug, Clone)]
+    enum Op {
+        Write(String),
+        Deepen(usize, String),
+        Code(usize),
+        Set(usize, usize),
+        Enter(usize),
+        Resolve(usize, String),
+        Blank,
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            4 => "[a-z]{2,7}( [a-z]{2,7}){0,2}".prop_map(Op::Write),
+            3 => (0usize..6, "[a-z]{2,7}( [a-z]{2,7}){0,2}").prop_map(|(n, t)| Op::Deepen(n, t)),
+            1 => (0usize..6).prop_map(Op::Code),
+            3 => (0usize..6, 0usize..3).prop_map(|(n, s)| Op::Set(n, s)),
+            3 => (0usize..6).prop_map(Op::Enter),
+            2 => (0usize..6, "[a-z]{2,7}( [a-z]{2,7}){0,2}").prop_map(|(n, t)| Op::Resolve(n, t)),
+            1 => Just(Op::Blank),
+        ]
+    }
+
+    const ALL: [Status; 3] = [Status::Open, Status::Parked, Status::Resolved];
+
+    /// Apply one operation to the text as the app does, and to the model as plainly as can be.
+    fn apply(text: &str, model: &mut Model, op: &Op, k: usize) -> String {
+        // Lines typed in the pane under the `n`th confusion, at the end of what is there.
+        let under = |text: &str, n: usize, lines: &[String]| -> Option<String> {
+            let item = parse(text).into_iter().filter(|i| !blank(i)).nth(n)?;
+            let mut all: Vec<String> = text.split('\n').map(str::to_string).collect();
+            let at = item.line + 1 + item.body.len();
+            for (j, l) in lines.iter().enumerate() {
+                all.insert(at + j, l.clone());
+            }
+            Some(all.join("\n"))
+        };
+        match op {
+            Op::Write(words) => {
+                let words = format!("{words} {k}");
+                model.0.push((words.clone(), Status::Open, Vec::new()));
+                add(text, &words)
+            }
+            Op::Deepen(n, words) => {
+                let line = format!("  {words}");
+                under(text, *n, std::slice::from_ref(&line)).map_or_else(|| text.to_string(), |new| {
+                    model.0[*n].2.push(line);
+                    new
+                })
+            }
+            Op::Code(n) => {
+                // Code under a confusion, holding lines that look like bullets and headings.
+                let lines = ["  ```".to_string(), "- [ ] not one".to_string(), "# nor this".to_string(), "  ```".to_string()];
+                under(text, *n, &lines).map_or_else(|| text.to_string(), |new| {
+                    model.0[*n].2.extend(lines);
+                    new
+                })
+            }
+            Op::Set(n, to) => set(text, n + 1, ALL[*to]).map_or_else(|| text.to_string(), |new| {
+                model.0[*n].1 = ALL[*to];
+                new
+            }),
+            Op::Enter(n) => {
+                // What Enter does in the pane: one step on.
+                let Some(now) = model.0.get(*n).map(|m| m.1) else { return text.to_string() };
+                let next = match now {
+                    Status::Open => Status::Resolved,
+                    Status::Resolved => Status::Parked,
+                    Status::Parked => Status::Open,
+                };
+                model.0[*n].1 = next;
+                set(text, n + 1, next).unwrap()
+            }
+            Op::Resolve(n, why) => resolve(text, n + 1, why).map_or_else(|| text.to_string(), |new| {
+                model.0[*n].1 = Status::Resolved;
+                model.0[*n].2.push(format!("  Settled: {why}"));
+                new
+            }),
+            // An empty bullet left behind while writing: not a confusion, and in nobody's way.
+            Op::Blank => format!("{text}- \n"),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 2000, ..ProptestConfig::default() })]
+        // Any sequence of everything a learner can do, checked against the plain model after
+        // every single step: what is listed, in what order, how far along, and every line under it.
+        #[test]
+        fn any_sequence_of_operations_matches_the_plain_model(ops in proptest::collection::vec(op(), 1..40)) {
+            let (mut text, mut model) = (String::new(), Model(Vec::new()));
+            for (k, op) in ops.iter().enumerate() {
+                text = apply(&text, &mut model, op, k);
+                prop_assert_eq!(&Model::of(&text), &model, "after step {} ({:?}):\n{}", k, op, text);
+                let (o, p, r) = counts(&text);
+                prop_assert_eq!(o, model.0.iter().filter(|m| m.1 == Status::Open).count());
+                prop_assert_eq!(p, model.0.iter().filter(|m| m.1 == Status::Parked).count());
+                prop_assert_eq!(r, model.0.iter().filter(|m| m.1 == Status::Resolved).count());
+                // What the tutor is told is exactly the open ones, each with all that is under it.
+                let told = open(&text);
+                let want: Vec<&(String, Status, Vec<String>)> = model.0.iter().filter(|m| m.1 == Status::Open).collect();
+                prop_assert_eq!(told.len(), want.len());
+                for (t, m) in told.iter().zip(want) {
+                    prop_assert!(t.starts_with(m.0.as_str()));
+                    for line in &m.2 {
+                        prop_assert!(t.contains(line.as_str()), "the tutor is not told {:?}", line);
+                    }
+                }
+            }
+        }
+
+        // The same history lived on two computers that fall out of step: each does part of
+        // it, in its own order, and they merge. Whatever the split and the order, nothing
+        // written on either is gone and nothing is further back than either had it.
+        #[test]
+        fn any_split_of_the_work_across_two_computers_merges_whole(shared in proptest::collection::vec(op(), 0..10), mine in proptest::collection::vec(op(), 0..12), theirs in proptest::collection::vec(op(), 0..12)) {
+            let (mut base, mut model) = (String::new(), Model(Vec::new()));
+            for (k, op) in shared.iter().enumerate() {
+                base = apply(&base, &mut model, op, k);
+            }
+            let (mut a, mut ma) = (base.clone(), model.clone());
+            for (k, op) in mine.iter().enumerate() {
+                a = apply(&a, &mut ma, op, 100 + k);
+            }
+            let (mut b, mut mb) = (base, model);
+            for (k, op) in theirs.iter().enumerate() {
+                b = apply(&b, &mut mb, op, 200 + k);
+            }
+            let (ab, ba) = (merge(&a, &b), merge(&b, &a));
+            let (got, other) = (Model::of(&ab), Model::of(&ba));
+            for side in [&ma, &mb] {
+                for (head, status, body) in &side.0 {
+                    let found = got.0.iter().find(|m| key(&m.0) == key(head));
+                    prop_assert!(found.is_some(), "{:?} is gone", head);
+                    let found = found.unwrap();
+                    prop_assert!(found.1 >= *status, "{:?} went back from {:?} to {:?}", head, status, found.1);
+                    for line in body.iter().filter(|l| !l.trim().is_empty()) {
+                        prop_assert!(found.2.iter().any(|l| l.trim() == line.trim()), "{:?} lost the line {:?}:\n{}", head, line, ab);
+                    }
+                }
+            }
+            // Nothing that neither wrote, and the same on both computers.
+            let heads = |m: &Model| m.0.iter().map(|x| (key(&x.0), x.1)).collect::<BTreeMap<_, _>>();
+            prop_assert_eq!(heads(&got), heads(&other));
+            let known: BTreeSet<String> = ma.0.iter().chain(&mb.0).map(|m| key(&m.0)).collect();
+            prop_assert_eq!(got.0.iter().map(|m| key(&m.0)).collect::<BTreeSet<_>>(), known);
+            prop_assert_eq!(&merge(&ab, &a), &ab);
+            prop_assert_eq!(&merge(&ab, &b), &ab);
+        }
+    }
+
+    /// Every ordering of `items`.
+    fn orders<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+        if items.len() <= 1 {
+            return vec![items.to_vec()];
+        }
+        let mut out = Vec::new();
+        for i in 0..items.len() {
+            let mut rest = items.to_vec();
+            let first = rest.remove(i);
+            for mut tail in orders(&rest) {
+                tail.insert(0, first.clone());
+                out.push(tail);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_status_change_from_every_status_at_every_place() {
+        // Three confusions in every combination of statuses (27), each moved to every status (3) at each place (3).
+        let mark = |s: Status| format!("- [{}] ", s.mark());
+        let mut tried = 0;
+        for a in ALL {
+            for b in ALL {
+                for c in ALL {
+                    let text = format!("Top.\n{}one\n  under one\n{}two\n{}three\n  ```\n- [ ] code\n  ```\n", mark(a), mark(b), mark(c));
+                    for n in 1..=3 {
+                        for to in ALL {
+                            let new = set(&text, n, to).unwrap();
+                            let after = Model::of(&new);
+                            let mut want = Model::of(&text);
+                            want.0[n - 1].1 = to;
+                            assert_eq!(after, want, "{a:?} {b:?} {c:?}: {n} to {to:?}");
+                            assert_eq!(new.lines().count(), text.lines().count());
+                            assert!(new.starts_with("Top.\n"));
+                            tried += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(tried, 243);
+    }
+
+    #[test]
+    fn every_order_of_the_same_changes_ends_the_same() {
+        // Five changes that touch different things, in all 120 orders: one end state.
+        type Change = Box<dyn Fn(&str) -> String>;
+        let base = "- [ ] one\n- [ ] two\n- [ ] three\n";
+        let changes: Vec<Change> = vec![
+            Box::new(|t| set(t, 1, Status::Resolved).unwrap()),
+            Box::new(|t| set(t, 2, Status::Parked).unwrap()),
+            Box::new(|t| resolve(t, 3, "because").unwrap()),
+            Box::new(|t| add(t, "four")),
+            Box::new(|t| add(t, "five")),
+        ];
+        let mut ends = BTreeSet::new();
+        let all = orders(&[0usize, 1, 2, 3, 4]);
+        assert_eq!(all.len(), 120);
+        for order in all {
+            let mut text = base.to_string();
+            for i in order {
+                text = changes[i](&text);
+            }
+            let m = Model::of(&text);
+            let mut shape: Vec<(String, Status, Vec<String>)> = m.0;
+            shape.sort_by(|x, y| x.0.cmp(&y.0));
+            ends.insert(format!("{shape:?}"));
+        }
+        assert_eq!(ends.len(), 1, "the order of unrelated changes mattered: {ends:#?}");
+    }
+
+    #[test]
+    fn every_order_of_merging_four_computers_agrees() {
+        // Four computers that each did something different to the same start, merged in all 24 orders.
+        let base = "- [ ] one\n  first thought\n- [ ] two\n";
+        let copies = [
+            resolve(base, 1, "it was the cache").unwrap(),
+            add(&set(base, 2, Status::Parked).unwrap(), "three"),
+            base.replace("  first thought\n", "  first thought\n  second thought\n"),
+            add(base, "Three"),
+        ];
+        let mut ends = BTreeSet::new();
+        for order in orders(&[0usize, 1, 2, 3]) {
+            let mut text = copies[order[0]].clone();
+            for i in &order[1..] {
+                text = merge(&text, &copies[*i]);
+            }
+            let m = Model::of(&text);
+            assert_eq!(m.0.len(), 3, "{text}");
+            let one = m.0.iter().find(|x| x.0 == "one").unwrap();
+            assert_eq!(one.1, Status::Resolved);
+            for line in ["  first thought", "  second thought", "  Settled: it was the cache"] {
+                assert_eq!(one.2.iter().filter(|l| *l == line).count(), 1, "{line:?} in\n{text}");
+            }
+            assert_eq!(m.0.iter().find(|x| x.0 == "two").unwrap().1, Status::Parked);
+            let mut shape: Vec<(String, Status, BTreeSet<String>)> = m.0.into_iter().map(|x| (key(&x.0), x.1, x.2.into_iter().collect())).collect();
+            shape.sort();
+            ends.insert(format!("{shape:?}"));
+        }
+        assert_eq!(ends.len(), 1, "the order of merging mattered: {ends:#?}");
     }
 }

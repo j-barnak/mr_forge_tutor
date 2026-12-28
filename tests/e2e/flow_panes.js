@@ -20,6 +20,9 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt }) => {
     home_cmd: async () => { await prompt("/home", 500); },
     chapters_cmd: async () => { await prompt("/chapters", 500); },
     todo_cmd: async () => { await prompt("/todo", 800); },
+    confusions_cmd: async () => { await prompt("/confusions", 900); },
+    confusions_add: async () => { await prompt("/confusions what is this pane pair for", 1100); },
+    alt_8: async () => { alt("8"); await wait(900); },
     alt_9: async () => { alt("9"); await wait(800); },
     next_cmd: async () => { await prompt("/next", 900); },
     drill_cmd: async () => { await prompt("/drill", 900); },
@@ -64,7 +67,7 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt }) => {
     alt("q"); await wait(250);
     alt("3"); await wait(250);
   };
-  const EDITORS = { "ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-todo": "todo" };
+  const EDITORS = { "ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-todo": "todo", "ed-confusions": "confusions" };
 
   await wait(600);
   await prompt(`/mastery Pane Other ${shard}`, 2200);

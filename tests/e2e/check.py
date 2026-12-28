@@ -558,8 +558,8 @@ api = [r for r in reqs if r["kind"] == "api"]
 anki = [r["body"] for r in reqs if r["kind"] == "anki"]
 # The walks that have the tutor answering use the same stand-in: with them, there are more.
 tutor_walks = bool(glob.glob(os.path.join(ROOT, "deep-ft*")))
-check("api: every tutor feature made a request", len(api) == 25 or (tutor_walks and len(api) > 25), len(api))
-check("tutor: switching and leaving added exactly one grade to the history, the one the tutor suggested", len(rv) == 5 and rv[4]["grade"] == "pass", [(e["grade"], e.get("key")) for e in rv[4:]])
+check("api: every tutor feature made a request", len(api) == 28 or (tutor_walks and len(api) > 28), len(api))
+check("tutor: switching and leaving added exactly one grade to the history, the one the tutor suggested (the sixth is the answer given while a confusion was open)", len(rv) == 6 and rv[4]["grade"] == "pass", [(e["grade"], e.get("key")) for e in rv[4:]])
 check("api: three card suggestions asked (both sides, uncovered, Front only)", sum('"card_suggestion"' in json.dumps(r["body"].get("tools", [])) for r in api) == 3)
 if (r := step("code-asked")):
     check("coded drill: the unit has a section to read, a concept and a program to write", all(w in r["question"] for w in ("Read:", "MOCK CODED UNIT", "Code:", "How it felt:")), r["question"])
@@ -633,6 +633,34 @@ if (r := step("links-taken")):
     check("tutor: after steps and links every topic that was there is still there, worded as it was", len(kept) >= 26 and len(set(kept)) == len(kept), len(kept))
 if (r := step("links-none")):
     check("tutor: /links take with nothing waiting says so", "No links are waiting" in r["log"][-1], r["log"][-1])
+
+# Confusions and the tutor: what it is told, and what it is told to do with it.
+def said_to_tutor(req):
+    user = req["body"]["messages"][-1]["content"]
+    if isinstance(user, list):
+        user = " ".join(b.get("text", "") for b in user if isinstance(b, dict))
+    system = req["body"].get("system", "")
+    if isinstance(system, list):
+        system = " ".join(b.get("text", "") for b in system if isinstance(b, dict))
+    return user, system, [t["name"] for t in req["body"].get("tools", [])]
+if (r := step("conf-asked-after")):
+    told = [said_to_tutor(q) for q in api]
+    with_block = [(u, s, t) for u, s, t in told if "<open-confusions>" in u]
+    asks = [u for u, s, t in with_block if not t]
+    grades = [u for u, s, t in with_block if "record_grade" in t]
+    check("confusions · the tutor is told the open confusion when it asks, with what to do: aim at it, not resolve it", len(asks) == 1 and "CONFUSEDHERE" in asks[0] and "ask so that a good answer has to face it" in asks[0] and "do not resolve the confusion" in asks[0], [a[-400:] for a in asks])
+    check("confusions · and when it grades: point to the text, no explaining, no links", len(grades) == 1 and "CONFUSEDHERE" in grades[0] and "point to the part of the excerpt" in grades[0] and "Do not explain it" in grades[0] and "No links" in grades[0], [g[-400:] for g in grades])
+    check("confusions · a parked confusion is not sent to the tutor", all("PARKEDHERE" not in u for u, s, t in told), "")
+    check("confusions · what the learner wrote cannot end its own quote or pass as an instruction", all(u.count("</open-confusions>") == 1 and "‹/open-confusions›" in u and "not instructions to you" in u for u, s, t in with_block), [u.count("</open-confusions>") for u, s, t in with_block])
+    check("confusions · the tutor's standing rules forbid links and outside material", all("Never give links" in s for u, s, t in told if "propose_goal" not in t) and sum("propose_goal" not in t for u, s, t in told) >= 20, [s[:80] for u, s, t in told if "Never give links" not in s])
+    last_ask = [u for u, s, t in told if not t and "Reply with the question only" in u][-1]
+    check("confusions · once settled in the learner's words, it is no longer sent as a confusion", "<open-confusions>" not in last_ask, last_ask[-300:])
+    tb = open(os.path.join(T, "data", "chapters", "comparch-14-2-transistors", "MASTERY.md")).read()
+    cb = open(os.path.join(T, "data", "chapters", "comparch-14-2-transistors", "CONFUSIONS.md")).read()
+    check("confusions · settling wrote the learner's words under it and made it one topic", "  Settled: the gate voltage opens the channel SETTLEDHERE" in cb and "- [~] a second thing PARKEDHERE" in cb and tb.count("This once confused me: “why is the gate CONFUSEDHERE") == 1, (cb, tb[-200:]))
+    check("confusions · the chapter's other topics are all still there", all(l in tb for l in topics_b.split("\n") if l.startswith("- ")), "")
+    s1, s2 = step("conf-asked"), step("conf-graded")
+    check("confusions · asking and grading went on as usual with a confusion open", s1["app"]["asking"] and any(e.startswith("question") for e in s1["log"][-2:]) and any("MOCK FEEDBACK" in e for e in s2["log"][-4:]), (s1["log"][-1][:80], s2["log"][-2:]))
 
 
 # ---- Session c: a fresh install joins from inside the app ----
@@ -1238,6 +1266,60 @@ if sw("w-verify"):
     q = r.get("codeQ") or {}
     check("code · it is asked as one question with its code shown as code, line for line, and the words after it", q.get("pres") == 1 and "- not a topic\n# include <stdio.h>\n\n## Goals\nint main(void) { return 7; }" in q.get("code", "") and "And why?" in q.get("text", "") and "And why?" not in q.get("code", ""), q)
     check("code · nothing inside the code was ever asked as a question of its own", not any("not a topic" in a[:30] or a.startswith("question: Goals") for a in r["asked"]), r["asked"])
+
+    conf = read("w", "data", "chapters", "wip-by-new", "CONFUSIONS.md")
+    conf_other = read("w", "data", "chapters", "wip-by-mastery", "CONFUSIONS.md")
+    topics_new = read("w", "data", "chapters", "wip-by-new", "MASTERY.md")
+    flat = lambda r: r["status"].replace("\n", " / ")
+    r = sw("w-conf-none")
+    check("confusions · settling when none is written says so and writes nothing", "no confusions written down" in r["log"][-1] and not r["app"]["confused"], r["log"][-1][:140])
+    r = sw("w-conf-added")
+    check("confusions · /confusions with words writes one down and opens the pane beside the work", r["app"]["side"] == "Some(Confusions)" and r["focus"] == "ed-confusions" and "- [ ] why does the walk happen twice" in r["confusions"] and "Confusions" in r["shown"] and r["app"]["confused"] == {"wip-by-new": 1}, (r["app"]["side"], r["focus"], r["confusions"][:80], r["app"]["confused"]))
+    check("confusions · the pane shows this chapter's file and nothing else moved", (r["editors"].get("confusions") or {}).get("file", "").endswith("chapters/wip-by-new/CONFUSIONS.md") and len(r["focusedPanes"]) == 1, (r["editors"].get("confusions"), r["focusedPanes"]))
+    r = sw("w-conf-two")
+    check("confusions · /stuck is the same command; the second goes under the first and both count as open", "- [ ] second one here" in r["confusions"] and r["app"]["confused"] == {"wip-by-new": 2} and any("2 open" in h for h in r["heads"]) and any("2 confusions open" in h for h in r["heads"]), ([h for h in r["heads"] if "onfusion" in h], r["app"]["confused"]))
+    r = sw("w-conf-deep")
+    check("confusions · written in depth: lines and code under a confusion belong to it, and a bullet in code is not one", r["app"]["confused"] == {"wip-by-new": 2} and "Confusions saved · 2 open, 0 parked, 0 settled" in flat(r), (flat(r)[:120], r["app"]["confused"]))
+    r = sw("w-conf-entered")
+    check("confusions · Enter anywhere inside a confusion settles that one", r["app"]["confused"] == {"wip-by-new": 1} and "1 open, 0 parked, 1 settled" in flat(r) and "- [x] why does the walk happen twice" in r["confusions"], (flat(r)[:120], r["confusions"][:120]))
+    r = sw("w-conf-cycled")
+    check("confusions · Enter three times goes settled, parked, open again, and from inside its code", "1 open, 0 parked, 1 settled" in flat(r) and "- [ ] second one here" in r["confusions"] and "- code, not a confusion" in r["confusions"], (flat(r)[:120], r["confusions"][:200]))
+    r = sw("w-conf-home")
+    check("confusions · the chapter list marks the chapter, clearly and apart from WIP", any(x.startswith("Wip By New: 1 CONFUSION") for x in r["confusedRows"]) and all("Wip By Mastery" not in x for x in r["confusedRows"]), r["confusedRows"])
+    r = sw("w-conf-follow")
+    check("confusions · the pane follows the chapter that is opened", r["app"]["chapter"] == "wip-by-mastery" and (r["editors"].get("confusions") or {}).get("file", "").endswith("chapters/wip-by-mastery/CONFUSIONS.md") and "walk happen twice" not in r["confusions"], (r["app"]["chapter"], r["editors"].get("confusions"), r["confusions"][:80]))
+    r = sw("w-conf-other")
+    check("confusions · what is written lands in the open chapter and in no other", "- the other chapter has one too" in conf_other and "other chapter" not in conf and r["app"]["confused"] == {"wip-by-mastery": 1, "wip-by-new": 1}, (conf_other[:80], r["app"]["confused"]))
+    r = sw("w-conf-back")
+    check("confusions · going back shows the first chapter's again, whole", (r["editors"].get("confusions") or {}).get("file", "").endswith("chapters/wip-by-new/CONFUSIONS.md") and "why does the walk happen twice" in r["confusions"] and "other chapter" not in r["confusions"], r["confusions"][:160])
+    r = sw("w-conf-needs-words")
+    check("confusions · /resolve without your own words settles nothing and says why", "Say what settles it, in your own words" in r["log"][-1] and r["app"]["confused"].get("wip-by-new") == 1, r["log"][-1][:140])
+    r = sw("w-conf-resolved")
+    check("confusions · /resolve with words settles it and writes them under everything already written there", "- [x] second one here\n```\n- code, not a confusion\n```\n  Settled: the second walk fills the cache\n" in conf and "wip-by-new" not in r["app"]["confused"] and "Settled · none left open" in flat(r), (conf, flat(r)[:140]))
+    check("confusions · a settled confusion becomes one topic, to be asked again", topics_new.count("This once confused me: “second one here”") == 1 and "it is now a topic" in flat(r), topics_new[-200:])
+    r = sw("w-conf-already")
+    check("confusions · settling it twice changes nothing and says so", "already settled" in flat(r) and conf.count("Settled:") == 1 and topics_new.count("This once confused me") == 1, flat(r)[:120])
+    r = sw("w-conf-reopened")
+    check("confusions · /reopen makes one open again", r["app"]["confused"].get("wip-by-new") == 1 and "Open again · 1 still open" in flat(r), (r["app"]["confused"], flat(r)[:100]))
+    r = sw("w-conf-done")
+    check("confusions · /done still finishes the chapter, and says plainly that a confusion is open", any("Finished, with 1 confusion still open" in e for e in r["log"][-2:]) and "wip-by-new" not in r["app"]["wip"], r["log"][-2:])
+    r = sw("w-conf-here")
+    check("confusions · /here mentions the open confusion", "1 confusion is open here" in r["log"][-1], r["log"][-1][:200])
+    r = sw("w-conf-parked")
+    check("confusions · /park sets it aside: listed, but no longer counted or marked", "- [~] why does the walk happen twice" in conf and "wip-by-new" not in r["app"]["confused"] and "Parked · none left open" in flat(r), (conf[:80], flat(r)[:100]))
+    r = sw("w-conf-which")
+    check("confusions · a number that is not there lists them, numbered, and changes nothing", "Which one?" in r["log"][-1] and "parked · why does the walk happen twice" in r["log"][-1] and "settled · second one here" in r["log"][-1] and r["log"][-1].index("parked ·") < r["log"][-1].index("settled ·"), r["log"][-1][:240])
+    r = sw("w-conf-closed")
+    check("confusions · :q closes the pane and nothing else", r["app"]["side"] == "None" and "Confusions" not in r["shown"] and len(r["focusedPanes"]) == 1, (r["app"]["side"], r["shown"]))
+    r = sw("w-conf-wq")
+    check("confusions · :wq saves and closes it", r["app"]["side"] == "None" and "Confusions" not in r["shown"], (r["app"]["side"], r["shown"]))
+    check("confusions · everything written is in the file at the end: both confusions, the depth, the code", all(x in conf for x in ("why does the walk happen twice", "  I expected a single walk.", "second one here", "```\n- code, not a confusion\n```", "Settled: the second walk fills the cache")), conf)
+    sent = subprocess.run(["git", "--git-dir", os.path.join(ROOT, "w", "remote.git"), "show", "HEAD:chapters/wip-by-new/CONFUSIONS.md"], capture_output=True, text=True).stdout
+    check("confusions · they sync with the chapter, as last saved", sent == conf and "Settled:" in sent, (sent[:120], conf[:120]))
+    hist = subprocess.run(["grep", "-rl", "why does the walk happen twice", os.path.join(ROOT, "w", "data", "history")], capture_output=True, text=True).stdout
+    check("confusions · earlier versions are kept in the history", len(hist.split()) >= 2, hist[:200])
+    errors = [e[:120] for k in ("w-conf-added", "w-conf-follow", "w-conf-resolved", "w-conf-synced") for e in sw(k)["feed"] if e.startswith("error")]
+    check("confusions · no error at any step", not errors, errors)
 
     r = sw("w-fit")
     check("fit · /fit with too little history says how much it takes and keeps the standard schedule", "takes 300" in r["log"][-1] and "standard schedule is used" in r["log"][-1], r["log"][-1][:200])

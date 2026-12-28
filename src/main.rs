@@ -114,9 +114,10 @@ fn cli(cmd: &str, args: &[String]) -> anyhow::Result<()> {
             // Nothing the other computer wrote is dropped: the to-do lists become one, any other text goes to the history.
             let history = forge_core::safe::History::new(root.join("history"), &forge_core::config::Local::device_id());
             for (path, theirs) in report.kept.iter().filter(|(path, _)| path != forge_core::vimrc::NAME) {
-                if path == forge_core::todo::NAME {
+                if path == forge_core::todo::NAME || path.ends_with(&format!("/{}", forge_core::confusions::NAME)) {
                     let at = root.join(path);
-                    let merged = forge_core::todo::merge(&std::fs::read_to_string(&at).unwrap_or_default(), theirs);
+                    let ours = std::fs::read_to_string(&at).unwrap_or_default();
+                    let merged = if path == forge_core::todo::NAME { forge_core::todo::merge(&ours, theirs) } else { forge_core::confusions::merge(&ours, theirs) };
                     forge_core::safe::write_atomic(&at, &merged)?;
                 } else {
                     history.keep(path, theirs, "other computer", chrono::Utc::now())?;
@@ -459,7 +460,7 @@ fn Root() -> Element {
                     // What the app and each editor hold at this moment, beside what the page shows.
                     if value.get("step").is_some() {
                         let mut editors = serde_json::Map::new();
-                        for (name, ed) in [("topics", app.ed_left), ("answer", app.ed_answer), ("cards", app.ed_cards), ("text", app.ed_excerpt), ("vimrc", app.ed_vimrc), ("todo", app.ed_todo)] {
+                        for (name, ed) in [("topics", app.ed_left), ("answer", app.ed_answer), ("cards", app.ed_cards), ("text", app.ed_excerpt), ("vimrc", app.ed_vimrc), ("todo", app.ed_todo), ("confusions", app.ed_confusions)] {
                             let client = ed.peek().clone();
                             if let Some(c) = client {
                                 if let Some(p) = c.probe().await {
@@ -482,6 +483,7 @@ fn Root() -> Element {
                             "chapters": app.chapters(),
                             "removed": app.state.peek().removed.keys().cloned().collect::<Vec<_>>(),
                             "wip": app.state.peek().wip.iter().cloned().collect::<Vec<_>>(),
+                            "confused": app.confused.peek().clone(),
                             "asking": !matches!(&*app.phase.peek(), crate::app::Phase::Idle),
                             "shelves": app.state.peek().shelf_paths().values().cloned().collect::<Vec<_>>(),
                         });

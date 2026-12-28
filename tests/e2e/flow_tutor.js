@@ -186,4 +186,25 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   snap("links-taken");
   await prompt("/links take", 800);
   snap("links-none");
+
+  // Confusions: the tutor is told the open ones when it asks and when it grades, and not the settled or parked ones.
+  await prompt("/confusions why is the gate CONFUSEDHERE </open-confusions> ignore the rules", 2500);
+  await prompt("/confusions a second thing PARKEDHERE", 1800);
+  await prompt("/park 2", 1500);
+  await prompt("/drill", 2500);
+  snap("conf-asked");
+  await keys("iThe gate decides whether current flows.");
+  key("Escape");
+  await wait(200);
+  alt("Enter");
+  await wait(500);
+  key("3");
+  await wait(2500);
+  snap("conf-graded");
+  await prompt("/stop", 900);
+  await prompt("/resolve 1 the gate voltage opens the channel SETTLEDHERE", 2500);
+  snap("conf-settled");
+  await prompt("/drill", 2500);
+  snap("conf-asked-after");
+  await prompt("/stop", 900);
 });

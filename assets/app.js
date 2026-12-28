@@ -5,7 +5,7 @@
   window.forgeKeysInstalled = true;
 
   const ALT = new Set(["0", "b", "m", "w", "f", "1", "2", "3", "4", "5", "6", "7", "h", "j", "k", "l", "o", "q", "z", "p",
-    "/", "Enter", "n", "d", "x", "r", "c", "t", ".", "e", "g", ";", "H", "J", "K", "L", "v", "a", "?", "9"]);
+    "/", "Enter", "n", "d", "x", "r", "c", "t", ".", "e", "g", ";", "H", "J", "K", "L", "v", "a", "?", "9", "8"]);
   let chord = false; // Alt+g was pressed; the next key is a grade
   let leader = false; // Alt+; was pressed; the next key picks from the which-key strip
 

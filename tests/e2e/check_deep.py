@@ -3,14 +3,14 @@ every editor state against every operation, every pair of pane actions, and
 seeded random walks. One check per case, pair or step; a failure names it."""
 import glob, json, os, re, sys
 
-EDITOR_IDS = {"ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-cards": "cards", "ed-vimrc": "vimrc", "ed-todo": "todo"}
+EDITOR_IDS = {"ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-cards": "cards", "ed-vimrc": "vimrc", "ed-todo": "todo", "ed-confusions": "confusions"}
 # The element that has the keyboard, for each pane the app says is focused.
 FOCUS_IDS = {
     "Mastery": {"ed-mastery"}, "Answer": {"ed-answer"}, "Tutor": {"prompt"}, "Goals": {"side-goals"}, "Today": {"side-today"},
-    "Home": {"side-home", "home-filter", "home-ask"}, "Vimrc": {"ed-vimrc"}, "Todo": {"ed-todo"}, "Cards": {"ed-cards", "cards-list", "card-suggestion"},
+    "Home": {"side-home", "home-filter", "home-ask"}, "Vimrc": {"ed-vimrc"}, "Todo": {"ed-todo"}, "Confusions": {"ed-confusions"}, "Cards": {"ed-cards", "cards-list", "card-suggestion"},
     "Excerpt": {"ed-excerpt", "side-excerpt"},
 }
-PANE_NAMES = {"Mastery": "Topics", "Answer": "Answer", "Tutor": "Tutor", "Excerpt": "Excerpt", "Cards": "Anki", "Goals": "Goals", "Today": "Today", "Home": "Chapters", "Vimrc": "Vim settings", "Todo": "To do"}
+PANE_NAMES = {"Mastery": "Topics", "Answer": "Answer", "Tutor": "Tutor", "Excerpt": "Excerpt", "Cards": "Anki", "Goals": "Goals", "Today": "Today", "Home": "Chapters", "Vimrc": "Vim settings", "Todo": "To do", "Confusions": "Confusions"}
 
 
 def load(path):
@@ -64,7 +64,7 @@ def right_file(r, which="topics"):
     probe = r.get("editors", {}).get(which)
     if not chapter or not probe or probe.get("blocking"):
         return None
-    want = f"chapters/{chapter}/{'MASTERY' if which == 'topics' else 'EXCERPT'}.md"
+    want = f"chapters/{chapter}/{ {'topics': 'MASTERY', 'text': 'EXCERPT', 'confusions': 'CONFUSIONS'}[which] }.md"
     if not (probe.get("file") or "").endswith(want):
         return f"the {which} editor shows {(probe.get('file') or '').split('chapters/')[-1]} while the open chapter is {chapter}"
     return None
@@ -139,6 +139,22 @@ def nothing_lost(rows, data):
         note = (r.get("fuzz") or {}).get("note")
         if isinstance(note, dict) and note.get("todoAdded") and note["todoAdded"] not in todo:
             out.append(f"the to-do item {note['todoAdded']!r}, added at {r['step']}, is not on the list at the end")
+    # Every confusion written down is, at the end, in the file of the chapter it was written
+    # for, once, and in no other chapter's: whatever was switched, settled, parked or closed since.
+    for r in rows:
+        note = (r.get("fuzz") or {}).get("note")
+        mark = isinstance(note, dict) and (note.get("confAdded") or note.get("confTyped"))
+        if not mark:
+            continue
+        chapter = (r.get("app") or {}).get("chapter")
+        found = sorted(c for c in os.listdir(os.path.join(data, "chapters")) if mark in read(os.path.join(data, "chapters", c, "CONFUSIONS.md")))
+        landed = "Written down" in r.get("status", "") or "Confusions saved" in r.get("status", "")
+        if landed and found != [chapter]:
+            out.append(f"the confusion {mark!r}, written at {r['step']} for {chapter}, is in {found or 'no chapter'} at the end")
+        elif not landed and any(c != chapter for c in found):
+            out.append(f"the confusion {mark!r} ({r['step']}, {chapter}) turned up in another chapter: {found}")
+        if found == [chapter] and read(os.path.join(data, "chapters", chapter, "CONFUSIONS.md")).count(mark) != 1:
+            out.append(f"the confusion {mark!r} is in {chapter} more than once")
     for c in sorted(ever):
         for name in ("MASTERY.md", "EXCERPT.md"):
             if not read(os.path.join(data, "chapters", c, name)).strip():
@@ -216,8 +232,10 @@ def run(root, check):
                 bad += [f"keyboard: {m}" for m in (a.get("misses") or []) + (c.get("misses") or [])]
                 for r in (b, c):
                     bad += [f"{r['step']}: {p}" for p in focus_problems(r)]
-                    for which in ("topics", "text"):
+                    for which in ("topics", "text", "confusions"):
                         if which == "text" and not (r["app"].get("editing_text") and r["app"].get("side") == "Some(Excerpt)"):
+                            continue
+                        if which == "confusions" and r["app"].get("side") != "Some(Confusions)":
                             continue
                         if (p := right_file(r, which)):
                             bad.append(f"{r['step']}: {p}")
@@ -259,6 +277,9 @@ def run(root, check):
                     bad += [f"{r['step']}: {p}" for p in focus_problems(r)]
                     if (p := right_file(r)):
                         bad.append(f"{r['step']}: {p}")
+                    # The confusions pane, when it is up, holds the open chapter's confusions and no other's.
+                    if r["app"].get("side") == "Some(Confusions)" and (p := right_file(r, "confusions")):
+                        bad.append(f"{r['step']}: {p}")
                     if (p := view_check(lane, r)):
                         bad.append(f"{r['step']}: {p}")
                 if t:
@@ -290,11 +311,21 @@ def run(root, check):
                 if isinstance(note, dict) and "homeMiss" in note:
                     bad.append(f"Alt+0 did not put the keyboard in the chapter list (it was in {note['homeMiss']})")
                 bad += focus_problems(r)
-                for which in ("topics", "text"):
+                for which in ("topics", "text", "confusions"):
                     if which == "text" and not (r["app"].get("editing_text") and r["app"].get("side") == "Some(Excerpt)"):
+                        continue
+                    if which == "confusions" and r["app"].get("side") != "Some(Confusions)":
                         continue
                     if (p := right_file(r, which)):
                         bad.append(p)
+                # The mark on the chapter list is the number of confusions open on disk, for every chapter, at every step.
+                if "confused" in r["app"]:
+                    for c, n in sorted(r["app"]["confused"].items()):
+                        if n < 1:
+                            bad.append(f"{c} is marked as confused with {n} open")
+                    if isinstance(note, dict) and note.get("confAdded") and "Written down" in r.get("status", ""):
+                        if not r["app"]["confused"].get(r["app"].get("chapter") or "", 0):
+                            bad.append(f"a confusion was written down for {r['app'].get('chapter')} and the chapter is not marked")
                 if (p := view_check(lane, r)):
                     bad.append(p)
                 bad += tree_problems(r)

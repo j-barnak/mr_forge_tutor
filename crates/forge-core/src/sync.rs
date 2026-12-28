@@ -127,7 +127,9 @@ pub async fn init(root: &Path) -> Result<()> {
     // Vim settings changed on two computers are never spliced together line by
     // line: one side's file stays whole and the other's is handed back whole.
     let attributes = root.join(".git").join("info").join("attributes");
-    let whole = format!("{} merge=binary\n", crate::vimrc::NAME);
+    // The same for the lists the app merges itself (confusions, to-do): git stitching
+    // them line by line can list one item twice.
+    let whole = format!("{} merge=binary\n{} merge=binary\n{} merge=binary\n", crate::vimrc::NAME, crate::confusions::NAME, crate::todo::NAME);
     if std::fs::read_to_string(&attributes).ok().as_deref() != Some(whole.as_str()) {
         std::fs::create_dir_all(root.join(".git").join("info"))?;
         crate::safe::write_atomic(&attributes, &whole)?;
