@@ -97,17 +97,7 @@ async fn install_from(how: Installed, raw: &str) -> Result<()> {
     let script = match how {
         Installed::Script => "Ubuntu2204_Install.sh",
         Installed::MacApp => "InstallMacAll.sh",
-        Installed::Cargo => {
-            let out = tokio::process::Command::new("cargo")
-                .args(["binstall", "-y", "--force", "--git", &format!("https://github.com/{REPO}"), "mr_forge_fire"])
-                .output()
-                .await
-                .context("cargo could not be started")?;
-            if !out.status.success() {
-                bail!("{}", last_line(&out.stderr, "cargo binstall did not finish"));
-            }
-            return Ok(());
-        }
+        Installed::Cargo => return cargo_update("cargo").await,
         Installed::Other => bail!("this copy was not put here by the installer or by cargo"),
     };
     let url = format!("{raw}/{REPO}/main/{script}");
@@ -129,6 +119,19 @@ async fn install_from(how: Installed, raw: &str) -> Result<()> {
     let out = out.context("the installer could not be started")?;
     if !out.status.success() {
         bail!("{}", last_line(&out.stderr, "the installer did not finish"));
+    }
+    Ok(())
+}
+
+/// A copy installed with cargo is updated by cargo, from the same releases.
+async fn cargo_update(cargo: &str) -> Result<()> {
+    let out = tokio::process::Command::new(cargo)
+        .args(["binstall", "-y", "--force", "--git", &format!("https://github.com/{REPO}"), "mr_forge_fire"])
+        .output()
+        .await
+        .context("cargo could not be started")?;
+    if !out.status.success() {
+        bail!("{}", last_line(&out.stderr, "cargo binstall did not finish"));
     }
     Ok(())
 }
@@ -230,6 +233,26 @@ mod tests {
         let (url, _) = server("200 OK", "#!/bin/bash\necho 'Could not install: no room' >&2\nexit 1\n".to_string());
         assert_eq!(install_from(Installed::Script, &url).await.unwrap_err().to_string(), "Could not install: no room");
         assert!(install_from(Installed::Other, &url).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_copy_from_cargo_is_updated_by_cargo_and_a_failure_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let asked = dir.path().join("asked");
+        let good = script("cargo-good", &format!("echo \"$@\" > '{}'", asked.display()));
+        cargo_update(good.to_str().unwrap()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&asked).unwrap().trim(), format!("binstall -y --force --git https://github.com/{REPO} mr_forge_fire"));
+        // cargo without binstall, or a download that fails: said in its own words, nothing claimed.
+        let bad = script("cargo-bad", "echo 'error: no such command: `binstall`' >&2; exit 101");
+        assert_eq!(cargo_update(bad.to_str().unwrap()).await.unwrap_err().to_string(), "error: no such command: `binstall`");
+        assert!(cargo_update(dir.path().join("no-cargo-here").to_str().unwrap()).await.unwrap_err().to_string().contains("could not be started"));
     }
 
     proptest! {
