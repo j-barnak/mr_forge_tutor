@@ -498,7 +498,7 @@ fn editor_binary() -> std::path::PathBuf {
     // The Linux tarball keeps `nvim/` beside the binary; the macOS `.app` keeps
     // it in `Contents/Resources/nvim` (the binary is in `Contents/MacOS`).
     if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-        for bundled in [dir.join("nvim/bin/nvim"), dir.join("../Resources/nvim/bin/nvim")] {
+        for bundled in [dir.join("nvim/bin/nvim"), dir.join("../Resources/nvim/bin/nvim"), dir.join("nvim/bin/nvim.exe")] {
             if bundled.exists() {
                 return bundled;
             }

@@ -9,6 +9,7 @@
 #   SMOKE_DISPLAY=sway-x   sway with XWayland, as a sway session usually has it
 #   SMOKE_DISPLAY=i3       X11 alone, under i3
 #   SMOKE_DISPLAY=all      each of the three in turn
+# On macOS and on Windows (from Git Bash) it uses the desktop that is there.
 # Nothing outside its own work folder is read or written: the data, the settings,
 # the display and the key store it uses are throwaway ones.
 set -u
@@ -42,6 +43,14 @@ case "$(uname -s)" in
     WHERE="macOS $(sw_vers -productVersion 2>/dev/null)"
     MODE=macos
     paste_cmd() { pbpaste; } ;;
+  MINGW*|MSYS*|CYGWIN*)
+    # Windows, from Git Bash: the desktop the session has. Paths go to the app in the
+    # form Windows reads, and this computer's own files go to a named throwaway folder.
+    W=$(cygpath -m "$W")
+    export FORGE_DATA=$W/data FORGE_LOCAL=$W/config/mr_forge_fire FORGE_SHORTCUT_DIR=$W/home
+    WHERE="Windows $(cmd //c ver 2>/dev/null | tr -d '\r' | grep -o '[0-9][0-9.]*' | head -1)"
+    MODE=windows
+    paste_cmd() { powershell -NoProfile -Command Get-Clipboard | tr -d '\r'; } ;;
   *)
     export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
     # No session folder on this machine (a bare CI runner): a private one.
@@ -122,7 +131,8 @@ run first flow_smoke.js
 run second flow_again.js
 for (( i=${#PIDS[@]}-1; i>=0; i-- )); do kill "${PIDS[$i]}" 2>/dev/null; done
 echo "== smoke on $WHERE"
-python3 "$SRC/check.py" "$W" "$BIN" "$MODE"
+PY=$(command -v python3 || command -v python)
+"$PY" "$SRC/check.py" "$W" "$BIN" "$MODE"
 STATUS=$?
 echo "work folder: $W"
 exit $STATUS

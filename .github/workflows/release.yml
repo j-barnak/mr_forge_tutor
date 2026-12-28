@@ -1,5 +1,5 @@
 name: release
-# Pushing a tag like v0.1.0 builds the Linux bundle and the macOS app (each with
+# Pushing a tag like v0.1.0 builds the Linux bundle, the macOS app and the Windows bundle (each with
 # its own Neovim) and attaches them to a GitHub release. cargo binstall downloads it.
 on:
   push:
@@ -48,3 +48,22 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes || true
           gh release upload "$GITHUB_REF_NAME" dist/mr-forge-fire-macos-arm64.zip --clobber
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Core tests
+        run: cargo test -p forge-core
+      - name: Bundle
+        shell: pwsh
+        run: scripts/package-windows.ps1
+      - name: Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" dist/MrForgeFire.msi dist/mr-forge-fire-windows-x86_64.zip --clobber

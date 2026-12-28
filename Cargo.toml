@@ -31,7 +31,7 @@ cargo_common_metadata = "allow"
 
 [package]
 name = "mr_forge_fire"
-version = "0.1.11"
+version = "0.1.12"
 authors = ["Jared B"]
 edition = "2021"
 description = "A study app with a Neovim engine: recall, elaboration, spaced repetition"
@@ -42,6 +42,10 @@ repository = "https://github.com/j-barnak/mr_forge_tutor"
 pkg-url = "{ repo }/releases/download/v{ version }/mr-forge-fire-linux-x86_64.tar.gz"
 pkg-fmt = "tgz"
 bin-dir = "mr-forge-fire/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/mr-forge-fire-windows-x86_64.zip"
+pkg-fmt = "zip"
 
 [dependencies]
 forge-core = { path = "crates/forge-core" }

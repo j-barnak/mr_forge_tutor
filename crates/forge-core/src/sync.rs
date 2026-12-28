@@ -146,6 +146,14 @@ pub async fn init(root: &Path) -> Result<()> {
             let _ = git(root, &["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", name]).await;
         }
     }
+    // What is written is what syncs, byte for byte, on every system: git on Windows
+    // would otherwise turn line endings round on the way in and out.
+    for (key, value) in [("core.autocrlf", "false"), ("core.safecrlf", "false")] {
+        let (_, now) = git(root, &["config", "--local", key]).await?;
+        if now.trim() != value {
+            git(root, &["config", "--local", key, value]).await?;
+        }
+    }
     // Commits need an identity even on a machine with no global git config.
     for (key, value) in [("user.name", "Mr. Forge Fire"), ("user.email", "forge@localhost")] {
         let (has, _) = git(root, &["config", key]).await?;
@@ -462,6 +470,8 @@ mod tests {
         assert_eq!(Log::open(&b.join("log"), "dev-b").unwrap().events.len(), 3);
     }
 
+    // Uses a shell script as a stand-in program: the systems that have one.
+    #[cfg(unix)]
     #[tokio::test]
     async fn another_computer_pushing_at_the_same_moment_is_absorbed() {
         use std::os::unix::fs::PermissionsExt;
@@ -667,6 +677,8 @@ mod tests {
         assert!(sync(&a, "dev-a").await.unwrap().pushed);
     }
 
+    // Uses a shell script as a stand-in program: the systems that have one.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_push_cut_off_by_the_other_end_loses_nothing_and_goes_through_later() {
         use std::os::unix::fs::PermissionsExt;

@@ -10,7 +10,15 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=${E2E_DIR:-$(mktemp -d)}
 rm -rf "$W"/w "$W"/r "$W"/e "$W"/h "$W"/n "$W"/m "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/deep-* "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-[ -d "$ROOT/Sample/BookDojo" ] || { echo "skipped: the end-to-end suite imports Sample/BookDojo, which is not part of the repository"; exit 0; }
+# The suite starts from an imported study folder. The sessions need the real sample,
+# which is not part of the repository; without it (as in CI) the deep lanes run alone,
+# from a small made-up folder that is: the pairs, the editor states and the walks.
+SAMPLE=${E2E_SAMPLE:-$ROOT/Sample/BookDojo}
+if [ ! -d "$SAMPLE" ]; then
+  SAMPLE=$ROOT/tests/e2e/fixture/BookDojo
+  DEEP_ONLY=1; QUICK=
+  echo "Sample/BookDojo is not here: running the deep lanes only, from the made-up study folder"
+fi
 # E2E_BIN=<test build> runs that copy instead of building one (used where there is no toolchain).
 if [ -n "${E2E_BIN:-}" ]; then BIN=$E2E_BIN; else
   cd "$ROOT" && cargo build -q 2>/dev/null || { echo "build failed"; exit 1; }
@@ -49,7 +57,7 @@ session() {
   export FORGE_DATA=$DATA/data XDG_CONFIG_HOME=$DATA/config FORGE_KEYRING_SERVICE=mr_forge_fire_e2e
   local REMOTE=${5:-$DATA/remote.git}
   if [ -z "${5:-}" ] && [ -z "${6:-}" ]; then
-    "$BIN" import "$ROOT/Sample/BookDojo" >/dev/null || return 1
+    "$BIN" import "$SAMPLE" >/dev/null || return 1
     python3 - "$DATA/data/config.json" "$3" <<'PY'
 import json, sys
 p = sys.argv[1]; c = json.load(open(p)); c["anki_url"] = sys.argv[2]; json.dump(c, open(p, "w"), indent=2)
@@ -140,11 +148,12 @@ PY
 if [ -z "${QUICK:-}" ]; then
   # A display server offers at most 32 displays, and the desktop this runs on has its own: 28 lanes at most.
   ED=${ED_SHARDS:-17}; PN=${PANE_SHARDS:-6}
-  for i in $(seq 0 $((ED - 1))); do lane "deep-e$i" flow_editor.js "window.FORGE_SHARD=[$i,$ED];"; done
-  for i in $(seq 0 $((PN - 1))); do lane "deep-p$i" flow_panes.js "window.FORGE_SHARD=[$i,$PN];"; done
-  for seed in ${FUZZ_SEEDS:-11 22 33}; do lane "deep-f$seed" flow_fuzz.js "window.FORGE_SEED=$seed; window.FORGE_STEPS=${FUZZ_STEPS:-300};"; done
+  # ED_ONLY / PANE_ONLY name the shards to run here, when the rest run elsewhere (CI splits them over jobs).
+  for i in ${ED_ONLY-$(seq 0 $((ED - 1)))}; do lane "deep-e$i" flow_editor.js "window.FORGE_SHARD=[$i,$ED];"; done
+  for i in ${PANE_ONLY-$(seq 0 $((PN - 1)))}; do lane "deep-p$i" flow_panes.js "window.FORGE_SHARD=[$i,$PN];"; done
+  for seed in ${FUZZ_SEEDS-11 22 33}; do lane "deep-f$seed" flow_fuzz.js "window.FORGE_SEED=$seed; window.FORGE_STEPS=${FUZZ_STEPS:-300};"; done
   # The same walk with a tutor that answers: asking, grading, switching and leaving, in any order.
-  for seed in ${TUTOR_SEEDS:-44 55}; do lane "deep-ft$seed" flow_fuzz.js "window.FORGE_SEED=$seed; window.FORGE_STEPS=${FUZZ_STEPS:-300};" tutor; done
+  for seed in ${TUTOR_SEEDS-44 55}; do lane "deep-ft$seed" flow_fuzz.js "window.FORGE_SEED=$seed; window.FORGE_STEPS=${FUZZ_STEPS:-300};" tutor; done
   WD=$MAIN_WD
 fi
 if [ -n "${DEEP_ONLY:-}" ]; then
@@ -212,7 +221,7 @@ json.dump({"gone": gone, "cut": cut, "texts": keep, "lost_text": open(os.path.jo
 PY
 # While it runs, a second copy and a command-line import are tried on the same data.
 during_a3() {
-  "$BIN" import "$ROOT/Sample/BookDojo" > "$1/second-import.log" 2>&1; echo $? > "$1/second-import.status"
+  "$BIN" import "$SAMPLE" > "$1/second-import.log" 2>&1; echo $? > "$1/second-import.status"
   WAYLAND_DISPLAY=$WD DISPLAY= GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 "$BIN" > "$1/second-copy.log" 2>&1 &
   local second=$!; sleep 3; kill $second 2>/dev/null
 }

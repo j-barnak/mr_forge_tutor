@@ -284,10 +284,22 @@ fn ConfusionsView() -> Element {
                         let _ = app.history().keep(&crate::app::confusions_name(&slug), &text, "saved", chrono::Utc::now());
                     }
                     let (open, parked, settled) = forge_core::confusions::counts(&app.confusions_text.peek());
-                    if !*app.confusions_quiet.peek() {
-                        app.say(&format!("Confusions saved · {open} open, {parked} parked, {settled} settled"));
+                    if *app.confusions_quiet.peek() {
+                        session::sync_after_save(app);
+                    } else {
+                        // One settled here, with Enter, becomes a topic like one settled with /resolve.
+                        let slug = slug.clone();
+                        spawn(async move {
+                            let made = session::settled_to_topics(app, &slug).await;
+                            let more = match made {
+                                0 => String::new(),
+                                1 => " · the one you settled is now a topic, so it is asked again later".to_string(),
+                                n => format!(" · the {n} you settled are now topics, so they are asked again later"),
+                            };
+                            app.say(&format!("Confusions saved · {open} open, {parked} parked, {settled} settled{more}"));
+                            session::sync_after_save(app);
+                        });
                     }
-                    session::sync_after_save(app);
                 }
             },
             on_problem: move |text: String| editor_problem(app, &text),
@@ -1486,6 +1498,8 @@ struct HomeRow {
     kind: u8,
     /// Still being written: its topics are not asked yet.
     wip: bool,
+    /// A book or section that is not finished: it is empty, or a chapter in it is still in progress.
+    unfinished: bool,
     /// `c:<chapter>` or `s:<path>`: how a move names it. Empty for rows that cannot move.
     item: String,
     /// A book or section: its path. A chapter: what it sits under.
@@ -1691,6 +1705,7 @@ fn HomeView() -> Element {
                 kind: match r.kind { Kind::Book => 1, Kind::Section => 2, Kind::Chapter => 3, Kind::Unfiled => 4 },
                 item: if r.kind == Kind::Unfiled { String::new() } else { r.item() },
                 wip: r.kind == Kind::Chapter && state.wip.contains(&r.slug),
+                unfinished: false,
                 path: r.path,
                 name: r.name,
                 depth: r.depth,
@@ -1710,6 +1725,9 @@ fn HomeView() -> Element {
                 due += r.due;
             }
             (rows[i].n, rows[i].proven, rows[i].due) = (n, proven, due);
+            // In progress until every chapter in it is finished with /done; a new, empty one is in progress too.
+            let mut inside = rows.iter().filter(|r| r.kind == 3 && forge_core::tree::under(&r.path, &rows[i].path)).map(|r| r.wip).peekable();
+            rows[i].unfinished = inside.peek().is_none() || inside.any(|wip| wip);
         }
     }
     if !needle.is_empty() {
@@ -1729,14 +1747,14 @@ fn HomeView() -> Element {
     } else if let Some(c) = current.as_ref().filter(|c| titled.iter().any(|(s, _)| s == *c)) {
         // The chapter you were in, first: one Enter picks it up.
         let (n, proven, due, made, badge) = stat(c);
-        rows.insert(0, HomeRow { kind: 0, wip: state.wip.contains(c), item: String::new(), path: state.place_of(c).to_string(), slug: c.clone(), name: app.title(c), depth: 0, n, proven, due, made, badge, confused: confused.get(c).copied().unwrap_or(0) });
+        rows.insert(0, HomeRow { kind: 0, unfinished: false, wip: state.wip.contains(c), item: String::new(), path: state.place_of(c).to_string(), slug: c.clone(), name: app.title(c), depth: 0, n, proven, due, made, badge, confused: confused.get(c).copied().unwrap_or(0) });
     }
     if needle.is_empty() {
         // Chapters still being written, together in one place near the top: each is also where it belongs in its book.
         let mut writing: Vec<HomeRow> = rows.iter().filter(|r| r.kind == 3 && r.wip).cloned().map(|r| HomeRow { kind: 6, item: String::new(), depth: 1, ..r }).collect();
         if !writing.is_empty() {
             let at = usize::from(rows.first().is_some_and(|r| r.kind == 0));
-            let head = HomeRow { kind: 5, wip: false, item: String::new(), path: String::new(), slug: String::new(), name: "In progress".to_string(), depth: 0, n: writing.len(), proven: 0, due: 0, made: 0, badge: String::new(), confused: 0 };
+            let head = HomeRow { kind: 5, unfinished: false, wip: false, item: String::new(), path: String::new(), slug: String::new(), name: "In progress".to_string(), depth: 0, n: writing.len(), proven: 0, due: 0, made: 0, badge: String::new(), confused: 0 };
             writing.insert(0, head);
             rows.splice(at..at, writing);
         }
@@ -1923,6 +1941,7 @@ fn HomeView() -> Element {
                         },
                         if row.kind == 0 { span { class: "w", "Continue" } }
                         if row.wip { span { class: "emblem", title: "Work in progress: its topics are not asked yet", "WIP" } }
+                        if row.unfinished { span { class: "emblem", title: "In progress: it has no chapters yet, or one in it is not finished with /done", "WIP" } }
                         if row.confused > 0 { span { class: "confused", title: "Confusions you wrote down that are still open (Alt+8)", if row.confused == 1 { "1 CONFUSION" } else { "{row.confused} CONFUSIONS" } } }
                         span { class: "t", "{row.name}" }
                         if row.kind == 5 { span { class: "w", "{row.n}" } }

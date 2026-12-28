@@ -231,7 +231,7 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, pick, name, hom
   await wait(300);
   key("Enter");
   await wait(300);
-  await ex("w", 1200);
+  await ex("w", 1500);
   await shot("w-conf-cycled");
   await prompt("/home", 1200);
   await shot("w-conf-home");
@@ -281,6 +281,19 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, pick, name, hom
   await shot("w-conf-wq");
   await wait(7000);
   await shot("w-conf-synced");
+
+  // A book is in progress while it is empty or a chapter in it is; finished when all of them are.
+  await prompt("/book Wip Shelf", 1500);
+  await prompt("/home", 1200);
+  await shot("w-book-empty");
+  await prompt("/open wip-by-new", 1500);
+  await prompt("/move Wip Shelf", 1500);
+  await prompt("/home", 1200);
+  await shot("w-book-done");
+  await prompt("/open wip-by-mastery", 1500);
+  await prompt("/move Wip Shelf", 1500);
+  await prompt("/home", 1200);
+  await shot("w-book-wip");
 
   await prompt("/fit", 1500);
   await shot("w-fit");

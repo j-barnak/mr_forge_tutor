@@ -99,9 +99,13 @@ pub async fn install(how: Installed) -> Result<()> {
     install_from(how, &base("FORGE_UPDATE_RAW", "https://raw.githubusercontent.com")).await
 }
 
+/// How the Windows installer begins: what is downloaded is run only if it is that.
+const WINDOWS_INSTALLER: &str = "# Mr. Forge Fire installer for Windows";
+
 async fn install_from(how: Installed, raw: &str) -> Result<()> {
     static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let script = match how {
+        Installed::Script if cfg!(windows) => "install/InstallWindows.ps1",
         Installed::Script => "install/ubuntu.sh",
         Installed::MacApp => "install/InstallMacAll.sh",
         Installed::Cargo => return cargo_update("cargo").await,
@@ -113,7 +117,7 @@ async fn install_from(how: Installed, raw: &str) -> Result<()> {
         bail!("the installer could not be downloaded ({})", answer.status());
     }
     let text = answer.text().await?;
-    if !text.starts_with("#!") {
+    if !text.starts_with("#!") && !text.starts_with(WINDOWS_INSTALLER) {
         bail!("what was downloaded is not the installer");
     }
     let dir = std::env::temp_dir().join(format!("mr-forge-fire-update-{}-{}", std::process::id(), RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
@@ -122,7 +126,14 @@ async fn install_from(how: Installed, raw: &str) -> Result<()> {
     let file = dir.join(script.rsplit('/').next().unwrap_or(script));
     std::fs::write(&file, text)?;
     // The app is open, which the installer otherwise refuses: here that is expected.
-    let out = tokio::process::Command::new("bash").arg(&file).env("FORGE_UPDATE_RUNNING", "1").output().await;
+    let mut run = if cfg!(windows) && how == Installed::Script {
+        let mut run = tokio::process::Command::new("powershell");
+        run.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
+        run
+    } else {
+        tokio::process::Command::new("bash")
+    };
+    let out = run.arg(&file).env("FORGE_UPDATE_RUNNING", "1").output().await;
     let _ = std::fs::remove_dir_all(&dir);
     let out = out.context("the installer could not be started")?;
     if !out.status.success() {
@@ -222,6 +233,8 @@ mod tests {
         assert!(latest_from("http://127.0.0.1:9").await.is_err(), "nobody answering");
     }
 
+    // Uses a shell script as a stand-in program: the systems that have one.
+    #[cfg(unix)]
     #[tokio::test]
     async fn updating_runs_the_installer_for_this_kind_of_copy_and_reports_a_failure() {
         let dir = tempfile::tempdir().unwrap();
@@ -243,6 +256,8 @@ mod tests {
         assert!(install_from(Installed::Other, &url).await.is_err());
     }
 
+    // Uses a shell script as a stand-in program: the systems that have one.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_copy_from_cargo_is_updated_by_cargo_and_a_failure_is_reported() {
         use std::os::unix::fs::PermissionsExt;

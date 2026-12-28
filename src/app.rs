@@ -199,6 +199,8 @@ pub struct App {
     pub confusions_text: Signal<String>,
     /// A command is writing the confusions and will say what it did: the save itself stays quiet.
     pub confusions_quiet: Signal<bool>,
+    /// The chapter and its confusions as last looked through for newly settled ones.
+    pub confusions_base: Signal<(String, String)>,
     /// How many confusions each chapter still has open. Chapters with none are not in it.
     pub confused: Signal<std::collections::BTreeMap<String, usize>>,
     /// The chapter open before this one, for the back-and-forth key.
@@ -318,6 +320,7 @@ impl App {
             ed_confusions: Signal::new(None),
             confusions_text: Signal::new(String::new()),
             confusions_quiet: Signal::new(false),
+            confusions_base: Signal::new((String::new(), String::new())),
             confused: Signal::new(confused),
             prev_chapter: Signal::new(None),
             leader: Signal::new(false),

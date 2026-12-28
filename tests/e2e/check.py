@@ -1282,8 +1282,9 @@ if sw("w-verify"):
     check("confusions · written in depth: lines and code under a confusion belong to it, and a bullet in code is not one", r["app"]["confused"] == {"wip-by-new": 2} and "Confusions saved · 2 open, 0 parked, 0 settled" in flat(r), (flat(r)[:120], r["app"]["confused"]))
     r = sw("w-conf-entered")
     check("confusions · Enter anywhere inside a confusion settles that one", r["app"]["confused"] == {"wip-by-new": 1} and "1 open, 0 parked, 1 settled" in flat(r) and "- [x] why does the walk happen twice" in r["confusions"], (flat(r)[:120], r["confusions"][:120]))
+    check("confusions · one settled with Enter becomes a topic when the pane is saved, as with /resolve", "the one you settled is now a topic" in flat(r) and topics_new.count("This once confused me: “why does the walk happen twice”") == 1, (flat(r)[:200], topics_new[-300:]))
     r = sw("w-conf-cycled")
-    check("confusions · Enter three times goes settled, parked, open again, and from inside its code", "1 open, 0 parked, 1 settled" in flat(r) and "- [ ] second one here" in r["confusions"] and "- code, not a confusion" in r["confusions"], (flat(r)[:120], r["confusions"][:200]))
+    check("confusions · Enter three times goes settled, parked, open again, from inside its code, and one that ends open makes no topic", "1 open, 0 parked, 1 settled" in flat(r) and "now a topic" not in flat(r) and "- [ ] second one here" in r["confusions"] and "- code, not a confusion" in r["confusions"], (flat(r)[:160], r["confusions"][:200]))
     r = sw("w-conf-home")
     check("confusions · the chapter list marks the chapter, clearly and apart from WIP", any(x.startswith("Wip By New: 1 CONFUSION") for x in r["confusedRows"]) and all("Wip By Mastery" not in x for x in r["confusedRows"]), r["confusedRows"])
     r = sw("w-conf-follow")
@@ -1298,7 +1299,7 @@ if sw("w-verify"):
     check("confusions · /resolve with words settles it and writes them under everything already written there", "- [x] second one here\n```\n- code, not a confusion\n```\n  Settled: the second walk fills the cache\n" in conf and "wip-by-new" not in r["app"]["confused"] and "Settled · none left open" in flat(r), (conf, flat(r)[:140]))
     check("confusions · a settled confusion becomes one topic, to be asked again", topics_new.count("This once confused me: “second one here”") == 1 and "it is now a topic" in flat(r), topics_new[-200:])
     r = sw("w-conf-already")
-    check("confusions · settling it twice changes nothing and says so", "already settled" in flat(r) and conf.count("Settled:") == 1 and topics_new.count("This once confused me") == 1, flat(r)[:120])
+    check("confusions · settling it twice changes nothing and says so", "already settled" in flat(r) and conf.count("Settled:") == 1 and topics_new.count("This once confused me") == 2, flat(r)[:120])
     r = sw("w-conf-reopened")
     check("confusions · /reopen makes one open again", r["app"]["confused"].get("wip-by-new") == 1 and "Open again · 1 still open" in flat(r), (r["app"]["confused"], flat(r)[:100]))
     r = sw("w-conf-done")
@@ -1320,6 +1321,13 @@ if sw("w-verify"):
     check("confusions · earlier versions are kept in the history", len(hist.split()) >= 2, hist[:200])
     errors = [e[:120] for k in ("w-conf-added", "w-conf-follow", "w-conf-resolved", "w-conf-synced") for e in sw(k)["feed"] if e.startswith("error")]
     check("confusions · no error at any step", not errors, errors)
+
+    r = sw("w-book-empty")
+    check("wip · a new book is in progress from the start, marked WIP", "Wip Shelf" in r["emblems"], r["emblems"])
+    r = sw("w-book-done")
+    check("wip · a book whose every chapter is finished with /done loses the mark", "Wip Shelf" not in r["emblems"] and "wip-by-new" not in r["app"]["wip"], (r["emblems"], r["app"]["wip"]))
+    r = sw("w-book-wip")
+    check("wip · and has it again as soon as a chapter in it is in progress", "Wip Shelf" in r["emblems"] and "wip-by-mastery" in r["app"]["wip"], (r["emblems"], r["app"]["wip"]))
 
     r = sw("w-fit")
     check("fit · /fit with too little history says how much it takes and keeps the standard schedule", "takes 300" in r["log"][-1] and "standard schedule is used" in r["log"][-1], r["log"][-1][:200])

@@ -77,6 +77,34 @@ That downloads the latest release, checks it starts on your Mac, puts
 is ad-hoc signed, not notarized). Running it again updates. From a checkout,
 `install/InstallMacAll.sh --build` builds it for the Mac you are on, Intel included.
 
+### Windows 10 and 11 (64-bit)
+
+Download [MrForgeFire.msi](https://github.com/j-barnak/mr_forge_tutor/releases/latest/download/MrForgeFire.msi)
+and double-click it. That is the whole install: no administrator prompt, the app
+with its own Neovim, and a Start Menu entry. Opening a newer one updates; the
+app also updates itself. To take it off: Settings > Apps > Mr. Forge Fire >
+Uninstall.
+
+The installer is not signed, so Windows may show "Windows protected your PC" the
+first time: choose More info, then Run anyway. Windows 11 already has the part
+that draws the app (the WebView2 Runtime); on Windows 10 the installer tells you
+if it is missing. Sync between computers needs
+[Git for Windows](https://git-scm.com/download/win) (`winget install Git.Git`).
+
+The same without a click, in PowerShell or the Command Prompt:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/install/InstallWindows.ps1 | iex"
+```
+
+From a checkout:
+
+```powershell
+install\InstallWindows.ps1             # install, or update
+install\InstallWindows.ps1 -Check      # check an install
+install\UninstallWindows.ps1           # take it off again
+```
+
 ### Uninstall
 
 Each install has its way back, and each is safe to run twice. None of them
@@ -86,6 +114,7 @@ picks them up.
 ```sh
 install/Uninstall2204.sh    # or Uninstall2404.sh, Uninstall2604.sh; also work as a wget one-liner
 install/UninstallMacAll.sh  # macOS (or drag the app to the Trash)
+install\UninstallWindows.ps1   # Windows (in PowerShell)
 mr_forge_fire uninstall-launcher && cargo uninstall mr_forge_fire    # cargo binstall
 ```
 
@@ -232,7 +261,7 @@ Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never d
 - The tutor is told the open ones. When it asks, it aims the question so that a good answer has to face them; it does not explain them. When it grades, it points you to the part of the chapter text that deals with one, or says the text does not settle it. It never gives links or outside material
 - `/resolve 2 <what settles it>` settles one in your own words; a bare tick is not enough. The words are kept under it, and it becomes a topic of the chapter so it is asked again later (delete that line in Topics if you would rather not)
 - `/park 2` sets one aside without settling it: still listed, no longer counted or sent to the tutor. `/reopen 2` brings it back
-- In the pane, `Enter` moves the confusion under the cursor one step on: open, settled, parked, open. `:w` saves and syncs, `:q` closes the pane
+- In the pane, `Enter` moves the confusion under the cursor one step on: open, settled, parked, open. One settled this way becomes a topic when you save, just as with `/resolve`; write what settled it under it if you like. `:w` saves and syncs, `:q` closes the pane
 - `/done` still finishes a chapter with confusions open, and says so
 - Changed on two computers, the two lists become one: every confusion of both, every line under each, and each as far along as either had it
 

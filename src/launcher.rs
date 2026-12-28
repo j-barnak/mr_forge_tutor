@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use forge_core::safe::write_atomic;
 
 pub const LOGO_SVG: &str = include_str!("../assets/logo.svg");
@@ -30,7 +30,7 @@ pub fn ensure() -> anyhow::Result<Option<PathBuf>> {
 
 /// Make sure the launcher entry and icon exist and point at this copy of the
 /// app. Returns the entry's path if anything was written.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn ensure() -> anyhow::Result<Option<PathBuf>> {
     let home = data_home().ok_or_else(|| anyhow::anyhow!("no home folder"))?;
     let exe = std::env::current_exe()?;
@@ -67,7 +67,7 @@ pub fn remove() -> anyhow::Result<Vec<PathBuf>> {
 
 /// Take the app out of the launcher: its entry and its icon, nothing else.
 /// Returns what was removed. Study data and settings are never touched.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn remove() -> anyhow::Result<Vec<PathBuf>> {
     let home = data_home().ok_or_else(|| anyhow::anyhow!("no home folder"))?;
     let mut gone = Vec::new();
@@ -83,4 +83,48 @@ pub fn remove() -> anyhow::Result<Vec<PathBuf>> {
         let _ = std::process::Command::new("gtk-update-icon-cache").args(["-q", "-t", "-f"]).arg(home.join("icons/hicolor")).output();
     }
     Ok(gone)
+}
+
+/// Where the Start Menu keeps a user's own programs (`FORGE_SHORTCUT_DIR` is for the tests).
+#[cfg(target_os = "windows")]
+fn start_menu() -> Option<PathBuf> {
+    std::env::var_os("FORGE_SHORTCUT_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Microsoft/Windows/Start Menu/Programs")))
+        .map(|d| d.join("Mr. Forge Fire.lnk"))
+}
+
+/// Make sure the Start Menu has the app. Returns the shortcut's path if it was written.
+///
+/// One that is there already is left alone, whichever copy it starts: the installer
+/// writes its own, and this is for a copy that came without one.
+#[cfg(target_os = "windows")]
+pub fn ensure() -> anyhow::Result<Option<PathBuf>> {
+    let _ = (data_home, LOGO_SVG, ID);
+    let link = start_menu().ok_or_else(|| anyhow::anyhow!("no Start Menu folder"))?;
+    if link.exists() {
+        return Ok(None);
+    }
+    if let Some(dir) = link.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let exe = std::env::current_exe()?;
+    // Paths go in as arguments, never into the script text.
+    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($args[0]); $s.TargetPath = $args[1]; $s.WorkingDirectory = (Split-Path $args[1]); $s.Description = 'Study by recall, with Vim'; $s.Save()";
+    let out = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).arg(&link).arg(&exe).output()?;
+    if !out.status.success() || !link.exists() {
+        anyhow::bail!("the Start Menu shortcut could not be written");
+    }
+    Ok(Some(link))
+}
+
+/// Take the app out of the Start Menu: its shortcut, nothing else.
+#[cfg(target_os = "windows")]
+pub fn remove() -> anyhow::Result<Vec<PathBuf>> {
+    let Some(link) = start_menu() else { return Ok(Vec::new()) };
+    match std::fs::remove_file(&link) {
+        Ok(()) => Ok(vec![link]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(anyhow::anyhow!("could not remove {}: {e}", link.display())),
+    }
 }

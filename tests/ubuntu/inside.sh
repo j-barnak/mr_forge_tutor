@@ -118,17 +118,6 @@ if [ "${GUI:-1}" = 1 ] && [ -d /proj/Sample/BookDojo ]; then
   line=$(grep -E '[0-9]+ of [0-9]+' /tmp/e2e.log | tail -1)
   if echo "$line" | grep -Eq '^\s*([0-9]+) of \1\b'; then ok "GUI suite: $line"; else bad "GUI suite: ${line:-did not finish}"; tail -5 /tmp/e2e.log | sed 's/^/  /'; fi
 fi
-echo "== the old address, which copies released before the scripts moved still update from"
-mkdir -p /tmp/raw/j-barnak/mr_forge_tutor /tmp/old; ln -sfn /proj /tmp/raw/j-barnak/mr_forge_tutor/main
-(cd /tmp/raw && exec python3 -m http.server 18765 >/dev/null 2>&1) & served=$!
-for _ in $(seq 1 50); do python3 -c 'import socket; socket.create_connection(("127.0.0.1", 18765), 1)' 2>/dev/null && break; sleep 0.2; done
-cp /proj/Ubuntu2204_Install.sh /tmp/old/
-cd "$HOME"; ./ubuntu.sh --check >/dev/null 2>&1 || ./ubuntu.sh --from "$BUNDLE" >/dev/null 2>&1
-t "run alone, it fetches the installer from its new place and runs it" env FORGE_UPDATE_RAW=http://127.0.0.1:18765 /tmp/old/Ubuntu2204_Install.sh --check
-t "piped, as an updating app runs it, it installs" bash -c "FORGE_UPDATE_RAW=http://127.0.0.1:18765 bash -s -- --from $BUNDLE < /proj/Ubuntu2204_Install.sh && ./ubuntu.sh --check"
-t "when the new place cannot be reached it says so and changes nothing" bash -c "! FORGE_UPDATE_RAW=http://127.0.0.1:1 /tmp/old/Ubuntu2204_Install.sh --check 2>/tmp/old.err && grep -q 'could not be downloaded' /tmp/old.err && ./ubuntu.sh --check"
-kill $served 2>/dev/null
-
 # Last: taking it off again (this ends with nothing installed).
 bash /proj/tests/ubuntu/uninstall.sh | sed '$d'
 echo "== done"

@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04, macos-latest, macos-15]
+        os: [ubuntu-22.04, ubuntu-24.04, macos-latest, macos-15, windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -164,4 +164,116 @@ jobs:
             ${{ runner.temp }}/smoke/**/*.png
             ${{ runner.temp }}/smoke/**/*.jsonl
             ${{ runner.temp }}/smoke/**/*.log
+          if-no-files-found: ignore
+
+  # Windows 10 and 11 share what the two Windows Server images run: the app is built,
+  # linted for Windows, driven from nothing to a studied chapter on the real desktop,
+  # and installed, updated while open, and uninstalled with the real installer.
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
+      - name: The app's own tests
+        run: cargo test --bin mr_forge_fire
+      - name: Clippy, for Windows
+        run: cargo clippy --workspace --all-targets
+      - name: Bundle
+        shell: pwsh
+        env:
+          FORGE_TEST_NEXT: "1"
+        run: |
+          scripts/package-windows.ps1
+          $v = & dist/mr-forge-fire/mr_forge_fire.exe --version
+          if ($LASTEXITCODE -ne 0 -or -not $v) { throw "the bundled app does not answer" }
+          Write-Output "bundled: $v"
+      - name: From nothing to a studied chapter
+        shell: bash
+        run: |
+          cargo build
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/debug/mr_forge_fire.exe "$RUNNER_TEMP/bin/"
+          cp -r dist/mr-forge-fire/nvim "$RUNNER_TEMP/bin/nvim"
+          SMOKE_BIN="$RUNNER_TEMP/bin/mr_forge_fire.exe" SMOKE_DIR="$RUNNER_TEMP/smoke" tests/smoke/run.sh
+      - name: Install, update while open, and uninstall, each twice, with study data and Vim settings in place
+        if: always()
+        shell: powershell
+        run: tests/windows/install.ps1 dist/MrForgeFire.msi dist/MrForgeFire-next.msi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/smoke/**/*.jsonl
+            ${{ runner.temp }}/smoke/**/*.log
+            dist/MrForgeFire.msi
+          if-no-files-found: ignore
+
+  # The exhaustive part of the GUI suite, on the real app on a headless display:
+  # every pair of pane actions, every editor state against every chapter operation,
+  # and seeded random walks that interleave everything (chapters, books, panes, the
+  # to-do list, confusions, the tutor), with nothing lost checked at every step.
+  # It starts from a made-up study folder in the repository; split over jobs so each
+  # machine runs a handful of app windows at once.
+  walks:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: random-walks, ed: "", pane: "", fuzz: "11 22 33", tutor: "44 55" }
+          - { part: pane-pairs, ed: "", pane: "0 1 2 3 4 5", fuzz: "", tutor: "" }
+          - { part: editor-states-1, ed: "0 1 2 3 4 5", pane: "", fuzz: "", tutor: "" }
+          - { part: editor-states-2, ed: "6 7 8 9 10 11", pane: "", fuzz: "", tutor: "" }
+          - { part: editor-states-3, ed: "12 13 14 15 16", pane: "", fuzz: "", tutor: "" }
+    name: walks (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build libraries and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev libdbus-1-dev pkg-config sway grim python3 git wl-clipboard procps
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-24.04
+      - name: The app, with its editor beside it
+        run: |
+          cargo build
+          mkdir -p "$RUNNER_TEMP/bin/nvim"
+          cp target/debug/mr_forge_fire "$RUNNER_TEMP/bin/"
+          curl -fsSL https://github.com/neovim/neovim/releases/download/v0.12.5/nvim-linux-x86_64.tar.gz | tar -xz -C "$RUNNER_TEMP/bin/nvim" --strip-components=1
+          "$RUNNER_TEMP/bin/nvim/bin/nvim" --version | head -1
+      - name: ${{ matrix.part }}
+        shell: bash
+        env:
+          ED_ONLY: ${{ matrix.ed }}
+          PANE_ONLY: ${{ matrix.pane }}
+          FUZZ_SEEDS: ${{ matrix.fuzz }}
+          TUTOR_SEEDS: ${{ matrix.tutor }}
+        run: |
+          # A session folder of its own: a bare runner has none.
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+          E2E_BIN="$RUNNER_TEMP/bin/mr_forge_fire" E2E_DIR="$RUNNER_TEMP/e2e" tests/e2e/run.sh | tee "$RUNNER_TEMP/e2e.log"
+          # A run that checked nothing is not a pass.
+          grep -Eq '^[1-9][0-9]* of [0-9]+ ' "$RUNNER_TEMP/e2e.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: walks-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/e2e.log
+            ${{ runner.temp }}/e2e/**/report.jsonl
+            ${{ runner.temp }}/e2e/**/app.log
           if-no-files-found: ignore

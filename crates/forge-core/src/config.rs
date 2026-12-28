@@ -281,6 +281,10 @@ pub struct Local;
 
 impl Local {
     pub fn dir() -> PathBuf {
+        // Named outright: for tests on systems where the settings folder cannot be moved.
+        if let Some(dir) = std::env::var_os("FORGE_LOCAL").filter(|d| !d.is_empty()) {
+            return PathBuf::from(dir);
+        }
         let config = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
         // On macOS the config and data directories are the same
         // (~/Library/Application Support), so per-machine state would land in

@@ -1,3 +1,6 @@
+// On Windows the app is a window, not a console program: no black box opens behind it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use dioxus::prelude::*;
 use forge_core::config::{Local, Workspace};
 use forge_core::state::Scheduler;
@@ -43,6 +46,17 @@ fn main() {
     use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first() {
+        // A command typed in a terminal answers in that terminal (a windowed program on
+        // Windows has none of its own; output sent to a file or pipe needs nothing).
+        #[cfg(all(windows, not(debug_assertions)))]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn AttachConsole(process: u32) -> i32;
+            }
+            // The parent's console, if there is one; nothing changes if there is not.
+            unsafe { AttachConsole(u32::MAX) };
+        }
         std::process::exit(match cli(cmd, &args[1..]) {
             Ok(()) => 0,
             Err(e) => {
@@ -50,6 +64,18 @@ fn main() {
                 1
             }
         });
+    }
+    // An update made while the app was open moved the running program aside (on Windows a
+    // running program cannot be replaced). Those copies are no longer in use: they go.
+    #[cfg(windows)]
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) {
+        for dir in [dir.clone(), dir.join("nvim").join("bin")] {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().contains(".old-") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
     }
     // If the app ever stops on a fault of its own, it leaves a short note for the
     // next start. What was being typed is already kept as it is typed (the safety

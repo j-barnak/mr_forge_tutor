@@ -4069,7 +4069,8 @@ setup()
 ";
 
 /// Keys of the Confusions pane: Enter moves the confusion the cursor is in one step on
-/// (open, settled, parked, open again). Writing is plain Vim, so a confusion can run as
+/// (open, settled, parked, open again). One settled this way becomes a topic when the
+/// pane is saved, as with `/resolve`. Writing is plain Vim, so a confusion can run as
 /// deep as it needs; only a bullet at the left edge starts a new one.
 pub const CONFUSIONS_LUA: &str = r"
 local function step()
@@ -4098,6 +4099,42 @@ vim.api.nvim_create_autocmd('BufEnter', { callback = setup })
 setup()
 ";
 
+/// Each confusion settled since the last look becomes a topic of the chapter, once: by
+/// `/resolve`, or by Enter in the pane and a save. How many did. One whose topic is
+/// already there, or was settled before, is left alone, so a topic the learner deleted
+/// does not come back.
+pub async fn settled_to_topics(app: App, chapter: &str) -> usize {
+    use forge_core::confusions::{self, Status};
+    let after = std::fs::read_to_string(app.ws.peek().confusions(chapter)).unwrap_or_default();
+    let mut base = app.confusions_base;
+    let before = base.peek().clone();
+    base.set((chapter.to_string(), after.clone()));
+    if before.0 != chapter {
+        return 0;
+    }
+    let name = |head: &str| head.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let was: Vec<String> = confusions::parse(&before.1).into_iter().filter(|i| i.status == Status::Resolved).map(|i| name(&i.head)).collect();
+    let mut topics = topics_now(app, chapter).await;
+    let mut added = 0;
+    for item in confusions::parse(&after) {
+        if item.status != Status::Resolved || item.head.trim().is_empty() || was.contains(&name(&item.head)) {
+            continue;
+        }
+        let bullet = confusions::as_topic(&item.head);
+        if topics.contains(bullet.trim()) {
+            continue;
+        }
+        if let Some(with) = forge_core::mastery::add_topic(&topics, &bullet) {
+            topics = with;
+            added += 1;
+        }
+    }
+    if added > 0 && !write_topics(app, chapter, &topics, "topic from a settled confusion").await {
+        return 0;
+    }
+    added
+}
+
 /// Point the confusions editor, if it is running, at a chapter's file. Saved first, so
 /// what was written stays with the chapter it was written for. False if it could not be done.
 pub async fn point_confusions(app: App, chapter: &str) -> bool {
@@ -4114,8 +4151,13 @@ pub async fn point_confusions(app: App, chapter: &str) -> bool {
             }
         }
     }
+    let on_disk = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut base = app.confusions_base;
+    if base.peek().0 != chapter {
+        base.set((chapter.to_string(), on_disk.clone()));
+    }
     let mut held = app.confusions_text;
-    held.set(std::fs::read_to_string(&file).unwrap_or_default());
+    held.set(on_disk);
     true
 }
 
@@ -4242,6 +4284,9 @@ async fn cmd_settle(app: App, arg: &str, to: forge_core::confusions::Status) {
     if item.status == to {
         return app.say(&format!("“{}” is already {}", item.head, match to { Status::Resolved => "settled", Status::Parked => "parked", Status::Open => "open" }));
     }
+    // Whatever this settles is looked for against the confusions as they are now.
+    let mut base = app.confusions_base;
+    base.set((chapter.clone(), now.clone()));
     let new = match to {
         Status::Resolved => {
             if rest.is_empty() {
@@ -4262,11 +4307,7 @@ async fn cmd_settle(app: App, arg: &str, to: forge_core::confusions::Status) {
         Status::Open => app.say(&format!("Open again · {left}")),
         Status::Resolved => {
             // It becomes a topic, so it is asked again and graded against the text like any other.
-            let topics = topics_now(app, &chapter).await;
-            let added = match forge_core::mastery::add_topic(&topics, &confusions::as_topic(&item.head)) {
-                Some(with) => write_topics(app, &chapter, &with, "topic from a settled confusion").await,
-                None => false,
-            };
+            let added = settled_to_topics(app, &chapter).await > 0;
             app.say(&if added {
                 format!("Settled · {left} · it is now a topic, so it is asked again later · delete that line in Topics if you would rather not")
             } else {
@@ -4397,7 +4438,7 @@ pub fn here(app: App) -> String {
     match focus {
         Pane::Home => add("In the list", "`j` `k` move · `Enter` opens · `a` chapter · `s` section · `B` book · `m` move · `r` rename · `d` delete · `u` takes back · right-click or drag"),
         Pane::Cards => add("Cards", "`/card` from this topic · `Alt+v` vets · `Alt+Enter` sends to Anki · `Alt+5` list"),
-        Pane::Confusions => add("Your confusions about this chapter", "write each as a bullet, with as much under it as you like · `Enter` moves one on: open, settled, parked · `:w` saves and syncs · `/resolve <number> <what settles it>` settles one in your own words and brings it back later as a topic · `/park <number>` sets one aside"),
+        Pane::Confusions => add("Your confusions about this chapter", "write each as a bullet, with as much under it as you like · `Enter` moves one on: open, settled, parked · a settled one becomes a topic when you save, so it is asked again · write what settled it under it · `:w` saves and syncs · `/resolve <number> <what settles it>` settles one in your own words and brings it back later as a topic · `/park <number>` sets one aside"),
         Pane::Todo => add("The to-do list", "`Enter` ticks a line · `o` starts the next item · `:w` saves and syncs · `:q` closes the pane · `/todo <words>` adds from anywhere"),
         Pane::Mastery | Pane::Excerpt | Pane::Answer | Pane::Vimrc => add("In this editor", "Vim as usual · `:w` saves and syncs · `:q` never loses the pane or the text"),
         Pane::Tutor => add("At the prompt", "`/` then `Tab` completes a command · `Alt+p` lists them all"),
