@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Mr. Forge Fire on Ubuntu 24.04 (i3 or sway, X11 or Wayland): install, update, check, uninstall.
-#   ./Install2404.sh                 install or update to the latest release
-#   ./Install2404.sh --check         is it installed and able to start?
-#   ./Install2404.sh --uninstall     take it off again
-#   ./Install2404.sh --from <bundle> install from a bundle already downloaded
-#   ./Install2404.sh --build         build from this checkout instead of downloading
+# Mr. Forge Fire on Ubuntu 22.04 (i3 or sway, X11 or Wayland): install, update, check, uninstall.
+#   install/Install2204.sh                 install or update to the latest release
+#   install/Install2204.sh --check         is it installed and able to start?
+#   install/Install2204.sh --uninstall     take it off again
+#   install/Install2204.sh --from <bundle> install from a bundle already downloaded
+#   install/Install2204.sh --build         build from this checkout instead of downloading
 # One line, nothing downloaded first:
-#   wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Install2404.sh | bash
+#   wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/install/Install2204.sh | bash
 # Your study data, settings, Vim settings and API key are never touched, by an
 # install, an update or an uninstall. A copy installed earlier with cargo is
 # left where it is.
 set -euo pipefail
-WANT=24.04
+WANT=22.04
 REPO=j-barnak/mr_forge_tutor
 have=$(. /etc/os-release 2>/dev/null && echo "${ID:-}-${VERSION_ID:-}") || have=
 case "$have" in
@@ -23,11 +23,11 @@ case "$have" in
 esac
 # The installer itself: the one beside this script, else the published one.
 here=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd) || here=
-if [ -n "$here" ] && [ -f "$here/Ubuntu2204_Install.sh" ]; then
-  exec bash "$here/Ubuntu2204_Install.sh" "$@"
+if [ -n "$here" ] && [ -f "$here/ubuntu.sh" ]; then
+  exec bash "$here/ubuntu.sh" "$@"
 fi
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-url="https://raw.githubusercontent.com/$REPO/main/Ubuntu2204_Install.sh"
+url="https://raw.githubusercontent.com/$REPO/main/install/ubuntu.sh"
 if command -v curl >/dev/null; then curl -fsSL "$url" -o "$work/install.sh"
 elif command -v wget >/dev/null; then wget -qO "$work/install.sh" "$url"
 else echo "Could not install: neither wget nor curl is here (sudo apt-get install wget)." >&2; exit 1; fi

@@ -7,16 +7,16 @@ t() { local what=$1; shift; if "$@" >/tmp/t.out 2>&1; then ok "$what"; else bad 
 BUNDLE=/out/mr-forge-fire-linux-x86_64.tar.gz
 APP=$HOME/.local/share/mr-forge-fire-app
 ENTRY=$HOME/.local/share/applications/mr_forge_fire.desktop
-cp /proj/Ubuntu2204_Install.sh "$HOME/"
+cp /proj/install/ubuntu.sh "$HOME/"
 cd "$HOME"
 echo "== install on a clean Ubuntu $UBUNTU"
 
 t "nothing of the app is here before" bash -c '! test -e ~/.local/share/mr-forge-fire-app && ! command -v nvim'
-t "a wrong option is refused and installs nothing" bash -c '! ./Ubuntu2204_Install.sh --nonsense && ! test -e ~/.local/share/mr-forge-fire-app'
-t "--check says so when nothing is installed" bash -c '! ./Ubuntu2204_Install.sh --check'
-t "a bundle that is not one is refused" bash -c 'echo junk > /tmp/junk.tar.gz; ! ./Ubuntu2204_Install.sh --from /tmp/junk.tar.gz && ! test -e ~/.local/share/mr-forge-fire-app/mr_forge_fire'
+t "a wrong option is refused and installs nothing" bash -c '! ./ubuntu.sh --nonsense && ! test -e ~/.local/share/mr-forge-fire-app'
+t "--check says so when nothing is installed" bash -c '! ./ubuntu.sh --check'
+t "a bundle that is not one is refused" bash -c 'echo junk > /tmp/junk.tar.gz; ! ./ubuntu.sh --from /tmp/junk.tar.gz && ! test -e ~/.local/share/mr-forge-fire-app/mr_forge_fire'
 # The one-line install: the script piped into bash, as the README gives it.
-bash -s -- --from "$BUNDLE" < ./Ubuntu2204_Install.sh > /tmp/install1.log 2>&1 && ok "the installer runs from scratch, piped into bash as the one-line install does" || { bad "the installer runs from scratch"; tail -20 /tmp/install1.log | sed 's/^/  /'; }
+bash -s -- --from "$BUNDLE" < ./ubuntu.sh > /tmp/install1.log 2>&1 && ok "the installer runs from scratch, piped into bash as the one-line install does" || { bad "the installer runs from scratch"; tail -20 /tmp/install1.log | sed 's/^/  /'; }
 t "the app, its editor and the command are in place" test -x "$APP/mr_forge_fire" -a -x "$APP/nvim/bin/nvim" -a -x "$HOME/.local/bin/mr-forge-fire"
 t "every library the app loads is on the system" bash -c "! ldd $APP/mr_forge_fire $APP/nvim/bin/nvim | grep 'not found'"
 t "the app starts (--version)" "$HOME/.local/bin/mr-forge-fire" --version
@@ -27,7 +27,7 @@ t "the launcher entry has its name, icon and window class" bash -c "grep -q '^Na
 t "the icon is installed and is an image" bash -c "grep -q '<svg' ~/.local/share/icons/hicolor/scalable/apps/mr_forge_fire.svg"
 t "copy and paste have what they go through, on Wayland and on X11" bash -c "command -v wl-copy && command -v wl-paste && command -v xclip"
 t "the uninstaller is kept with the app" test -x "$APP/uninstall.sh"
-t "--check passes" ./Ubuntu2204_Install.sh --check
+t "--check passes" ./ubuntu.sh --check
 t "nothing was installed as root outside the system packages" bash -c "! find ~/.local -user root | grep ."
 
 # Study data is never touched: put some there, install again, compare.
@@ -36,23 +36,23 @@ mkdir -p "$DATA/chapters/mine" "$DATA/log"
 echo "- What must survive an install?" > "$DATA/chapters/mine/MASTERY.md"
 echo '{"id":"x","at":"2026-12-01T09:00:00Z","type":"note"}' > "$DATA/log/dev.jsonl"
 before=$(cd "$DATA" && find . -type f -exec sha256sum {} + | sort)
-./Ubuntu2204_Install.sh --from "$BUNDLE" > /tmp/install2.log 2>&1 && ok "the installer runs a second time" || { bad "the installer runs a second time"; tail -20 /tmp/install2.log | sed 's/^/  /'; }
+./ubuntu.sh --from "$BUNDLE" > /tmp/install2.log 2>&1 && ok "the installer runs a second time" || { bad "the installer runs a second time"; tail -20 /tmp/install2.log | sed 's/^/  /'; }
 t "the second run asks for no packages" bash -c "! grep -q 'Installing system libraries' /tmp/install2.log"
 after=$(cd "$DATA" && find . -type f -exec sha256sum {} + | sort)
 t "study data is byte for byte the same after installing again" test "$before" = "$after"
-t "--check still passes" ./Ubuntu2204_Install.sh --check
+t "--check still passes" ./ubuntu.sh --check
 t "no half-installed copies are left behind" bash -c "! ls -d ~/.local/share/mr-forge-fire-app.* 2>/dev/null | grep ."
 # A release that cannot start here (built for a newer system, or damaged) leaves the working copy alone.
 rm -rf /tmp/bad && mkdir -p /tmp/bad/mr-forge-fire/nvim/bin && printf '#!/bin/sh\nexit 1\n' > /tmp/bad/mr-forge-fire/mr_forge_fire && cp "$APP/nvim/bin/nvim" /tmp/bad/mr-forge-fire/nvim/bin/ && chmod +x /tmp/bad/mr-forge-fire/mr_forge_fire && tar -czf /tmp/bad.tar.gz -C /tmp/bad mr-forge-fire
 kept=$(sha256sum < "$APP/mr_forge_fire")
-t "a release that does not start here is refused, and says so" bash -c "! ./Ubuntu2204_Install.sh --from /tmp/bad.tar.gz > /tmp/bad.log 2>&1 && grep -q 'nothing was changed' /tmp/bad.log"
-t "the working copy is still there and still passes" bash -c "test '$kept' = \"\$(sha256sum < $APP/mr_forge_fire)\" && ./Ubuntu2204_Install.sh --check && ! ls -d $APP.* 2>/dev/null | grep ."
-t "--help works, also piped" bash -c "./Ubuntu2204_Install.sh --help | grep -q uninstall && bash -s -- --help < ./Ubuntu2204_Install.sh | grep -q uninstall"
+t "a release that does not start here is refused, and says so" bash -c "! ./ubuntu.sh --from /tmp/bad.tar.gz > /tmp/bad.log 2>&1 && grep -q 'nothing was changed' /tmp/bad.log"
+t "the working copy is still there and still passes" bash -c "test '$kept' = \"\$(sha256sum < $APP/mr_forge_fire)\" && ./ubuntu.sh --check && ! ls -d $APP.* 2>/dev/null | grep ."
+t "--help works, also piped" bash -c "./ubuntu.sh --help | grep -q uninstall && bash -s -- --help < ./ubuntu.sh | grep -q uninstall"
 # A broken install is noticed and put right by running it again.
 rm -f "$APP/nvim/bin/nvim"
-t "--check notices a missing editor" bash -c '! ./Ubuntu2204_Install.sh --check'
-./Ubuntu2204_Install.sh --from "$BUNDLE" > /tmp/install3.log 2>&1
-t "running it again repairs the install" ./Ubuntu2204_Install.sh --check
+t "--check notices a missing editor" bash -c '! ./ubuntu.sh --check'
+./ubuntu.sh --from "$BUNDLE" > /tmp/install3.log 2>&1
+t "running it again repairs the install" ./ubuntu.sh --check
 rm -rf "$DATA"
 
 echo "== the app on a display"
@@ -118,6 +118,17 @@ if [ "${GUI:-1}" = 1 ] && [ -d /proj/Sample/BookDojo ]; then
   line=$(grep -E '[0-9]+ of [0-9]+' /tmp/e2e.log | tail -1)
   if echo "$line" | grep -Eq '^\s*([0-9]+) of \1\b'; then ok "GUI suite: $line"; else bad "GUI suite: ${line:-did not finish}"; tail -5 /tmp/e2e.log | sed 's/^/  /'; fi
 fi
+echo "== the old address, which copies released before the scripts moved still update from"
+mkdir -p /tmp/raw/j-barnak/mr_forge_tutor /tmp/old; ln -sfn /proj /tmp/raw/j-barnak/mr_forge_tutor/main
+(cd /tmp/raw && exec python3 -m http.server 18765 >/dev/null 2>&1) & served=$!
+for _ in $(seq 1 50); do python3 -c 'import socket; socket.create_connection(("127.0.0.1", 18765), 1)' 2>/dev/null && break; sleep 0.2; done
+cp /proj/Ubuntu2204_Install.sh /tmp/old/
+cd "$HOME"; ./ubuntu.sh --check >/dev/null 2>&1 || ./ubuntu.sh --from "$BUNDLE" >/dev/null 2>&1
+t "run alone, it fetches the installer from its new place and runs it" env FORGE_UPDATE_RAW=http://127.0.0.1:18765 /tmp/old/Ubuntu2204_Install.sh --check
+t "piped, as an updating app runs it, it installs" bash -c "FORGE_UPDATE_RAW=http://127.0.0.1:18765 bash -s -- --from $BUNDLE < /proj/Ubuntu2204_Install.sh && ./ubuntu.sh --check"
+t "when the new place cannot be reached it says so and changes nothing" bash -c "! FORGE_UPDATE_RAW=http://127.0.0.1:1 /tmp/old/Ubuntu2204_Install.sh --check 2>/tmp/old.err && grep -q 'could not be downloaded' /tmp/old.err && ./ubuntu.sh --check"
+kill $served 2>/dev/null
+
 # Last: taking it off again (this ends with nothing installed).
 bash /proj/tests/ubuntu/uninstall.sh | sed '$d'
 echo "== done"

@@ -102,8 +102,8 @@ pub async fn install(how: Installed) -> Result<()> {
 async fn install_from(how: Installed, raw: &str) -> Result<()> {
     static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let script = match how {
-        Installed::Script => "Ubuntu2204_Install.sh",
-        Installed::MacApp => "InstallMacAll.sh",
+        Installed::Script => "install/ubuntu.sh",
+        Installed::MacApp => "install/InstallMacAll.sh",
         Installed::Cargo => return cargo_update("cargo").await,
         Installed::Other => bail!("this copy was not put here by the installer or by cargo"),
     };
@@ -118,7 +118,8 @@ async fn install_from(how: Installed, raw: &str) -> Result<()> {
     }
     let dir = std::env::temp_dir().join(format!("mr-forge-fire-update-{}-{}", std::process::id(), RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&dir)?;
-    let file = dir.join(script);
+    // Saved under its plain name: the address has a folder in it, the copy here does not.
+    let file = dir.join(script.rsplit('/').next().unwrap_or(script));
     std::fs::write(&file, text)?;
     // The app is open, which the installer otherwise refuses: here that is expected.
     let out = tokio::process::Command::new("bash").arg(&file).env("FORGE_UPDATE_RUNNING", "1").output().await;
@@ -228,10 +229,10 @@ mod tests {
         let (url, asked) = server("200 OK", format!("#!/bin/bash\necho \"open=$FORGE_UPDATE_RUNNING\" > '{}'\n", out.display()));
         install_from(Installed::Script, &url).await.unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "open=1\n", "the installer is told the app is open");
-        assert!(asked.lock().unwrap()[0].starts_with(&format!("GET /{REPO}/main/Ubuntu2204_Install.sh ")));
+        assert!(asked.lock().unwrap()[0].starts_with(&format!("GET /{REPO}/main/install/ubuntu.sh ")));
         let (url, asked) = server("200 OK", "#!/bin/bash\nexit 0\n".to_string());
         install_from(Installed::MacApp, &url).await.unwrap();
-        assert!(asked.lock().unwrap()[0].starts_with(&format!("GET /{REPO}/main/InstallMacAll.sh ")));
+        assert!(asked.lock().unwrap()[0].starts_with(&format!("GET /{REPO}/main/install/InstallMacAll.sh ")));
         // What is not an installer is never run; an installer that fails says why.
         let (url, _) = server("200 OK", "<html>not a script</html>".to_string());
         assert!(install_from(Installed::Script, &url).await.unwrap_err().to_string().contains("not the installer"));

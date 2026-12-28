@@ -11,14 +11,14 @@ REPO=j-barnak/mr_forge_tutor
 here=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd) || here=
 app="${XDG_DATA_HOME:-$HOME/.local/share}/mr-forge-fire-app"
 # The uninstaller beside this script, else the one kept with the app, else the published one.
-if [ -n "$here" ] && [ -f "$here/Ubuntu2204_Install.sh" ]; then exec bash "$here/Ubuntu2204_Install.sh" --uninstall; fi
+if [ -n "$here" ] && [ -f "$here/ubuntu.sh" ]; then exec bash "$here/ubuntu.sh" --uninstall; fi
 if [ -f "$app/uninstall.sh" ]; then
   # Copied out first: it removes the folder it sits in.
   work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
   cp "$app/uninstall.sh" "$work/uninstall.sh"; bash "$work/uninstall.sh"; exit $?
 fi
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-url="https://raw.githubusercontent.com/$REPO/main/Ubuntu2204_Install.sh"
+url="https://raw.githubusercontent.com/$REPO/main/install/ubuntu.sh"
 if command -v curl >/dev/null; then curl -fsSL "$url" -o "$work/install.sh" || true
 elif command -v wget >/dev/null; then wget -qO "$work/install.sh" "$url" || true; fi
 if [ -s "$work/install.sh" ]; then bash "$work/install.sh" --uninstall; exit $?; fi

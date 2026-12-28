@@ -47,17 +47,19 @@ launcher entry and icon, natively for your user (i3 or sway, X11 or Wayland).
 Use the script named for your release:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Install2204.sh | bash   # Ubuntu 22.04
-wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Install2404.sh | bash   # Ubuntu 24.04
-wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Install2604.sh | bash   # Ubuntu 26.04
+wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/install/Install2204.sh | bash   # Ubuntu 22.04
+wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/install/Install2404.sh | bash   # Ubuntu 24.04
+wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/install/Install2604.sh | bash   # Ubuntu 26.04
 ```
 
-Running it again updates to the latest release. From a checkout:
+Running it again updates to the latest release. Every install and uninstall
+script is in the `install` folder; the three Ubuntu ones share `install/ubuntu.sh`,
+which does the work. From a checkout:
 
 ```sh
-./Install2404.sh                 # install, or update
-./Install2404.sh --check         # check an install
-./Uninstall2404.sh               # take it off again
+install/Install2404.sh                 # install, or update
+install/Install2404.sh --check         # check an install
+install/Uninstall2404.sh               # take it off again
 ```
 
 An install or update never touches your study data, settings, Vim settings or
@@ -67,13 +69,13 @@ left where it is; the launcher opens the newly installed one, on the same data.
 ### macOS 11 and later (Apple Silicon)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/InstallMacAll.sh | bash
+curl -fsSL https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/install/InstallMacAll.sh | bash
 ```
 
 That downloads the latest release, checks it starts on your Mac, puts
 `MrForgeFire.app` in Applications and clears the download quarantine (the app
 is ad-hoc signed, not notarized). Running it again updates. From a checkout,
-`./InstallMacAll.sh --build` builds it for the Mac you are on, Intel included.
+`install/InstallMacAll.sh --build` builds it for the Mac you are on, Intel included.
 
 ### Uninstall
 
@@ -82,31 +84,14 @@ touches your study data, settings, Vim settings or API key; installing again
 picks them up.
 
 ```sh
-./Uninstall2204.sh    # or Uninstall2404.sh, Uninstall2604.sh; also work as a wget one-liner
-./UninstallMacAll.sh  # macOS (or drag the app to the Trash)
+install/Uninstall2204.sh    # or Uninstall2404.sh, Uninstall2604.sh; also work as a wget one-liner
+install/UninstallMacAll.sh  # macOS (or drag the app to the Trash)
 mr_forge_fire uninstall-launcher && cargo uninstall mr_forge_fire    # cargo binstall
 ```
 
 The bundle carries the app, its fonts and its own Neovim. The only things it
 expects from the system are WebKitGTK (present on GNOME desktops) and, for
 sync, `git`.
-
-### Ubuntu 22.04, 24.04, 26.04
-
-One script installs the system libraries, the app with its own Neovim, and the
-launcher entry and icon, natively for your user. Safe to run again.
-
-```sh
-wget -qO- https://raw.githubusercontent.com/j-barnak/mr_forge_tutor/main/Ubuntu2204_Install.sh | bash
-```
-
-That one line is the whole install. From a checkout, the same script:
-
-```sh
-./Ubuntu2204_Install.sh                 # download the latest release and install it
-./Ubuntu2204_Install.sh --check         # check an install
-./Ubuntu2204_Install.sh --uninstall     # take it off again
-```
 
 ### macOS (Apple Silicon)
 
@@ -134,7 +119,7 @@ Each way of installing has its way back. None of them touches your study data,
 settings or API key; installing again picks them up.
 
 ```sh
-./Ubuntu2204_Install.sh --uninstall                                  # Ubuntu script
+install/Uninstall2404.sh                                             # Ubuntu (the script named for your release)
 ~/.local/share/mr-forge-fire-app/uninstall.sh                        # Linux bundle (install.sh)
 mr_forge_fire uninstall-launcher && cargo uninstall mr_forge_fire    # cargo binstall
 /Applications/MrForgeFire.app/Contents/Resources/uninstall.sh        # macOS (or drag the app to the Trash)

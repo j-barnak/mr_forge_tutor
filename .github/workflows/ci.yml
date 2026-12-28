@@ -67,9 +67,9 @@ jobs:
       - name: Install with the installer, twice
         run: |
           N=$(. /etc/os-release && echo "${VERSION_ID/./}")
-          ./Install$N.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
-          ./Install$N.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
-          ./Install$N.sh --check
+          install/Install$N.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
+          install/Install$N.sh --from dist/mr-forge-fire-linux-x86_64.tar.gz
+          install/Install$N.sh --check
           ~/.local/bin/mr-forge-fire --version
           desktop-file-validate ~/.local/share/applications/mr_forge_fire.desktop
       - name: From nothing to a studied chapter, on sway (Wayland), sway with XWayland, and i3 (X11)
@@ -82,13 +82,13 @@ jobs:
       - name: Uninstall
         run: |
           N=$(. /etc/os-release && echo "${VERSION_ID/./}")
-          ./Uninstall$N.sh
+          install/Uninstall$N.sh
           ! test -e ~/.local/share/mr-forge-fire-app
           ! test -e ~/.local/bin/mr-forge-fire
-          ./Uninstall$N.sh | grep -q 'not installed here'
+          install/Uninstall$N.sh | grep -q 'not installed here'
           ! test -e ~/.local/bin/mr-forge-fire
           ! test -e ~/.local/share/applications/mr_forge_fire.desktop
-          ! ./Ubuntu2204_Install.sh --check
+          ! install/ubuntu.sh --check
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -142,18 +142,18 @@ jobs:
           printf 'set relativenumber\n' > "$DATA/vimrc.vim"
           mine() { find "$DATA/chapters" "$DATA/vimrc.vim" -type f -exec shasum -a 256 {} + | sort; }
           kept=$(mine)
-          ./UninstallMacAll.sh | grep -q 'not installed here'
-          ./InstallMacAll.sh --from dist/mr-forge-fire-macos-*.zip
-          ./InstallMacAll.sh --check
-          ./InstallMacAll.sh --from dist/mr-forge-fire-macos-*.zip
-          ./InstallMacAll.sh --check
+          install/UninstallMacAll.sh | grep -q 'not installed here'
+          install/InstallMacAll.sh --from dist/mr-forge-fire-macos-*.zip
+          install/InstallMacAll.sh --check
+          install/InstallMacAll.sh --from dist/mr-forge-fire-macos-*.zip
+          install/InstallMacAll.sh --check
           ! ls -d ~/Applications/MrForgeFire.app.* 2>/dev/null
           ~/Applications/MrForgeFire.app/Contents/MacOS/mr_forge_fire --version
           test "$kept" = "$(mine)"
-          ./UninstallMacAll.sh | grep -q 'is uninstalled'
+          install/UninstallMacAll.sh | grep -q 'is uninstalled'
           ! test -e ~/Applications/MrForgeFire.app
-          ./UninstallMacAll.sh | grep -q 'not installed here'
-          ./InstallMacAll.sh --uninstall | grep -q 'not installed here'
+          install/UninstallMacAll.sh | grep -q 'not installed here'
+          install/InstallMacAll.sh --uninstall | grep -q 'not installed here'
           test "$kept" = "$(mine)"
           rm -rf "$DATA/chapters/mine" "$DATA/vimrc.vim"
       - uses: actions/upload-artifact@v4
