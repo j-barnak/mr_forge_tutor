@@ -36,6 +36,9 @@ pub struct Topic {
 pub struct MasteryDoc {
     /// Chapter-level tags from the `Tags:` line, as written.
     pub tags: Vec<String>,
+    /// More tags for every topic of the chapter, from the `Labels:` line. Unlike
+    /// `Tags:` they say nothing about where the chapter is filed.
+    pub labels: Vec<String>,
     /// The optional `Status: WIP — ...` line.
     pub status: Option<String>,
     pub goals: Vec<Topic>,
@@ -65,7 +68,7 @@ pub fn parse(text: &str) -> MasteryDoc {
             let (text, own) = split_tags(&topic.text);
             topic.text = text;
             let mut tags: BTreeSet<String> = own.into_iter().collect();
-            tags.extend(doc.tags.iter().map(|t| norm_tag(t)));
+            tags.extend(doc.tags.iter().chain(&doc.labels).map(|t| norm_tag(t)));
             topic.tags = tags.into_iter().collect();
             if topic.text.is_empty() || topic.text == "I can ..." {
                 return;
@@ -116,6 +119,9 @@ pub fn parse(text: &str) -> MasteryDoc {
             if let Some(rest) = line.strip_prefix("Tags:") {
                 doc.tags = rest.split(',').map(|t| t.trim().to_string()).filter(|t| !norm_tag(t).is_empty()).collect();
                 continue;
+            } else if let Some(rest) = line.strip_prefix("Labels:") {
+                doc.labels = rest.split(',').map(|t| t.trim().to_string()).filter(|t| !norm_tag(t).is_empty()).collect();
+                continue;
             } else if let Some(rest) = line.strip_prefix("Status:") {
                 let rest = rest.trim();
                 doc.status = (!rest.is_empty()).then(|| rest.to_string());
@@ -139,15 +145,21 @@ pub fn parse(text: &str) -> MasteryDoc {
             current = Some((Topic { text: text.trim().to_string(), tags: vec![], line: i + 1, build: false }, section));
         } else if let (Some(text), Some((topic, _))) = (sub, current.as_mut()) {
             // A sub-bullet is part of its parent: one topic is one retrieval.
-            topic.text.push_str(" — ");
+            // After code it starts a line of its own, so the code block stays closed.
+            topic.text.push_str(if after_code(&topic.text) { "\n— " } else { " — " });
             topic.text.push_str(text.trim());
         } else if let (false, Some((topic, _))) = (trimmed.is_empty(), current.as_mut()) {
-            topic.text.push(' ');
+            topic.text.push(if after_code(&topic.text) { '\n' } else { ' ' });
             topic.text.push_str(trimmed);
         }
     }
     flush(&mut current, &mut doc);
     doc
+}
+
+/// Whether the topic's text so far ends with the closing line of a code block.
+fn after_code(text: &str) -> bool {
+    text.lines().last().is_some_and(|l| l.trim_start().starts_with("```"))
 }
 
 /// Strip `#Tag::Sub` tokens from a bullet; returns the text and the normalised tags.
@@ -209,6 +221,83 @@ pub fn with_tags(text: &str, tags: &str) -> String {
         }
     }
     format!("{line}\n\n{}\n", text.trim_start().trim_end())
+}
+
+/// The topics text with its `Labels:` line set to `labels`: under the `Tags:`
+/// line if there is one, else at the top; no line at all when there are none.
+fn with_labels(text: &str, labels: &[String]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let (mut in_fence, mut seen_bullet, mut at) = (false, false, None);
+    for l in text.lines() {
+        if l.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        }
+        let head = !in_fence && !seen_bullet;
+        seen_bullet |= !in_fence && (l.starts_with("- ") || l.starts_with("* "));
+        if head && l.starts_with("Labels:") {
+            // The first one is where the line stays; a second is folded into it.
+            at.get_or_insert(lines.len());
+            continue;
+        }
+        if head && l.starts_with("Tags:") && at.is_none() {
+            lines.push(l.to_string());
+            at = Some(lines.len());
+            continue;
+        }
+        lines.push(l.to_string());
+    }
+    if !labels.is_empty() {
+        let line = format!("Labels: {}", labels.join(", "));
+        if let Some(i) = at {
+            lines.insert(i.min(lines.len()), line);
+        } else {
+            lines.insert(0, line);
+            if lines.get(1).is_some_and(|l| !l.trim().is_empty()) {
+                lines.insert(1, String::new());
+            }
+        }
+    }
+    let mut out = lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+/// One tag as it is written down: levels trimmed, no `#`, no commas, the case as typed.
+fn written(tag: &str) -> String {
+    tag.trim().trim_matches('#').split("::").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("::")
+}
+
+/// Add labels to a chapter. Returns the new text and the ones that were not
+/// there yet; a label the chapter already has, as a tag or a label, adds nothing.
+pub fn add_labels(text: &str, add: &[String]) -> (String, Vec<String>) {
+    let doc = parse(text);
+    let mut labels = doc.labels.clone();
+    let mut added = Vec::new();
+    for tag in add.iter().map(|t| written(t)).filter(|t| !t.is_empty() && !t.contains(',')) {
+        let n = norm_tag(&tag);
+        if doc.tags.iter().chain(&labels).all(|have| norm_tag(have) != n) {
+            labels.push(tag.clone());
+            added.push(tag);
+        }
+    }
+    if added.is_empty() {
+        return (text.to_string(), added);
+    }
+    (with_labels(text, &labels), added)
+}
+
+/// Take labels off a chapter. Returns the new text and the ones taken off.
+/// The tag a chapter is filed under is not a label and stays.
+pub fn remove_labels(text: &str, remove: &[String]) -> (String, Vec<String>) {
+    let doc = parse(text);
+    let gone: Vec<String> = remove.iter().map(|t| norm_tag(t)).filter(|t| !t.is_empty()).collect();
+    let (out, keep): (Vec<String>, Vec<String>) = doc.labels.iter().cloned().partition(|l| gone.contains(&norm_tag(l)));
+    if out.is_empty() {
+        return (text.to_string(), out);
+    }
+    (with_labels(text, &keep), out)
 }
 
 /// The topics text filed under `path`: its most specific tag is replaced, the
@@ -333,7 +422,7 @@ mod tests {
         let doc = parse(text);
         assert_eq!(doc.tags, vec!["Compilers"]);
         assert_eq!(doc.topics.len(), 3, "{:#?}", doc.topics);
-        assert_eq!(doc.topics[1].text, "What is the problem with:\n```python\ndef f(e):\n    # not a heading\n    - e\n``` Could it handle nesting?");
+        assert_eq!(doc.topics[1].text, "What is the problem with:\n```python\ndef f(e):\n    # not a heading\n    - e\n```\nCould it handle nesting?");
         assert_eq!(doc.topics[2].text, "Third");
         assert_eq!(doc.goals.len(), 1);
     }
@@ -436,5 +525,182 @@ mod tests {
         let state = State::replay(&log.events, &sched);
         assert!(!state.cards["ch/D2"].retired);
         assert!(!state.cards.contains_key("ch/D4"));
+    }
+
+    #[test]
+    fn labels_tag_every_topic_without_moving_the_chapter() {
+        let text = "Tags: OS::OSTEP\n\n- What is a trap? #kernel\n- What is a page?\n";
+        let (with, added) = add_labels(text, &["Exam".into(), " #Week::Three ".into(), "exam".into(), "os::ostep".into(), String::new()]);
+        assert_eq!(added, ["Exam", "Week::Three"], "one of each, and not what it is filed under");
+        assert_eq!(with, "Tags: OS::OSTEP\nLabels: Exam, Week::Three\n\n- What is a trap? #kernel\n- What is a page?\n");
+        let doc = parse(&with);
+        assert_eq!(chapter_path(&doc), ["OS", "OSTEP"], "still filed where it was, though a label is deeper or as deep");
+        assert_eq!(doc.topics[0].tags, ["exam", "kernel", "os::ostep", "week::three"]);
+        assert_eq!(doc.topics[1].tags, ["exam", "os::ostep", "week::three"]);
+        assert_eq!(doc.topics.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["What is a trap?", "What is a page?"]);
+        // Adding again changes nothing; taking one off leaves the other; the place is not a label.
+        assert_eq!(add_labels(&with, &["EXAM".into()]), (with.clone(), vec![]));
+        let (less, gone) = remove_labels(&with, &["exam".into(), "OS::OSTEP".into(), "nothing".into()]);
+        assert_eq!(gone, ["Exam"]);
+        assert_eq!(less, "Tags: OS::OSTEP\nLabels: Week::Three\n\n- What is a trap? #kernel\n- What is a page?\n");
+        assert_eq!(remove_labels(&less, &["week::three".into()]).0, text, "with the last one gone the text is as it began");
+        // A chapter filed nowhere stays filed nowhere.
+        let (loose, _) = add_labels("- What is a lock?\n", &["Exam::Final".into()]);
+        assert_eq!(loose, "Labels: Exam::Final\n\n- What is a lock?\n");
+        assert_eq!(chapter_path(&parse(&loose)).len(), 0);
+        assert_eq!(parse(&loose).topics[0].tags, ["exam::final"]);
+        // A line that only looks like one, inside code or under a topic, is left alone.
+        let code = "- Show a header\n```\nLabels: not one\n```\n";
+        assert_eq!(add_labels(code, &["x".into()]).0, format!("Labels: x\n\n{code}"));
+    }
+
+    #[test]
+    fn a_question_with_code_in_it_is_one_question() {
+        let text = "Tags: C\n\n## Topics\n\n- What does this print?\n\n  ```c\n  # include <stdio.h>\n  - not a topic\n\n  ## Goals\n  Tags: no\n  int main(void) { return 0; }\n  ```\n\n  And why?\n- What is a pointer? #mem\n```\n* p = 1;\n```\n- Last one\n";
+        let doc = parse(text);
+        assert_eq!(doc.topics.len(), 3, "{:#?}", doc.topics);
+        assert_eq!(doc.goals.len(), 0);
+        assert_eq!(doc.tags, ["C"]);
+        let first = &doc.topics[0].text;
+        assert!(first.starts_with("What does this print?\n") && first.ends_with("\n  ```\nAnd why?"), "{first}");
+        for line in ["  ```c", "  # include <stdio.h>", "  - not a topic", "", "  ## Goals", "  Tags: no", "  int main(void) { return 0; }", "  ```"] {
+            assert!(first.lines().any(|l| l == line), "the code line {line:?} is not in the question as written:\n{first}");
+        }
+        assert_eq!(doc.topics[1].text, "What is a pointer?\n```\n* p = 1;\n```");
+        assert_eq!(doc.topics[1].tags, ["c", "mem"]);
+        assert_eq!(doc.topics[2].text, "Last one");
+    }
+
+    mod code_props {
+        use super::*;
+        use proptest::prelude::*;
+
+        // Lines of code that look like structure: bullets, headings, the chapter's own header lines.
+        fn code_line() -> impl Strategy<Value = String> {
+            prop_oneof![
+                "[a-z(){};= ]{0,24}",
+                Just("- item".to_string()),
+                Just("* p = q;".to_string()),
+                Just("# comment".to_string()),
+                Just("## Goals".to_string()),
+                Just("## Topics".to_string()),
+                Just("Tags: nope".to_string()),
+                Just("Labels: nope".to_string()),
+                Just("Status: nope".to_string()),
+                Just(String::new()),
+                Just("    indented".to_string()),
+                Just("-".to_string()),
+                Just("#tag::inside".to_string()),
+            ]
+        }
+        fn question() -> impl Strategy<Value = (String, Vec<Vec<String>>, bool, bool)> {
+            ("[A-Z][a-z]{2,8}( [a-z]{1,8}){0,2}\\?", proptest::collection::vec(proptest::collection::vec(code_line(), 0..6), 0..3), any::<bool>(), any::<bool>())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 600, ..ProptestConfig::default() })]
+            // However many code blocks a question holds and whatever is inside them,
+            // it stays one question, the code is in it line for line, and the
+            // questions around it are untouched.
+            #[test]
+            fn code_never_splits_a_question_or_makes_a_new_one(questions in proptest::collection::vec(question(), 1..6)) {
+                let mut lines = vec!["Tags: Book::Part".to_string(), String::new(), "## Topics".to_string(), String::new()];
+                for (ask, blocks, indent, gap) in &questions {
+                    lines.push(format!("- {ask}"));
+                    let pad = if *indent { "  " } else { "" };
+                    for block in blocks {
+                        if *gap {
+                            lines.push(String::new());
+                        }
+                        lines.push(format!("{pad}```c"));
+                        lines.extend(block.iter().map(|line| format!("{pad}{line}")));
+                        lines.push(format!("{pad}```"));
+                    }
+                }
+                let text = lines.join("\n") + "\n";
+                let doc = parse(&text);
+                prop_assert_eq!(doc.topics.len(), questions.len(), "{}", text);
+                prop_assert_eq!(doc.goals.len(), 0);
+                prop_assert_eq!(&doc.tags, &vec!["Book::Part".to_string()]);
+                prop_assert_eq!(&doc.labels, &Vec::<String>::new());
+                prop_assert_eq!(&doc.status, &None);
+                for (topic, (ask, blocks, indent, _)) in doc.topics.iter().zip(&questions) {
+                    prop_assert!(topic.text.starts_with(ask.trim()), "{:?} does not start with {:?}", topic.text, ask);
+                    prop_assert_eq!(&topic.tags, &vec!["book::part".to_string()], "something inside the code was read as a tag");
+                    let pad = if *indent { "  " } else { "" };
+                    let mut want = vec![ask.trim().to_string()];
+                    for block in blocks {
+                        want.push(format!("{pad}```c"));
+                        want.extend(block.iter().map(|l| format!("{pad}{l}").trim_end().to_string()));
+                        want.push(format!("{pad}```"));
+                    }
+                    prop_assert_eq!(topic.text.lines().map(str::to_string).collect::<Vec<_>>(), want, "the code is not in the question as written");
+                }
+            }
+        }
+    }
+
+    mod label_props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn chapter() -> impl Strategy<Value = String> {
+            let line = prop_oneof![
+                "[A-Za-z ?]{1,20}".prop_map(|t| format!("- {t}")),
+                "[A-Za-z ]{1,12}".prop_map(|t| format!("  - {t}")),
+                Just("```\nLabels: code\n- not a topic\n```".to_string()),
+                Just(String::new()),
+                "[A-Za-z ]{1,12}".prop_map(|t| format!("## {t}")),
+                Just("Status: WIP".to_string()),
+            ];
+            (proptest::option::of("[A-Za-z]{1,6}(::[A-Za-z]{1,6}){0,2}"), proptest::collection::vec(line, 0..10)).prop_map(|(tags, lines)| {
+                let head = tags.map_or_default(|t| format!("Tags: {t}\n\n"));
+                format!("{head}{}\n", lines.join("\n"))
+            })
+        }
+        fn label() -> impl Strategy<Value = String> {
+            "[ #]{0,2}[A-Za-z0-9]{1,6}(::[A-Za-z0-9]{1,5}){0,3} {0,2}"
+        }
+        fn bare(doc: &MasteryDoc) -> Vec<(String, Vec<String>)> {
+            let extra: Vec<String> = doc.labels.iter().map(|l| norm_tag(l)).collect();
+            let filed: Vec<String> = doc.tags.iter().map(|t| norm_tag(t)).collect();
+            doc.topics.iter().map(|t| (t.text.clone(), t.tags.iter().filter(|x| !extra.contains(x) || filed.contains(x)).cloned().collect())).collect()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 600, ..ProptestConfig::default() })]
+            // Labels reach every topic, move nothing, change no topic's words, and come off again cleanly.
+            #[test]
+            fn labels_go_on_and_come_off_without_touching_anything_else(text in chapter(), add in proptest::collection::vec(label(), 1..5)) {
+                let before = parse(&text);
+                let (with, added) = add_labels(&text, &add);
+                let after = parse(&with);
+                prop_assert_eq!(chapter_path(&after), chapter_path(&before), "the chapter moved");
+                prop_assert_eq!(&after.tags, &before.tags);
+                prop_assert_eq!(&after.status, &before.status);
+                prop_assert_eq!(bare(&after), bare(&before), "a topic's words or its own tags changed");
+                for l in &add {
+                    let n = norm_tag(l);
+                    for t in &after.topics {
+                        prop_assert!(t.tags.contains(&n), "{} is not on {:?}", n, t);
+                        prop_assert!(crate::state::tag_matches(&t.tags, l), "/drill {} would not find {:?}", l, t);
+                    }
+                }
+                // No label twice, and adding the same again is no change at all.
+                let mut seen: Vec<String> = after.labels.iter().map(|l| norm_tag(l)).collect();
+                seen.sort();
+                let n = seen.len();
+                seen.dedup();
+                prop_assert_eq!(seen.len(), n);
+                prop_assert_eq!(add_labels(&with, &add), (with.clone(), vec![]));
+                // Off again: what was added goes, the topics are as they were.
+                let (without, gone) = remove_labels(&with, &added);
+                prop_assert_eq!(gone.len(), added.len());
+                let end = parse(&without);
+                prop_assert_eq!(&end.labels, &before.labels);
+                prop_assert_eq!(end.topics.iter().map(|t| (&t.text, &t.tags)).collect::<Vec<_>>(), before.topics.iter().map(|t| (&t.text, &t.tags)).collect::<Vec<_>>());
+                prop_assert_eq!(chapter_path(&end), chapter_path(&before));
+            }
+        }
     }
 }

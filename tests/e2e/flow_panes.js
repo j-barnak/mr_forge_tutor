@@ -18,6 +18,15 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt }) => {
     today: async () => { await prompt("/today", 500); },
     anki: async () => { await prompt("/anki", 700); },
     home_cmd: async () => { await prompt("/home", 500); },
+    chapters_cmd: async () => { await prompt("/chapters", 500); },
+    todo_cmd: async () => { await prompt("/todo", 800); },
+    alt_9: async () => { alt("9"); await wait(800); },
+    next_cmd: async () => { await prompt("/next", 900); },
+    drill_cmd: async () => { await prompt("/drill", 900); },
+    stop_cmd: async () => { await prompt("/stop", 700); },
+    here_cmd: async () => { await prompt("/here", 500); },
+    alt_dot: async () => { alt("."); await wait(700); },
+    alt_what: async () => { alt("?"); await wait(500); },
     zoom_cmd: async () => { await prompt("/focus", 500); },
     alt_1: async () => { alt("1"); await wait(500); },
     alt_2: async () => { alt("2"); await wait(500); },
@@ -49,12 +58,13 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt }) => {
   const reset = async () => {
     for (let i = 0; i < 3 && $(".palette"); i++) { key("Escape"); await wait(200); }
     if ($(".app.zoom")) { alt("z"); await wait(250); }
+    await prompt("/stop", 300);
     await prompt(`/open pane-work-${shard}`, 500);
     await prompt("/study", 400);
     alt("q"); await wait(250);
     alt("3"); await wait(250);
   };
-  const EDITORS = { "ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text" };
+  const EDITORS = { "ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-todo": "todo" };
 
   await wait(600);
   await prompt(`/mastery Pane Other ${shard}`, 2200);

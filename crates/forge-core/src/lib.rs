@@ -21,6 +21,7 @@ pub mod today;
 pub mod tree;
 pub mod tutor;
 pub mod todo;
+pub mod update;
 pub mod vimrc;
 #[cfg(test)]
 mod sched_props;

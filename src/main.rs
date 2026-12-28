@@ -424,6 +424,12 @@ fn Root() -> Element {
                 }
                 // One backup a day, apart from the data folder and from sync.
                 session::backup(app).await;
+            }
+            // A newer release, if there is one, is installed for next time. Not while the tests drive the app.
+            if std::env::var("FORGE_API_BASE").is_err() || std::env::var("FORGE_UPDATE_API").is_ok() {
+                dioxus::core::spawn_forever(session::update(app, false));
+            }
+            if app.cfg.peek().auto_sync {
                 // Keep looking for what other computers sent, without being asked.
                 dioxus::core::spawn_forever(async move {
                     loop {

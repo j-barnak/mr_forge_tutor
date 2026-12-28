@@ -1439,6 +1439,7 @@ enum Ask {
     Chapter(String),
     RenameShelf(String),
     RenameChapter(String),
+    Label(String),
 }
 
 #[derive(Clone, Copy)]
@@ -1459,6 +1460,7 @@ fn home_menu(row: Option<&HomeRow>) -> Vec<(&'static str, &'static str, &'static
             ("Quiz", "q", "quiz"),
             ("Move to…", "m", "move"),
             ("Rename", "r", "rename"),
+            ("Add a label", "t", "label"),
             ("Delete", "d", "delete"),
             ("New book", "B", "book"),
         ],
@@ -1477,6 +1479,7 @@ fn home_menu(row: Option<&HomeRow>) -> Vec<(&'static str, &'static str, &'static
             ("Quiz", "q", "quiz"),
             ("Move to…", "m", "move"),
             ("Rename", "r", "rename"),
+            ("Add a label", "t", "label"),
             ("Delete", "d", "delete"),
             ("New chapter here", "a", "chapter"),
         ],
@@ -1522,6 +1525,8 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
         ("rename", Some(r)) if kind == 1 || kind == 2 => name_it(Ask::RenameShelf(r.path.clone()), &r.name),
         // The chapter you were in, shown first, is that chapter: everything works on it there too.
         ("rename", Some(r)) if matches!(kind, 0 | 3 | 6) => name_it(Ask::RenameChapter(r.slug.clone()), &r.name),
+        ("label", Some(r)) if matches!(kind, 0 | 3 | 6) => name_it(Ask::Label(r.slug.clone()), ""),
+        ("label", Some(_)) => app.say("A label goes on a chapter · pick one, then t"),
         ("move", Some(r)) if matches!(kind, 0..=3 | 6) => {
             carry.set(Some(if kind == 0 || kind == 6 { format!("c:{}", r.slug) } else { r.item.clone() }));
             app.say(&format!("Moving {} · j k choose a book or section · Enter puts it there · Esc cancels", r.name));
@@ -1562,7 +1567,7 @@ fn home_act(app: App, ui: HomeUi, what: &str, row: Option<&HomeRow>) {
             app.focus(Pane::Cards);
         }
         // Never silent: a key that has nothing to act on says what it needs.
-        ("delete" | "rename" | "move" | "quiz" | "open" | "edit" | "up" | "down" | "cards", _) => app.say("Pick a chapter, a book or a section first · j k move"),
+        ("delete" | "rename" | "label" | "move" | "quiz" | "open" | "edit" | "up" | "down" | "cards", _) => app.say("Pick a chapter, a book or a section first · j k move"),
         _ => {}
     }
 }
@@ -1690,6 +1695,7 @@ fn HomeView() -> Element {
         Some(Ask::Section(p)) => format!("New section in {}", p.replace("::", " › ")),
         Some(Ask::Chapter(p)) if p.is_empty() => "New chapter".to_string(),
         Some(Ask::Chapter(p)) => format!("New chapter in {}", p.replace("::", " › ")),
+        Some(Ask::Label(_)) => "Labels to add (commas between; -name takes one off)".to_string(),
         Some(_) => "Rename to".to_string(),
         None => String::new(),
     };
@@ -1755,6 +1761,7 @@ fn HomeView() -> Element {
                         "s" => { e.prevent_default(); home_act(app, ui, "section", row) }
                         "B" => { e.prevent_default(); home_act(app, ui, "book", row) }
                         "r" => { e.prevent_default(); home_act(app, ui, "rename", row) }
+                        "t" => { e.prevent_default(); home_act(app, ui, "label", row) }
                         "m" => home_act(app, ui, "move", row),
                         "d" => home_act(app, ui, "delete", row),
                         "q" => home_act(app, ui, "quiz", row),
@@ -1800,6 +1807,7 @@ fn HomeView() -> Element {
                                             Ask::Chapter(p) => session::new_chapter(app, &text, Some(&p)).await,
                                             Ask::RenameShelf(p) => session::rename_shelf(app, &p, &text).await,
                                             Ask::RenameChapter(c) => session::rename_chapter(app, &c, &text).await,
+                                            Ask::Label(c) => session::label_chapter(app, &c, &text).await,
                                         }
                                     });
                                 }

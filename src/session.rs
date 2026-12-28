@@ -66,19 +66,20 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/excerpt", "[edit]", "Show the chapter text answers are checked against, or edit it"),
     ("/goals", "", "Goals and what is mastered"),
     ("/today", "", "Daily tracker"),
-    ("/tag", "<tags>", "Set where this chapter belongs, e.g. /tag OS::OSTEP::IO. Levels nest with ::, several tags with commas"),
+    ("/tag", "<tags | +label | -label>", "/tag +exam adds a label to this chapter (then /drill exam), /tag -exam takes it off. /tag OS::OSTEP::IO files the chapter there"),
     ("/tags", "", "Tags in use, with topic counts"),
     ("/sync", "", "Commit, pull and push progress now"),
     ("/reset", "", "Every pane back to normal, showing what is saved; nothing you typed is thrown away"),
     ("/remote", "<git url>", "Set where progress syncs to; on a new computer this brings your progress in"),
     ("/key", "[clear]", "Set the Anthropic API key (stored in the OS keyring), or remove it"),
     ("/import", "", "Bring over chapters, cards and history from BookDojo (opens a folder chooser)"),
-    ("/set", "[name value]", "Settings: retention, pass-days, span-days, partial-is-lapse, model, deck, theme, auto-sync"),
+    ("/set", "[name value]", "Settings: retention, pass-days, span-days, partial-is-lapse, model, deck, theme, auto-sync, auto-update"),
     ("/links", "[take|drop]", "The tutor suggests which topics build on which and which are easily confused; nothing is written until `/links take`"),
     ("/steps", "[words|take|drop]", "The tutor breaks the topic you just missed into smaller questions (questions only); `/steps take` adds them in front of it"),
     ("/fit", "[check|standard]", "Fit the schedule to your own history, kept only if it predicts you better; `check` shows how well it predicts now"),
     ("/stop", "", "Leave what is going on: the tutor stops, an open question is set aside (also /exit, Alt+.)"),
     ("/here", "", "What you can do right now, from where you are (Alt+?)"),
+    ("/update", "", "Look for a newer version of the app and install it"),
     ("/help", "", "This list and the keys"),
 ];
 
@@ -176,7 +177,7 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
         "key" => offer("clear", "remove the stored key"),
         "links" | "steps" => [("take", "write what the tutor suggested into the topics"), ("drop", "forget what the tutor suggested")].iter().for_each(|(w, d)| offer(w, d)),
         "fit" => [("check", "how well the schedule predicts you now"), ("standard", "go back to the standard schedule")].iter().for_each(|(w, d)| offer(w, d)),
-        "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "model", "deck", "theme", "auto-sync"].iter().for_each(|w| offer(w, "setting")),
+        "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "model", "deck", "theme", "auto-sync", "auto-update"].iter().for_each(|w| offer(w, "setting")),
         _ => {}
     }
     ranked.sort_by_key(|(rank, _)| *rank);
@@ -1577,11 +1578,16 @@ async fn cmd_tag(app: App, arg: &str) {
     let path = app.ws.peek().mastery(&chapter);
     if arg.trim().is_empty() {
         let doc = mastery::parse(&std::fs::read_to_string(&path).unwrap_or_default());
+        let labels = if doc.labels.is_empty() { String::new() } else { format!(" Labels: `{}`.", doc.labels.join(", ")) };
         return app.note(&if doc.tags.is_empty() {
-            "This chapter has no tags yet. `/tag OS::OSTEP::IO` files it under OS, then OSTEP; `/drill OS::OSTEP` then drills the whole book.".to_string()
+            format!("This chapter is not filed under a tag yet.{labels} `/tag OS::OSTEP::IO` files it under OS, then OSTEP; `/drill OS::OSTEP` then drills the whole book. `/tag +exam` adds a label without filing it anywhere; `/drill exam` drills everything with that label.")
         } else {
-            format!("Tags: `{}`. `/tag <tags>` changes them; levels nest with `::`.", doc.tags.join(", "))
+            format!("Filed under `{}`.{labels} `/tag +exam` adds a label, `/tag -exam` takes it off, and `/drill exam` drills everything with it. `/tag <tags>` files the chapter somewhere else; levels nest with `::`.", doc.tags.join(", "))
         });
+    }
+    // `+exam` adds a label and `-exam` takes one off: the chapter stays filed where it is.
+    if arg.split(',').any(|t| t.trim().starts_with(['+', '-'])) {
+        return label_chapter(app, &chapter, arg).await;
     }
     let editor = App::live(app.ed_left);
     let current = match &editor {
@@ -1603,6 +1609,49 @@ async fn cmd_tag(app: App, arg: &str) {
     *v.write() += 1;
     let place = mastery::chapter_path(&mastery::parse(&text)).join(" › ");
     app.say(&format!("Filed under {place} · /drill {} drills everything there", arg.split(',').next().unwrap_or("").trim()));
+}
+
+/// Add labels to a chapter (`exam, week::3` or `+exam`) or take them off (`-exam`).
+/// Every topic of the chapter gets them, so `/drill exam` finds it; where the
+/// chapter is filed does not change. Works on any chapter, open or not.
+pub async fn label_chapter(app: App, chapter: &str, arg: &str) {
+    let (mut add, mut remove) = (Vec::new(), Vec::new());
+    for word in arg.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+        match word.strip_prefix('-') {
+            Some(tag) => remove.push(tag.trim().to_string()),
+            None => add.push(word.trim_start_matches('+').trim().to_string()),
+        }
+    }
+    let title = app.title(chapter);
+    if add.iter().chain(&remove).all(|t| forge_core::state::norm_tag(t).is_empty()) {
+        return app.say("No label was named · /tag +exam adds one, /tag -exam takes it off");
+    }
+    if let Some(link) = add.iter().find(|t| forge_core::method::is_link(&forge_core::state::norm_tag(t))) {
+        return app.say(&format!("{link} links one topic to another, so it goes on a topic, not on a whole chapter"));
+    }
+    let before = topics_now(app, chapter).await;
+    let (text, added) = mastery::add_labels(&before, &add);
+    let (text, removed) = mastery::remove_labels(&text, &remove);
+    if added.is_empty() && removed.is_empty() {
+        let doc = mastery::parse(&before);
+        let filed = remove.iter().find(|r| doc.tags.iter().any(|t| forge_core::state::norm_tag(t) == forge_core::state::norm_tag(r)));
+        return app.say(&match filed {
+            Some(tag) => format!("{title} is filed under {tag}, which is not a label · /move files it somewhere else"),
+            None if remove.is_empty() => format!("{title} already has {}", add.join(", ")),
+            None => format!("{title} has no label {}", remove.join(", ")),
+        });
+    }
+    if !write_topics(app, chapter, &text, "labels").await {
+        return;
+    }
+    let mut said = Vec::new();
+    if !added.is_empty() {
+        said.push(format!("{} added to {title} · /drill {} drills everything with it", added.join(", "), added[0]));
+    }
+    if !removed.is_empty() {
+        said.push(format!("{} taken off {title}", removed.join(", ")));
+    }
+    app.say(&said.join(" · "));
 }
 
 // ---------------------------------------------------------------------------
@@ -2869,8 +2918,8 @@ fn cmd_set(app: App, arg: &str) {
     let result: Result<(), String> = match name {
         "" => {
             app.note(&format!(
-                "**Settings** (`/set <name> <value>`)\n\n- `retention` {} (target recall when a topic comes due)\n- `pass-days` {} (unaided pass-days that prove a topic)\n- `span-days` {} (days those passes must span)\n- `partial-is-lapse` {} (a partial sends the topic back to today)\n- `model` {}\n- `deck` {}\n- `theme` {}\n- `auto-sync` {}",
-                cfg.desired_retention, cfg.mastery_pass_days, cfg.mastery_span_days, cfg.partial_is_lapse, cfg.model, cfg.anki_deck, cfg.theme, cfg.auto_sync
+                "**Settings** (`/set <name> <value>`)\n\n- `retention` {} (target recall when a topic comes due)\n- `pass-days` {} (unaided pass-days that prove a topic)\n- `span-days` {} (days those passes must span)\n- `partial-is-lapse` {} (a partial sends the topic back to today)\n- `model` {}\n- `deck` {}\n- `theme` {}\n- `auto-sync` {}\n- `auto-update` {} (a newer version of the app is installed for the next start)",
+                cfg.desired_retention, cfg.mastery_pass_days, cfg.mastery_span_days, cfg.partial_is_lapse, cfg.model, cfg.anki_deck, cfg.theme, cfg.auto_sync, cfg.auto_update
             ));
             return;
         }
@@ -2879,6 +2928,7 @@ fn cmd_set(app: App, arg: &str) {
         "span-days" => value.parse::<i64>().ok().filter(|n| (0..=90).contains(n)).map(|n| cfg.mastery_span_days = n as _).ok_or_else(|| "a whole number from 0 to 90".into()),
         "partial-is-lapse" => value.parse::<bool>().map(|b| cfg.partial_is_lapse = b).map_err(|_| "true or false".into()),
         "auto-sync" => value.parse::<bool>().map(|b| cfg.auto_sync = b).map_err(|_| "true or false".into()),
+        "auto-update" => value.parse::<bool>().map(|b| cfg.auto_update = b).map_err(|_| "true or false".into()),
         "model" if !value.is_empty() => {
             cfg.model.clone_from(&value);
             Ok(())
@@ -3226,7 +3276,7 @@ fn cmd_tags(app: App) {
     }
     if counts.is_empty() {
         drop(state);
-        app.note("No tags yet. Put a line `Tags: OS, OS::IO` at the top of the Topics pane, or `#tag` at the end of a bullet.");
+        app.note("No tags yet. `/tag +exam` labels the open chapter (`t` on a chapter in the list does the same), and `#tag` at the end of a topic tags that one topic. `/drill exam` then drills everything with it.");
         return;
     }
     let mut md = String::from("**Tags** (`/drill <tag>` pools every topic under it)\n\n");
@@ -3631,6 +3681,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/paste" => cmd_paste(app, arg).await,
         "/tags" => cmd_tags(app),
         "/sync" => do_sync(app, true).await,
+        "/update" => update(app, true).await,
         "/remote" => {
             let root = app.ws.peek().root.clone();
             if arg.is_empty() {
@@ -3995,6 +4046,45 @@ async fn cmd_todo(app: App, arg: &str) {
 }
 
 /// What can be done right now, from the pane, chapter and moment the learner is in.
+/// Look for a newer release and install it the way this copy was installed.
+/// At start it is quiet unless there is something to say; asked for, it always answers.
+pub async fn update(app: App, asked: bool) {
+    use forge_core::update::{install, installed, latest, newer, Installed};
+    let current = env!("CARGO_PKG_VERSION");
+    let tag = match latest().await {
+        Ok(tag) => tag,
+        Err(e) => {
+            if asked {
+                app.note(&format!("Could not look for a newer version: {e:#}. Nothing was changed."));
+            }
+            return;
+        }
+    };
+    if !newer(current, &tag) {
+        if asked {
+            app.say(&format!("This is the latest version ({current})"));
+        }
+        return;
+    }
+    let how = std::env::current_exe().map_or(Installed::Other, |exe| installed(&exe));
+    if how == Installed::Other {
+        app.note(&format!("Version {} is out; this is {current}. This copy was not put here by the installer or by cargo, so it is updated the way it was built.", tag.trim_start_matches('v')));
+        return;
+    }
+    if !asked && !app.cfg.peek().auto_update {
+        app.say(&format!("Version {} is out · /update installs it", tag.trim_start_matches('v')));
+        return;
+    }
+    app.say(&format!("Installing version {}…", tag.trim_start_matches('v')));
+    match install(how).await {
+        Ok(()) => app.note(&format!(
+            "Version {} is installed. This window carries on as it is; the new version opens the next time you start the app. Your study data and settings were not touched. `/set auto-update false` turns this off.",
+            tag.trim_start_matches('v')
+        )),
+        Err(e) => app.note(&format!("Version {} is out, but it could not be installed: {e:#}. Nothing was changed; `/update` tries again.", tag.trim_start_matches('v'))),
+    }
+}
+
 pub fn here(app: App) -> String {
     let focus = *app.focus.peek();
     let chapter = app.chapter.peek().clone();

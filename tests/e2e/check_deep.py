@@ -132,6 +132,12 @@ def nothing_lost(rows, data):
         if both:
             out.append(f"at {r['step']}: {sorted(both)} is both listed and deleted")
         ever |= now
+    # Every item put on the to-do list is still on it at the end.
+    todo = read(os.path.join(data, "TODO.md"))
+    for r in rows:
+        note = (r.get("fuzz") or {}).get("note")
+        if isinstance(note, dict) and note.get("todoAdded") and note["todoAdded"] not in todo:
+            out.append(f"the to-do item {note['todoAdded']!r}, added at {r['step']}, is not on the list at the end")
     for c in sorted(ever):
         for name in ("MASTERY.md", "EXCERPT.md"):
             if not read(os.path.join(data, "chapters", c, name)).strip():

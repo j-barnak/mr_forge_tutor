@@ -151,6 +151,50 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, pick, name, hom
   await ex("wq", 900);
   await shot("w-todo-wq");
 
+  // Labels: a tag on a whole chapter that does not move it, and drilling by it.
+  await prompt("/open wip-by-new", 1500);
+  await prompt("/study", 800);
+  await prompt("/tag +Exam, +Week::Three", 1500);
+  await shot("w-label-added");
+  await prompt("/tag +exam", 900);
+  await shot("w-label-again");
+  await prompt("/tags", 800);
+  await shot("w-label-shown");
+  await prompt("/drill exam", 1800);
+  await shot("w-label-drill");
+  await prompt("/stop", 900);
+  await prompt("/home", 900);
+  await pick("Wip By Mastery");
+  key("t");
+  await name("Exam, Later", 1500);
+  await shot("w-label-home");
+  await prompt("/open wip-by-new", 1500);
+  await prompt("/study", 800);
+  await prompt("/tag -Exam", 1200);
+  await shot("w-label-off");
+  await prompt("/tag -Nothing", 900);
+  await shot("w-label-off-none");
+  await prompt("/drill exam", 1500);
+  await shot("w-label-drill-none");
+  await prompt("/stop", 600);
+
+  // A question with code in it is one question, and is shown as code.
+  await prompt("/mastery", 1500);
+  await esc();
+  await ex("call append(line('$'), ['- What does this code print?', '```c', '- not a topic', '# include <stdio.h>', '', '## Goals', 'int main(void) { return 7; }', '```', 'And why?'])", 400);
+  await ex("w", 1500);
+  await prompt("/study", 900);
+  await prompt("/tags", 900);
+  await shot("w-code-tags");
+  let codeQ = null;
+  for (let i = 0; i < 12 && !codeQ; i++) {
+    await prompt("/drill week::three", 1500);
+    const asked = [...document.querySelectorAll("#log .entry.question")].pop();
+    if (asked && asked.textContent.includes("What does this code print")) codeQ = { text: asked.innerText, pres: asked.querySelectorAll("pre").length, code: [...asked.querySelectorAll("pre")].map((p) => p.textContent).join("") };
+  }
+  await shot("w-code-question", { codeQ, asked: [...document.querySelectorAll("#log .entry.question")].map((e) => e.textContent.slice(0, 60)) });
+  await prompt("/stop", 800);
+
   await prompt("/fit", 1500);
   await shot("w-fit");
   await prompt("/fit check", 1200);

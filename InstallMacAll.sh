@@ -48,7 +48,8 @@ check() {
 }
 if [ "$MODE" = check ]; then check; exit $?; fi
 
-if pgrep -x mr_forge_fire >/dev/null 2>&1; then
+# The app updating itself is open, and expected to be: the copy that is running keeps running.
+if { [ "$MODE" = uninstall ] || [ -z "${FORGE_UPDATE_RUNNING:-}" ]; } && pgrep -x mr_forge_fire >/dev/null 2>&1; then
   printf 'Could not %s: Mr. Forge Fire is open. Quit it and run this again.\n' "$([ "$MODE" = uninstall ] && echo uninstall || echo install)" >&2
   exit 1
 fi

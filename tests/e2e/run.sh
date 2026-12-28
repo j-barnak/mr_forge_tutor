@@ -107,7 +107,10 @@ lane() {
   [ -z "$WD" ] && display
   [ -z "$WD" ] && display
   [ -z "$WD" ] && return
-  ( FLOW_HEAD="$head ${DEEP_HEAD:-}"; LIMIT=${DEEP_LIMIT:-4000}; session "$name" "$flow" http://127.0.0.1:9 "" ) &
+  # A fourth word gives the lane the stand-in tutor and Anki; without it there is neither.
+  local anki=http://127.0.0.1:9 api_key=""
+  [ -n "${4:-}" ] && { anki=http://127.0.0.1:$PORT; api_key=test-key; }
+  ( FLOW_HEAD="$head ${DEEP_HEAD:-}"; LIMIT=${DEEP_LIMIT:-4000}; session "$name" "$flow" "$anki" "$api_key" ) &
   LANES="$LANES $!"
 }
 # Every item of every right-click menu, each change by command, every refusal.
@@ -139,6 +142,8 @@ if [ -z "${QUICK:-}" ]; then
   for i in $(seq 0 $((ED - 1))); do lane "deep-e$i" flow_editor.js "window.FORGE_SHARD=[$i,$ED];"; done
   for i in $(seq 0 $((PN - 1))); do lane "deep-p$i" flow_panes.js "window.FORGE_SHARD=[$i,$PN];"; done
   for seed in ${FUZZ_SEEDS:-11 22 33}; do lane "deep-f$seed" flow_fuzz.js "window.FORGE_SEED=$seed; window.FORGE_STEPS=${FUZZ_STEPS:-300};"; done
+  # The same walk with a tutor that answers: asking, grading, switching and leaving, in any order.
+  for seed in ${TUTOR_SEEDS:-44 55}; do lane "deep-ft$seed" flow_fuzz.js "window.FORGE_SEED=$seed; window.FORGE_STEPS=${FUZZ_STEPS:-300};" tutor; done
   WD=$MAIN_WD
 fi
 if [ -n "${DEEP_ONLY:-}" ]; then
@@ -230,7 +235,7 @@ session h flow_home.js http://127.0.0.1:9 ""
 session r flow_readback.js http://127.0.0.1:9 "" "$W/r/none.git"
 session e flow_method.js http://127.0.0.1:9 "" "$W/e/none.git"
 # Work in progress by default, a save that syncs by itself, every way of closing a pane, the to-do list.
-session w flow_new.js http://127.0.0.1:9 ""
+LIMIT=1200 session w flow_new.js http://127.0.0.1:9 ""
 [ -n "$LANES" ] && wait $LANES
 kill $SWAYS $MOCK 2>/dev/null
 unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE

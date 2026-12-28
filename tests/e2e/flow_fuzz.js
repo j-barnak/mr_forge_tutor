@@ -12,7 +12,7 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
   const ctrl = (k) => key(k, { ctrlKey: true });
   const esc = async () => { key("Escape"); await wait(60); key("Escape"); await wait(120); };
   const ex = async (cmd, pause = 300) => { await keys(":" + cmd); key("Enter"); await wait(pause); };
-  const EDITORS = { "ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text" };
+  const EDITORS = { "ed-mastery": "topics", "ed-answer": "answer", "ed-excerpt": "text", "ed-todo": "todo" };
   const inEditor = () => EDITORS[(document.activeElement || {}).id];
   const closePalette = async () => { for (let i = 0; i < 3 && $(".palette"); i++) { key("Escape"); await wait(200); } };
   const say = async (text, pause = 700) => { await closePalette(); await prompt(text, pause); };
@@ -68,8 +68,8 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
     [3, "text", async () => { await say("/text", 700); }],
     [2, "excerpt", async () => { await say("/excerpt", 600); }],
     [3, "study", async () => { await say("/study", 500); }],
-    [2, "side pane", async () => { const c = one(["/goals", "/today", "/anki", "/vimrc", "/home"]); await say(c, 800); return c; }],
-    [8, "alt key", async () => { await closePalette(); const k = one(["1", "2", "3", "4", "5", "6", "7", "0", "m", "h", "l", "j", "k", "o", "q", "z", "b"]); alt(k); await wait(600); return k; }],
+    [2, "side pane", async () => { const c = one(["/goals", "/today", "/anki", "/vimrc", "/home", "/todo", "/chapters"]); await say(c, 800); return c; }],
+    [8, "alt key", async () => { await closePalette(); const k = one(["1", "2", "3", "4", "5", "6", "7", "0", "m", "h", "l", "j", "k", "o", "q", "z", "b", "9", ".", "?"]); alt(k); await wait(600); return k; }],
     [3, "ctrl key", async () => { const k = one(["h", "j", "k", "l"]); if (inEditor()) await esc(); ctrl(k); await wait(400); return k; }],
     [1, "palette", async () => { alt("p"); await wait(400); if (rnd() < 0.5) { key("Escape"); await wait(250); } }],
     [2, "escape", async () => { key("Escape"); await wait(250); }],
@@ -177,9 +177,11 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
       if (!rows.length) return "nothing of ours to delete";
       const row = one(rows);
       await select(row);
-      key("d"); await wait(400);
-      key(rnd() < 0.8 ? "y" : "Escape"); await wait(800);
-      return row.name;
+      // Deleting asks nothing; u brings it back.
+      key("d"); await wait(900);
+      const back = rnd() < 0.4;
+      if (back) { key("u"); await wait(900); }
+      return `${row.name}${back ? ", then undone" : ""}`;
     }],
     [2, "restore", async () => { await say("/removed", 500); await say(`/removed ${1 + int(2)}`, 1000); }],
     [2, "undo", async () => { if (!(await home())) return MISS(); key("u"); await wait(700); }],
@@ -197,8 +199,71 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
       for (const kind of ["mousedown", "mouseup", "click"]) mouse(it, kind, r.left + 5, r.top + 5);
       await wait(500);
       if ($("#home-ask")) await finishAsk(fresh("Menu"));
-      if ($(".home-confirm")) { key(rnd() < 0.7 ? "y" : "Escape"); await wait(700); }
+      if (label.startsWith("Delete") && rnd() < 0.4) { key("u"); await wait(900); }
       return `${row.name}: ${label}`;
+    }],
+    [3, "to-do list", async (i) => {
+      const what = int(5);
+      if (what === 0) { await say("/todo", 900); return "opened"; }
+      if (what === 1) { const t = `F${seed} item ${i}`; await say(`/todo ${t}`, 1100); return { todoAdded: t }; }
+      await closePalette(); alt("9"); await wait(900);
+      if (inEditor() !== "todo") return "the list did not take the keyboard";
+      await esc();
+      if (what === 2) { await keys("gg"); key("Enter"); await wait(300); return "ticked the first"; }
+      if (what === 3) { const t = `F${seed} typed ${i}`; await keys("Go" + t); await esc(); await ex("w", 900); return { todoAdded: t }; }
+      await ex(one(["q", "wq", "x", "close"]), 800);
+      return "closed";
+    }],
+    [4, "tutor pane", async () => {
+      // Every way of studying, of leaving it, and of asking where one is, in any order.
+      const c = one(["/next", "/drill", "/drill-code", "/drill goals", "/review", "/drill all", "/stop", "/exit", "/here", "/skip", "/undo", "/continue", "alt .", "alt ?", "enter"]);
+      await closePalette();
+      if (c === "alt .") { alt("."); await wait(900); }
+      else if (c === "alt ?") { alt("?"); await wait(700); }
+      else if (c === "enter") { alt("3"); await wait(300); key("Enter"); await wait(1200); }
+      else await say(c, 1300);
+      return c;
+    }],
+    [2, "grade", async () => {
+      // Hand in whatever is written, then press a grade or take the suggestion.
+      await closePalette(); if (inEditor()) await esc();
+      alt("Enter"); await wait(1500);
+      alt("3"); await wait(300);
+      const k = one(["1", "2", "3", "4", "Enter", "none"]);
+      if (k !== "none") { key(k); await wait(900); }
+      return k;
+    }],
+    [3, "label", async () => {
+      const l = `F${seed}L${int(4)}`, what = int(6);
+      if (what === 0) { await say(`/tag +${l}`, 1100); return `+${l}`; }
+      if (what === 1) { await say(`/tag -${l}`, 1100); return `-${l}`; }
+      if (what === 2) { await say(`/drill ${l}`, 1300); return `drill ${l}`; }
+      if (what === 3) { await say("/tags", 700); return "list"; }
+      if (what === 4) { await say("/tag", 700); return "show"; }
+      if (!(await home())) return MISS();
+      const rows = rowsOf("c:");
+      if (!rows.length) return "no chapter on screen";
+      const row = one(rows);
+      await select(row);
+      key("t");
+      await finishAsk(rnd() < 0.7 ? l : `-${l}`);
+      return `${row.name}: ${l} from the list`;
+    }],
+    [3, "around the chapter list", async () => {
+      if (!(await home())) return MISS();
+      const n = 1 + int(8);
+      for (let i = 0; i < n; i++) { key(one(["j", "k", "j", "k", "ArrowDown", "ArrowUp"])); await wait(50); }
+      if (rnd() < 0.3) {
+        key("/"); await wait(250);
+        const el = $("#home-filter");
+        if (el) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, one(["F", "chap", "zzz", ""]));
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          await wait(250);
+          key(one(["Escape", "Enter"])); await wait(400);
+        }
+      }
+      return `${n} moves`;
     }],
     [2, "quiz", async () => { if (!(await home())) return MISS(); const rows = rowsOf("s:").concat(rowsOf("c:")); if (!rows.length) return "nothing there"; await select(one(rows)); key(one(["q", "c"])); await wait(1200); }],
     [3, "ask", async () => { const c = one(["/drill all", "/next", "/review", "/continue", "/drill"]); await say(c, 1200); return c; }],

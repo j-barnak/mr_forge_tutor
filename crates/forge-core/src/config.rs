@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+// Each switch is a line of the saved settings file.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -32,6 +34,8 @@ pub struct Config {
     pub anki_note_type: String,
     /// Commit and push after each session, pull on start.
     pub auto_sync: bool,
+    /// Install a newer release when one is out; it opens the next time.
+    pub auto_update: bool,
     pub theme: String,
     /// No blinking, no moving overlays.
     pub reduce_motion: bool,
@@ -78,6 +82,7 @@ impl Default for Config {
             anki_deck: "Forge".to_string(),
             anki_note_type: "Basic".to_string(),
             auto_sync: true,
+            auto_update: true,
             theme: "dark".to_string(),
             reduce_motion: false,
             later: std::collections::BTreeMap::default(),

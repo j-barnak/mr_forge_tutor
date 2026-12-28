@@ -198,6 +198,7 @@ Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never d
 - `Alt+m` or `/mastery`: edit the topics; `/excerpt`: edit the chapter text; `:w` saves
 - `/history`: bring back an earlier version
 - `/tag OS::OSTEP::IO`: file it in the tree
+- `/tag +exam`: add a label to the chapter without moving it (`t` on a chapter in the list does the same); `/tag -exam` takes it off; `/drill exam` drills everything with that label; `/tags` lists them
 
 **Books and sections** (on Home, `Alt+0`; right-click a row for the same as a menu)
 - `B`: new book · `s`: new section in it · `a`: new chapter there
@@ -234,6 +235,7 @@ Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never d
 3. Sync is automatic from then on: at start, right after each `:w` (in the background, the editor never waits), after each change, and every two minutes
 
 **To do**
+- `/update`: look for a newer version and install it for the next start. The app also does this by itself when it starts; `/set auto-update false` turns that off
 - `/todo` (`Alt+9`): your list in a pane; `/todo read chapter 5` adds an item from anywhere
 - `Enter` ticks or unticks a line, `o` starts the next item, `:w` saves and syncs, `:q` closes the pane
 - Changed on two computers, the two lists become one: every item of both, and anything ticked on either is ticked
