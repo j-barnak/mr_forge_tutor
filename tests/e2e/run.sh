@@ -17,7 +17,7 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
   # A window behind another keeps running at full speed.
   export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling" ;;
 esac
-PY=$(command -v "$PY" || command -v python)
+PY=$(command -v python3 || command -v python)
 # stop <pid> [hard]: end an app this run started, with its web view and editors.
 stop() {
   if [ -n "$WIN" ]; then
