@@ -370,7 +370,8 @@ if (r := step("zoom")):
 if (r := step("focus-left")):
     check("Alt+h moves focus left, from the side pane to the answer", r["focus"] == "ed-answer" and not r["zoom"], r["focus"])
 if (r := step("sync")):
-    check("sync without a remote saves locally", "saved locally (no remote set)" in log(r), r["log"][-1])
+    # Saving syncs by itself, so on a slow run everything may be saved already when /sync is typed.
+    check("sync without a remote saves locally", ("saved locally (no remote set)" in log(r) or "up to date" in r["log"][-1]) and "failed" not in r["log"][-1], r["log"][-1])
 if (r := step("remote")):
     check("setting a remote pushes", r["log"][-1].startswith("note: pushed") and "synced" in r["status"], (r["log"][-1], r["status"]))
 if (r := step("unknown")):
