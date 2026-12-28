@@ -87,12 +87,12 @@ PY
   fi
   # Something to arrange in the data before this app opens it.
   declare -F "before_$1" >/dev/null && "before_$1" "$DATA"
-  { echo "window.FORGE_E2E_REMOTE = \"$REMOTE\";"; echo "${FLOW_HEAD:-}"; cat "$ROOT/tests/e2e/lib.js" "$ROOT/tests/e2e/$2"; } > "$D/flow.js"
+  { echo "window.FORGE_E2E_REMOTE = \"$REMOTE\"; window.FORGE_SLOW = ${E2E_SLOW:-1};"; echo "${FLOW_HEAD:-}"; cat "$ROOT/tests/e2e/lib.js" "$ROOT/tests/e2e/$2"; } > "$D/flow.js"
   WAYLAND_DISPLAY=$WD DISPLAY= GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 \
     ANTHROPIC_API_KEY=$4 FORGE_API_BASE=http://127.0.0.1:$PORT \
     FORGE_DEBUG_JS=$D/flow.js FORGE_DEBUG_OUT=$D/report.jsonl "$BIN" >"$D/app.log" 2>&1 &
   local APP=$! hooked=
-  for i in $(seq 1 ${LIMIT:-400}); do
+  for i in $(seq 1 $(( ${LIMIT:-400} * ${E2E_SLOW:-1} ))); do
     grep -q '"step":"done"' "$D/report.jsonl" 2>/dev/null && break
     kill -0 $APP 2>/dev/null || break
     # A flow can ask to be killed outright, the way a crash or a power cut would end it.

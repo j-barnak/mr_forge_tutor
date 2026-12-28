@@ -288,13 +288,13 @@ jobs:
   sessions:
     name: GUI sessions
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Build libraries and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev libdbus-1-dev pkg-config sway grim python3 git wl-clipboard procps
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev libdbus-1-dev pkg-config sway grim python3 git wl-clipboard procps gnome-keyring dbus-x11
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -313,8 +313,12 @@ jobs:
         shell: bash
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
-          git config --global user.name "CI"; git config --global user.email "ci@example.invalid"
-          QUICK=1 E2E_BIN="$RUNNER_TEMP/bin/mr_forge_fire" E2E_DIR="$RUNNER_TEMP/e2e" tests/e2e/run.sh | tee "$RUNNER_TEMP/e2e.log"
+          git config --global user.name "CI"; git config --global user.email "ci@example.invalid"; git config --global init.defaultBranch main
+          # A key store, as a desktop session has one: a private bus and an unlocked, empty keyring.
+          eval "$(dbus-launch --sh-syntax)"
+          printf 'runner-only' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
+          # Four shared cores: every pause in the sessions is doubled.
+          E2E_SLOW=2 QUICK=1 E2E_BIN="$RUNNER_TEMP/bin/mr_forge_fire" E2E_DIR="$RUNNER_TEMP/e2e" tests/e2e/run.sh | tee "$RUNNER_TEMP/e2e.log"
           grep -Eq '^[1-9][0-9]* of [0-9]+ ' "$RUNNER_TEMP/e2e.log"
       - uses: actions/upload-artifact@v4
         if: failure()

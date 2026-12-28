@@ -19,7 +19,8 @@
   };
 })();
 window.forgeFlow = async (body) => {
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // On a slow computer every pause is stretched (E2E_SLOW=2 doubles them).
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms * (window.FORGE_SLOW || 1)));
   const $ = (s) => document.querySelector(s);
   const grid = (id) => [...document.querySelectorAll(`#${id} .nv-row`)].map((r) => r.textContent.trimEnd()).join("\n");
   const snap = (step, extra) => window.forgeReport({
