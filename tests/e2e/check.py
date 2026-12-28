@@ -556,7 +556,9 @@ check("tutor: goal written to GOALS.md", "## Goal g5 · Mock goal" in goals_md a
 reqs = [json.loads(l) for l in open(os.path.join(ROOT, "mock.jsonl"))]
 api = [r for r in reqs if r["kind"] == "api"]
 anki = [r["body"] for r in reqs if r["kind"] == "anki"]
-check("api: every tutor feature made a request", len(api) == 25, len(api))
+# The walks that have the tutor answering use the same stand-in: with them, there are more.
+tutor_walks = bool(glob.glob(os.path.join(ROOT, "deep-ft*")))
+check("api: every tutor feature made a request", len(api) == 25 or (tutor_walks and len(api) > 25), len(api))
 check("tutor: switching and leaving added exactly one grade to the history, the one the tutor suggested", len(rv) == 5 and rv[4]["grade"] == "pass", [(e["grade"], e.get("key")) for e in rv[4:]])
 check("api: three card suggestions asked (both sides, uncovered, Front only)", sum('"card_suggestion"' in json.dumps(r["body"].get("tools", [])) for r in api) == 3)
 if (r := step("code-asked")):

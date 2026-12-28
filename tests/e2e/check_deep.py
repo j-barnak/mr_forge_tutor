@@ -97,7 +97,8 @@ def focus_problems(r):
 
 def signature(r):
     app = r.get("app", {})
-    return (app.get("layout"), app.get("side"), app.get("editing_text"), bool(app.get("zoom")), app.get("focus") if app.get("zoom") else "", bool(app.get("chapter")))
+    # The full chapter page (/home) stands in for the work while it is open: part of the state.
+    return (app.get("layout"), app.get("side"), app.get("editing_text"), bool(app.get("zoom")), app.get("focus") if app.get("zoom") else "", bool(app.get("chapter")), bool(app.get("home")))
 
 
 def read(path):

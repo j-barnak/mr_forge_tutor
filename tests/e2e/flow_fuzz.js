@@ -26,7 +26,14 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
     await wait(200);
     return (document.activeElement || {}).id === "side-home";
   };
-  const MISS = () => ({ homeMiss: (document.activeElement || {}).id || (document.activeElement || {}).tagName });
+  // What is on record when the list did not take the keyboard: enough to see why.
+  const MISS = () => ({
+    homeMiss: (document.activeElement || {}).id || (document.activeElement || {}).tagName,
+    lists: [...document.querySelectorAll("#side-home")].map((e) => [e.offsetParent !== null, getComputedStyle(e).visibility, e.tabIndex, e.closest(".pane") ? e.closest(".pane").className : "no pane"]),
+    windowHasFocus: document.hasFocus(),
+    trace: (window.forgeFocusTrace || []).slice(-14).map((t) => t.join(" ")),
+    now: Math.round(performance.now()),
+  });
   let made = 0;
   const fresh = (kind) => `F${seed} ${kind} ${++made}`;
   // Names the walk has made, to aim later steps at. Whether each still exists is the app's business.

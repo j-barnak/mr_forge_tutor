@@ -66,41 +66,59 @@
   }, true);
 
   // Focus an element that may only be mounted a frame or two from now.
-  let focusAsk = 0, focusSeen = 0;
+  let focusAsk = 0, focusSeen = 0, focusWant = null;
+  // The last few things that happened to the keyboard focus, for the checks to read when it goes wrong.
+  const trace = (window.forgeFocusTrace = []);
+  const note = (...what) => { trace.push([Math.round(performance.now()), ...what]); if (trace.length > 40) trace.shift(); };
+  const takes = (el) => el && el.offsetParent !== null && getComputedStyle(el).visibility !== "hidden";
   window.forgeFocus = (id, n) => {
-    let tries = 0;
     // The app numbers its requests. One that arrives after a later one is dropped, and a newer request
     // replaces one still waiting for its pane to appear: an older one can never take the keyboard back.
     if (n !== undefined) {
-      if (n < focusSeen) return;
+      if (n < focusSeen) { note("dropped", id, n, focusSeen); return; }
       focusSeen = n;
     }
     const mine = ++focusAsk;
+    focusWant = id;
+    note("ask", id, n);
+    // By the clock, not by frames: a long list of chapters can take seconds to draw on a busy computer.
+    const until = performance.now() + 15000;
     const attempt = () => {
       if (mine !== focusAsk) return;
       const el = document.getElementById(id);
       // A pane that is about to be shown (focus mode, a side pane opening) cannot take focus until it is.
-      if (el && el.offsetParent !== null && getComputedStyle(el).visibility !== "hidden") {
+      if (takes(el)) {
         el.focus();
         // An editor pane can be on screen a moment before it can take the keyboard: keep trying until it has it.
         if (document.activeElement !== el) {
-          if (tries++ < 120) requestAnimationFrame(attempt);
+          if (performance.now() < until) requestAnimationFrame(attempt);
           return;
         }
         if (el.tagName === "TEXTAREA") el.setSelectionRange(el.value.length, el.value.length);
-        // The pane may be drawn again in another place by the same change (the chapters
-        // going from the side to the whole page): if the one that took the keyboard is
-        // gone a moment later, the one that replaced it takes it.
-        for (const ms of [80, 250, 600]) setTimeout(() => {
-          if (mine !== focusAsk) return;
-          const at = document.activeElement;
-          const now = document.getElementById(id);
-          if (now && at !== now && (!at || at === document.body || !at.isConnected)) attempt();
-        }, ms);
-      } else if (tries++ < 120) requestAnimationFrame(attempt);
+      } else if (performance.now() < until) requestAnimationFrame(attempt);
     };
     attempt();
   };
+  // The keyboard is never nowhere. When the pane that had it is drawn again in another
+  // place (the chapters going from the side to the whole page) or goes away, the pane
+  // last asked for takes it as soon as it is there, and failing that the prompt.
+  const rescue = () => {
+    const at = document.activeElement;
+    if (at && at !== document.body && at.isConnected && at.getClientRects().length) return;
+    const want = focusWant && document.getElementById(focusWant);
+    const to = takes(want) ? want : document.getElementById("prompt");
+    if (takes(to)) to.focus();
+    note("nowhere", at ? at.tagName : "none", focusWant, !!want, !!takes(want), to ? to.id : "none", (document.activeElement || {}).id || (document.activeElement || {}).tagName);
+  };
+  // At once when the page is redrawn under the keyboard, so no key falls in between;
+  // and on a slow tick besides, for whatever a redraw does not explain.
+  let rescuing = false;
+  new MutationObserver(() => {
+    if (rescuing || (document.activeElement && document.activeElement !== document.body)) return;
+    rescuing = true;
+    requestAnimationFrame(() => { rescuing = false; rescue(); });
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  setInterval(rescue, 300);
 
   // A click anywhere in a pane puts the keyboard there: on its header, its
   // empty space or its text. Selecting text to copy is left alone.

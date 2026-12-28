@@ -138,7 +138,8 @@ PY
   cat "$1"/data/log/*.jsonl > "$1/log-before.jsonl"
 }
 if [ -z "${QUICK:-}" ]; then
-  ED=${ED_SHARDS:-20}; PN=${PANE_SHARDS:-6}
+  # A display server offers at most 32 displays, and the desktop this runs on has its own: 28 lanes at most.
+  ED=${ED_SHARDS:-17}; PN=${PANE_SHARDS:-6}
   for i in $(seq 0 $((ED - 1))); do lane "deep-e$i" flow_editor.js "window.FORGE_SHARD=[$i,$ED];"; done
   for i in $(seq 0 $((PN - 1))); do lane "deep-p$i" flow_panes.js "window.FORGE_SHARD=[$i,$PN];"; done
   for seed in ${FUZZ_SEEDS:-11 22 33}; do lane "deep-f$seed" flow_fuzz.js "window.FORGE_SEED=$seed; window.FORGE_STEPS=${FUZZ_STEPS:-300};"; done
