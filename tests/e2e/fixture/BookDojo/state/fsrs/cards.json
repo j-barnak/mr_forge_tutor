@@ -18225,9 +18225,7 @@
   "item_id": "D1",
   "kind": "drill",
   "item": "What does the brine do, and what goes wrong without it?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18241,9 +18239,7 @@
   "item_id": "D2",
   "kind": "drill",
   "item": "What is the difference between the pan and the crystal?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18257,9 +18253,7 @@
   "item_id": "D3",
   "kind": "drill",
   "item": "How does the crystal change when the pan is doubled?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 2,
   "step": 0,
   "stability": 1.42,
@@ -18273,9 +18267,7 @@
   "item_id": "D4",
   "kind": "drill",
   "item": "Why is the cure shaped the way it is?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18289,9 +18281,7 @@
   "item_id": "D5",
   "kind": "drill",
   "item": "What is the difference between the brine and the cure?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18305,9 +18295,7 @@
   "item_id": "D6",
   "kind": "drill",
   "item": "How does the pan change when the crystal is doubled?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18321,9 +18309,7 @@
   "item_id": "D7",
   "kind": "drill",
   "item": "Why is the crystal shaped the way it is?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 2,
   "step": 0,
   "stability": 11.06,
@@ -18337,9 +18323,7 @@
   "item_id": "D8",
   "kind": "drill",
   "item": "How would you explain the cure to someone who has only seen the brine?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18353,9 +18337,7 @@
   "item_id": "D9",
   "kind": "drill",
   "item": "How does the brine change when the cure is doubled?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18369,9 +18351,7 @@
   "item_id": "D10",
   "kind": "drill",
   "item": "Why is the pan shaped the way it is?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18385,9 +18365,7 @@
   "item_id": "D11",
   "kind": "drill",
   "item": "How would you explain the crystal to someone who has only seen the pan?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18401,9 +18379,7 @@
   "item_id": "D12",
   "kind": "drill",
   "item": "What limits how far the cure can be pushed?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18417,9 +18393,7 @@
   "item_id": "D13",
   "kind": "drill",
   "item": "Why is the brine shaped the way it is?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18433,9 +18407,7 @@
   "item_id": "D14",
   "kind": "drill",
   "item": "How would you explain the pan to someone who has only seen the crystal?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18449,9 +18421,7 @@
   "item_id": "D15",
   "kind": "drill",
   "item": "What limits how far the crystal can be pushed?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,
@@ -18465,9 +18435,7 @@
   "item_id": "D16",
   "kind": "drill",
   "item": "What would you measure to tell whether the cure is working?",
-  "tags": [
-   "kitchen::salt"
-  ],
+  "tags": [],
   "state": 1,
   "step": 0,
   "stability": null,

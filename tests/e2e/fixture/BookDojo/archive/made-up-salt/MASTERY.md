@@ -9,7 +9,6 @@ Tags: OS::Concurrency, Crypto
 
 Modes: theory
 Domain: general
-Tags: Kitchen::Salt
 
 ## Goals
 

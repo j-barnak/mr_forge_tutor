@@ -22,8 +22,7 @@ Tags: OS::Concurrency, Crypto
 
 Modes: {modes}
 Domain: {domain}
-Tags: {tags}
-
+{tags}
 ## Goals
 
 <!-- Outcomes: what you must be able to DO after this excerpt, and under what
@@ -39,7 +38,7 @@ Tags: {tags}
 {topics}
 """
 
-# slug, title, tags, how many topics, the things it is about
+# slug, title, tags, how many topics, the things it is about (one chapter is filed nowhere: never tagged)
 CHAPTERS = [
     ("crypto-block-ciphers", "Crypto basics: block ciphers, confusion and diffusion", "Crypto::BlockCiphers", 60, ["round", "key schedule", "substitution box", "permutation layer", "block", "mode of operation", "padding", "round key"]),
     ("crypto-stream-ciphers", "Crypto basics: stream ciphers", "Crypto::StreamCiphers", 57, ["keystream", "nonce", "counter", "shift register", "state", "period"]),
@@ -62,7 +61,7 @@ CHAPTERS = [
     ("made-up-lighthouses", "Lighthouses", "Sea::Lighthouses", 98, ["lens", "lamp", "keeper", "fog signal", "tower", "beam", "flash pattern"]),
     ("made-up-paper", "Paper", "Materials::Paper", 68, ["pulp", "fibre", "press", "sizing", "sheet", "watermark"]),
     ("made-up-wool", "Wool", "Materials::Wool", 17, ["fleece", "carding", "spindle", "ply", "felt"]),
-    ("made-up-salt", "Salt", "Kitchen::Salt", 16, ["brine", "pan", "crystal", "cure"]),
+    ("made-up-salt", "Salt", "", 16, ["brine", "pan", "crystal", "cure"]),
 ]
 STEMS = [
     "What does the {a} do, and what goes wrong without it?",
@@ -161,10 +160,10 @@ def main():
     for slug, title, tags, qs, goals, things in chapters:
         domain = "crypto" if "Crypto" in tags else "general"
         write(os.path.join(OUT, "archive", slug, "MASTERY.md"),
-              HEAD.format(modes="theory", domain=domain, tags=tags, goals="\n".join(f"- {g}" for g in goals), topics="\n".join(f"- {q}" for q in qs)))
+              HEAD.format(modes="theory", domain=domain, tags=f"Tags: {tags}\n" if tags else "", goals="\n".join(f"- {g}" for g in goals), topics="\n".join(f"- {q}" for q in qs)))
         write(os.path.join(OUT, "archive", slug, "EXCERPT.md"), text(title, things, 2 + len(qs) // 6))
         write(os.path.join(OUT, "archive", slug, "summary.md"), f"# {title}\n\nNotes kept beside the chapter by the old tool.\n")
-        tag_list = [t.strip().lower() for t in tags.split(",")]
+        tag_list = [t.strip().lower() for t in tags.split(",") if t.strip()]
         # The named chapter came over never studied: its first answer is a first answer.
         seen = 0 if slug == "comparch-14-2-transistors" else 1
         rows(slug, "D", "drill", qs, tag_list, 0.25 * seen)

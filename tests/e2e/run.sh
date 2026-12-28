@@ -28,14 +28,13 @@ stop() {
 }
 rm -rf "$W"/w "$W"/r "$W"/e "$W"/h "$W"/n "$W"/m "$W"/a "$W"/b "$W"/c "$W"/a2 "$W"/a3 "$W"/d "$W"/d2 "$W"/deep-* "$W"/*.jsonl "$W"/*.png; mkdir -p "$W"
 [ -z "$WIN" ] && export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-# The suite starts from an imported study folder. The sessions need the real sample,
-# which is not part of the repository; without it (as in CI) the deep lanes run alone,
-# from a small made-up folder that is: the pairs, the editor states and the walks.
+# The suite starts from an imported study folder: the author's own where it is at hand,
+# and otherwise (CI, any other computer) the made-up one in the repository, which has the
+# same shape (tests/e2e/fixture/make.py writes it).
 SAMPLE=${E2E_SAMPLE:-$ROOT/Sample/BookDojo}
 if [ ! -d "$SAMPLE" ]; then
   SAMPLE=$ROOT/tests/e2e/fixture/BookDojo
-  DEEP_ONLY=1; QUICK=
-  echo "Sample/BookDojo is not here: running the deep lanes only, from the made-up study folder"
+  echo "Sample/BookDojo is not here: starting from the made-up study folder"
 fi
 # E2E_BIN=<test build> runs that copy instead of building one (used where there is no toolchain).
 if [ -n "${E2E_BIN:-}" ]; then BIN=$E2E_BIN; else
