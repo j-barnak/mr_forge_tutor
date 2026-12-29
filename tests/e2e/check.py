@@ -778,7 +778,8 @@ check("the history of versions is pushed with everything else", sum(1 for f in h
 texts = glob.glob(os.path.join(ROOT, "a", "data", "history", "texts", "*"))
 import hashlib
 check("every kept version is stored under its own checksum", len(texts) >= 46 and all(hashlib.sha256(open(t, "rb").read()).hexdigest() == os.path.basename(t) for t in texts), len(texts))
-check("a backup archive is made apart from the data folder", len(glob.glob(os.path.join(ROOT, "a", "backups", "mr-forge-fire-*.tar.gz"))) == 1, glob.glob(os.path.join(ROOT, "a", "backups", "*")))
+# One a day: two when the run crosses midnight.
+check("a backup archive is made apart from the data folder", len(glob.glob(os.path.join(ROOT, "a", "backups", "mr-forge-fire-*.tar.gz"))) in (1, 2), glob.glob(os.path.join(ROOT, "a", "backups", "*")))
 check("the old per-computer history folder is no longer written", not os.path.isdir(os.path.join(ROOT, "a", "config", "mr_forge_fire", "history")), "")
 sd = session_steps("d")
 clean = lambda rows: [l.replace("> ", "", 1) if l.lstrip().startswith("> ") else l for l in rows]
