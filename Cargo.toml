@@ -31,7 +31,7 @@ cargo_common_metadata = "allow"
 
 [package]
 name = "mr_forge_fire"
-version = "0.1.13"
+version = "0.1.14"
 authors = ["Jared B"]
 edition = "2021"
 description = "A study app with a Neovim engine: recall, elaboration, spaced repetition"
