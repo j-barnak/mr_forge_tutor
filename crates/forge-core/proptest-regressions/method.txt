@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dfa55243d756fe191efec128830ccf48f0a4d0b91532c94ef755d4c1f1d16270 # shrinks to (tags, steps) = ([[], [], ["name::n4"], [], [], ["after::n4"], []], [(2, Pass, 1), (5, Pass, 1)])

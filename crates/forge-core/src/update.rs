@@ -261,6 +261,16 @@ mod tests {
     #[tokio::test]
     async fn a_copy_from_cargo_is_updated_by_cargo_and_a_failure_is_reported() {
         use std::os::unix::fs::PermissionsExt;
+        // A script just written can be "busy" for a moment while another test starts a program of its own: try again.
+        async fn run(path: &std::path::Path) -> anyhow::Result<()> {
+            for _ in 0..50 {
+                match cargo_update(path.to_str().unwrap()).await {
+                    Err(e) if format!("{e:#}").contains("Text file busy") => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                    other => return other,
+                }
+            }
+            cargo_update(path.to_str().unwrap()).await
+        }
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
@@ -270,11 +280,11 @@ mod tests {
         };
         let asked = dir.path().join("asked");
         let good = script("cargo-good", &format!("echo \"$@\" > '{}'", asked.display()));
-        cargo_update(good.to_str().unwrap()).await.unwrap();
+        run(&good).await.unwrap();
         assert_eq!(std::fs::read_to_string(&asked).unwrap().trim(), format!("binstall -y --force --git https://github.com/{REPO} mr_forge_fire"));
         // cargo without binstall, or a download that fails: said in its own words, nothing claimed.
         let bad = script("cargo-bad", "echo 'error: no such command: `binstall`' >&2; exit 101");
-        assert_eq!(cargo_update(bad.to_str().unwrap()).await.unwrap_err().to_string(), "error: no such command: `binstall`");
+        assert_eq!(run(&bad).await.unwrap_err().to_string(), "error: no such command: `binstall`");
         assert!(cargo_update(dir.path().join("no-cargo-here").to_str().unwrap()).await.unwrap_err().to_string().contains("could not be started"));
     }
 

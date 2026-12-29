@@ -105,7 +105,7 @@ mod tests {
         async fn sync(&self, name: &str) -> usize {
             let report = sync_with(&self.root, name, starter).await.unwrap();
             assert_eq!(report.problem, None);
-            let mut added = 0;
+            let mut added = report.joined.len();
             for (file, theirs) in &report.kept {
                 if file == NAME {
                     added += usize::from(keep_other(&self.root, theirs, starter));

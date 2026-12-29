@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(t.est_minutes as usize, t.due.len());
         assert_eq!(t.pass_day_spread[2] + t.pass_day_spread[3], 32);
         assert_eq!(t.mastered, 32);
-        assert_eq!(t.grid.len() % 7, (now.with_timezone(&chrono::Local).weekday().num_days_from_monday() as usize + 1) % 7);
+        assert_eq!(t.grid.len() % 7, (local_date(now).weekday().num_days_from_monday() as usize + 1) % 7);
         assert!(t.days_this_week >= 1);
         assert_eq!(t.grid.last().unwrap().1, 1);
     }

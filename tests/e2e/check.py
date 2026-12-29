@@ -107,7 +107,7 @@ if (r := step("key-saved")):
 if (r := step("key-cleared")):
     check("key can be removed", "API key removed" in log(r) and "self-graded" in r["heads"][2], r["heads"][2])
 if (r := step("confidence")):
-    check("grade buttons show what each grade schedules", "1Again" in r["bar"].replace(" ", "").replace("\n", "") and "10 min" in r["bar"] and "1 day" in r["bar"] and "Your call" in r["bar"], r["bar"])
+    check("grade buttons show what each grade schedules", "1Again" in r["bar"].replace(" ", "").replace("\n", "") and "1 min" in r["bar"] and "5 min" in r["bar"] and "10 min" in r["bar"] and "day" in r["bar"] and "Your call" in r["bar"], r["bar"])
     check("bundled fonts are loaded", r["fonts"] == [True, True], r["fonts"])
     check("question label names the chapter by title, not by id", "Lecture 14.2" in r["question"] and "· drill" in r["question"], r["question"])
 if (r := step("whichkey")):
@@ -121,14 +121,14 @@ if (r := step("resized")) and (z := step("zoom")):
 if (r := step("motion-off")):
     check("motion can be turned off", "motion = off" in r["status"], r["status"])
 if (r := step("graded")):
-    check("grade recorded in the log", any(e.startswith("grade pass:") and "next tomorrow" in e and "pass-day 1 of 2" in e for e in r["log"]), r["log"][-1])
+    check("grade recorded in the log", any(e.startswith("grade pass:") and "back in 10 min" in e and "pass-day 1 of 2" in e for e in r["log"]), r["log"][-1])
     # The sample carries real dates, so what was already done today depends on the day the suite runs.
     done = lambda r: int(re.search(r"done (\d+)", r["status"]).group(1))
     check("done count went up", done(r) == done(step("start")) + 1, r["status"])
 if (r := step("grade-buttons")):
     b = r["buttons"]
     check("grade buttons: Again, Hard, Good, Easy, each with its key and when the topic would come back", len(b) == 4 and [re.sub(r"^\d", "", x.split()[0]) for x in b] == ["Again", "Hard", "Good", "Easy"] and [x[0] for x in b] == ["1", "2", "3", "4"] and all(re.search(r"\d+ (min|h|day|days|wk|mo)$", x) for x in b), b)
-    check("grade buttons: a miss comes back in minutes, a good answer in days", b and "min" in b[0] and "day" in b[2], b)
+    check("grade buttons: a new topic goes through Anki's learning steps (a minute, five, ten) and Easy puts it on days", b and "1 min" in b[0] and "5 min" in b[1] and "10 min" in b[2] and "day" in b[3], b)
 if (r := step("undone")) and (g := step("graded")):
     done = lambda r: int(re.search(r"done (\d+)", r["status"]).group(1))
     check("undo grade: /undo takes the grade back and the buttons are up again", "Grade taken back" in r["status"] and len(r["buttons"]) == 4 and r["focus"] == "prompt", (r["status"].replace("\n", " / "), r["buttons"]))
@@ -137,7 +137,7 @@ if (r := step("undone")) and (g := step("graded")):
 if (r := step("regraded-again")):
     check("undo grade: graded again by key, as a miss this time", r["log"][-1].startswith("grade fail:") and "Again" in r["log"][-1], r["log"][-1])
 if (r := step("regraded-good")) and (g := step("graded")):
-    check("undo grade: graded again by clicking the Good button", r["log"][-1].startswith("grade pass:") and "Good" in r["log"][-1] and "next tomorrow" in r["log"][-1], r["log"][-1])
+    check("undo grade: graded again by clicking the Good button", r["log"][-1].startswith("grade pass:") and "Good" in r["log"][-1] and "back in 10 min" in r["log"][-1], r["log"][-1])
     check("undo grade: the count is what one good answer makes it", int(re.search(r"done (\d+)", r["status"]).group(1)) == int(re.search(r"done (\d+)", g["status"]).group(1)), r["status"])
 if (r := step("undo-twice")):
     check("undo grade: a second /undo has nothing to take back and says so", "No grade to take back" in r["status"] and len(r.get("buttons", [])) == 0, r["status"].replace("\n", " / "))
@@ -485,7 +485,9 @@ if (r := step("graded")):
     check("tutor: Enter accepts the suggestion", any(e.startswith("grade pass:") for e in r["log"]))
     check("tutor: elaboration follow-up only after the pass", r["log"][-1].startswith("question: elaborate · why") and "MOCK FOLLOW-UP" in r["log"][-1] and "Follow-up" in r["bar"] and "MOCK FOLLOW-UP" in r["question"], r["log"][-1])
 if (r := step("elaborated")):
-    check("tutor: elaboration judged", "MOCK ELABORATION FEEDBACK" in r["log"][-1] and r["bar"] == "", r["log"][-1])
+    check("tutor: a follow-up answer is judged and then put to its own grade, with the tutor's verdict", any("MOCK ELABORATION FEEDBACK" in e for e in r["log"][-2:]) and "verdict on the follow-up: Good" in r["log"][-1] and r["app"]["phase"] == "grading" and "Follow-up" in r["bar"] and "Tutor suggests Good" in r["bar"] and "kept" in r["bar"], (r["log"][-2:], r["bar"]))
+if (r := step("elaboration-graded")):
+    check("tutor: the follow-up's grade is recorded and said, and the topic's schedule is left as it was", r["log"][-1].startswith("grade pass") and "Follow-up: Good" in r["log"][-1] and "schedule stays" in r["log"][-1] and r["bar"] == "", (r["log"][-1], r["bar"]))
 if (r := step("hint")):
     check("tutor: hint given and attempt marked aided", "MOCK HINT" in log(r) and "aided" in r["question"], r["question"])
 if (r := step("feedback-fail")):
@@ -609,10 +611,10 @@ for name, before, word in modes:
             check(f"tutor: switching · {name}: the question left behind is said to be set aside, ungraded", sum("set aside without a grade" in e for e in new) == 1 and steps[before]["question"] != r["question"], [e[:80] for e in new])
 if (r := step("sw-handed")) and (b := step("sw-drill")):
     new = fresh(r, b)
-    check("tutor: switching with an answer written hands it in: same question, how sure is asked, nothing set aside", r["app"]["phase"] == "sure" and r["app"]["asked"] == b["app"]["asked"] and any("handed in first" in e for e in new) and not any("set aside" in e or e.startswith("question") for e in new), (r["app"]["phase"], [e[:70] for e in new]))
+    check("tutor: switching with an answer written hands it in: same question, straight to the tutor's feedback and verdict, nothing set aside", r["app"]["phase"] == "grading" and r["app"]["asked"] == b["app"]["asked"] and any("handed in first" in e for e in new) and any(e.startswith("tutor") and "MOCK FEEDBACK" in e for e in new) and not any("set aside" in e or e.startswith("question") for e in new), (r["app"]["phase"], [e[:70] for e in new]))
 if (r := step("sw-accepted")) and (b := step("sw-handed")):
     new = fresh(r, b)
-    check("tutor: switching · the answer handed in gets the tutor's feedback and its grade", any(e.startswith("tutor") and "MOCK FEEDBACK" in e for e in new) and sum(e.startswith("grade") for e in new) == 1, [e[:70] for e in new])
+    check("tutor: switching · Enter then takes the tutor's grade for it", sum(e.startswith("grade") for e in new) == 1, [e[:70] for e in new])
 if step("sw-code"):
     kept = [json.loads(l) for f in glob.glob(os.path.join(T, "data", "log", "*.jsonl")) for l in open(f) if "Half an answer I had started." in l]
     check("tutor: switching · what had been written is on record with its grade, not lost", len(kept) == 1 and kept[0].get("type") == "review" and kept[0].get("grade") == "pass", [(k.get("type"), k.get("grade")) for k in kept])
@@ -1391,24 +1393,25 @@ def drill_checks(name, tutor):
         ok(":w on the sheet saves the answer and says how it gets graded", ph(r) == ("open", D1) and "Answer saved" in r["status"] and "/next" in r["status"], r["status"][-120:])
     if (r := st("k-handed")):
         fresh_ = new("k-handed", "k-saved")
-        ok("/drill with an answer written hands it in: no new question, nothing set aside", ph(r) == ("sure", D1) and any("handed in first" in e for e in fresh_) and not any("set aside" in e or e.startswith("question") for e in fresh_), (ph(r), fresh_))
-    if (r := st("k-feedback")):
-        fresh_ = new("k-feedback", "k-handed")
+        ok("/drill with an answer written hands it in: no new question, nothing set aside", any("handed in first" in e for e in fresh_) and not any("set aside" in e or e.startswith("question") for e in fresh_), (ph(r), fresh_))
+        # It is graded there and then: the app does not stop to ask how sure the learner was.
         if tutor:
-            ok("/next at 'how sure' goes on to the tutor's feedback and verdict", ph(r) == ("grading", D1) and any(e.startswith("tutor") and "MOCK FEEDBACK" in e for e in fresh_) and "verdict: Good" in r["status"] and "Tutor suggests Good" in r["bar"], (ph(r), fresh_, r["status"][-90:]))
+            ok("and it goes straight to the tutor's feedback and verdict, with nothing to press in between", ph(r) == ("grading", D1) and any(e.startswith("tutor") and "MOCK FEEDBACK" in e for e in fresh_) and "verdict: Good" in r["status"] and "Tutor suggests Good" in r["bar"], (ph(r), fresh_, r["status"][-90:]))
         else:
-            ok("/next at 'how sure' goes on to the grade; with no tutor the chapter's own passage is put beside the answer", ph(r) == ("grading", D1) and any("check it yourself" in e and "A phoneme is the smallest unit of sound" in e and "Speech has many parts" not in e for e in fresh_) and "Your call" in r["bar"], (ph(r), fresh_))
+            keys_ = r["bar"].replace("\n", " ")
+            ok("the grade keys show Anki's learning steps for a new topic: a minute, five, ten, then days", re.search(r"1\s*Again\s*1 min\s*2\s*Hard\s*5 min\s*3\s*Good\s*10 min\s*4\s*Easy\s*\d+ days?", keys_) is not None, keys_[:90])
+            ok("and it goes straight to its grade, with nothing to press in between; with no tutor the chapter's own passage is put beside the answer", ph(r) == ("grading", D1) and any("check it yourself" in e and "A phoneme is the smallest unit of sound" in e and "Speech has many parts" not in e for e in fresh_) and "Your call" in r["bar"], (ph(r), fresh_))
     if (r := st("k-asked-at-grading")):
-        fresh_ = new("k-asked-at-grading", "k-feedback")
+        fresh_ = new("k-asked-at-grading", "k-handed")
         if tutor:
             ok("/drill with the tutor's grade waiting records that grade, with no follow-up in the way", r["app"]["phase"] == "idle" and any(e.startswith("grade pass") for e in fresh_) and any("as the tutor suggested" in e for e in fresh_) and not any(e.startswith("question") for e in fresh_), (ph(r), fresh_))
         else:
             ok("/drill with a grade still owed asks for the grade and drops nothing", ph(r) == ("grading", D1) and not fresh_ and "Grade your answer first" in r["status"], (ph(r), fresh_, r["status"][-100:]))
     if (r := st("k-graded")):
-        fresh_ = new("k-graded", "k-feedback")
+        fresh_ = new("k-graded", "k-handed")
         grade = [e for e in fresh_ if e.startswith("grade")]
-        ok("the answer is graded once, and the line says how it went and how today is going", len(grade) == 1 and "Good" in grade[0] and "next tomorrow" in grade[0] and "today 1 of 1 right" in grade[0], grade)
-        ok("after its grade the lone topic is not asked again: it is said to be the only one, with how it stands", r["app"]["phase"] == "idle" and not r["question"] and any("only topic" in e and "Good · next tomorrow" in e and "/drill all" in e for e in fresh_) and not any(e.startswith("question") for e in fresh_), (ph(r), fresh_[-1:]))
+        ok("the answer is graded once, and the line says how it went and how today is going", len(grade) == 1 and "Good" in grade[0] and "back in 10 min" in grade[0] and "today 1 of 1 right" in grade[0], grade)
+        ok("after its grade the lone topic is not asked again: it is said to be the only one, with how it stands", r["app"]["phase"] == "idle" and not r["question"] and any("only topic" in e and "answered for now: Good · back in 10 min" in e and "asked again when that wait is over" in e and "/drill all" in e for e in fresh_) and not any(e.startswith("question") for e in fresh_), (ph(r), fresh_[-1:]))
     prev = "k-graded"
     for s_ in ("k-lone", "k-lone-next", "k-lone-enter"):
         if (r := st(s_)):
@@ -1418,22 +1421,22 @@ def drill_checks(name, tutor):
     if (r := st("k-second")):
         ok("with more topics the drill asks another one, in the same chapter", r["app"]["phase"] == "open" and r["app"]["asked"] in ("lone-drill/D2", "lone-drill/D3") and "Lone drill · drill" in r["question"], ph(r))
     if (r := st("k-typed")) and (b := st("k-second")):
-        ok("an answer typed into the prompt is taken as the answer and handed in", ph(r) == ("sure", b["app"]["asked"]), ph(r))
+        ok("an answer typed into the prompt is taken as the answer, handed in and put to its grade", ph(r) == ("grading", b["app"]["asked"]), ph(r))
     if (r := st("k-typed-feedback")):
         ok("it reaches its grade like any other", r["app"]["phase"] == "grading" and (("Tutor suggests Again" in r["bar"]) if tutor else ("Your call" in r["bar"])), r["bar"])
     if (r := st("k-missed")):
         fresh_ = new("k-missed", "k-typed-feedback")
-        ok("a miss says when it comes back, in the minutes the button showed, and the day's score", any(e.startswith("grade fail") and "Again · back in 10 min" in e and "today 1 of 2 right" in e for e in fresh_), fresh_)
+        ok("a miss says when it comes back, in the minutes the button showed, and the day's score", any(e.startswith("grade fail") and "Again · back in 1 min" in e and "today 1 of 2 right" in e for e in fresh_), fresh_)
     if (r := st("k-third")) and (b := st("k-second")):
         ok("Enter asks the next one: the topic not asked yet, never the one just missed", r["app"]["phase"] == "open" and r["app"]["asked"] in ("lone-drill/D2", "lone-drill/D3") and r["app"]["asked"] != b["app"]["asked"], (ph(r), ph(b)))
     if (r := st("k-enter-handed")) and (b := st("k-third")):
-        ok("Enter in the prompt with an answer on the sheet hands it in", ph(r) == ("sure", b["app"]["asked"]), ph(r))
+        ok("Enter in the prompt with an answer on the sheet hands it in and goes straight to its grade", ph(r) == ("grading", b["app"]["asked"]), ph(r))
     if (r := st("k-third-graded")):
         fresh_ = new("k-third-graded", "k-enter-handed")
         ok("the third answer is graded and the day's score is two of three", r["app"]["phase"] == "idle" and any(e.startswith("grade pass") and "today 2 of 3 right" in e for e in fresh_), fresh_)
     if (r := st("k-round")):
         fresh_ = new("k-round", "k-third-graded")
-        ok("with every topic answered the round is summed up once, with the score and the retention target, and nothing is asked", r["app"]["phase"] == "idle" and len(fresh_) == 1 and "every topic in Lone drill for today: 2 of 3 right" in fresh_[0] and "etention" in fresh_[0] and "95%" in fresh_[0], fresh_)
+        ok("with every topic answered the round is summed up once, with the score and the retention target, and nothing is asked", r["app"]["phase"] == "idle" and len(fresh_) == 1 and "every topic in Lone drill for now: 2 of 3 right" in fresh_[0] and "still in their learning steps" in fresh_[0] and "etention" in fresh_[0] and "95%" in fresh_[0], fresh_)
     if (r := st("k-round-again")):
         ok("Enter then goes round again, in the same chapter", r["app"]["phase"] == "open" and r["app"]["asked"].startswith("lone-drill/"), ph(r))
     if (r := st("k-all")):
@@ -1481,13 +1484,13 @@ def drill_checks(name, tutor):
     if (r := st("k-goal-asked")):
         ok("/drill goals <id> asks the goal's worst topic: the one missed today", r["app"]["phase"] == "open" and "Lone drill · goal" in r["question"] and (m := st("k-second")) and r["app"]["asked"] == m["app"]["asked"], (ph(r), r["question"][:50]))
     if (r := st("k-goal-handed")) and (b := st("k-goal-asked")):
-        ok("/next with an answer written hands it in, in a goal drill too", ph(r) == ("sure", b["app"]["asked"]) and "handed in first" in r["log"][-1], (ph(r), r["log"][-1][:60]))
+        ok("/next with an answer written hands it in, in a goal drill too", ph(r) == ("grading", b["app"]["asked"]) and any("handed in first" in e for e in new("k-goal-handed", "k-goal-asked")), (ph(r), r["log"][-1][:60]))
     if (r := st("k-goal-next")):
         fresh_ = new("k-goal-next", "k-goal-handed")
         ok("its grade is recorded and the goal goes on by itself: here, to saying every card is clean today", r["app"]["phase"] == "idle" and sum(e.startswith("grade pass") for e in fresh_) == 1 and "is clean today" in fresh_[-1] and "later day" in fresh_[-1], [e[:70] for e in fresh_])
     # From the answer sheet.
     if (r := st("k-forge-next")) and (b := st("k-forge-asked")):
-        ok(":Forge next from the answer sheet hands the answer in", b["app"]["phase"] == "open" and ph(r) == ("sure", b["app"]["asked"]) and "handed in first" in r["log"][-1], (ph(b), ph(r)))
+        ok(":Forge next from the answer sheet hands the answer in", b["app"]["phase"] == "open" and ph(r) == ("grading", b["app"]["asked"]) and any("handed in first" in e for e in new("k-forge-next", "k-forge-asked")), (ph(b), ph(r)))
     if (r := st("k-forge-after")) and (b := st("k-forge-asked")):
         fresh_ = new("k-forge-after", "k-forge-next")
         ok("and after its grade the next question is there by itself: another topic", r["app"]["phase"] == "open" and r["app"]["asked"] != b["app"]["asked"] and r["app"]["asked"].startswith("lone-drill/") and sum(e.startswith("grade pass") for e in fresh_) == 1 and r["focus"] == "ed-answer", (ph(r), [e[:50] for e in fresh_]))
@@ -1498,7 +1501,7 @@ def drill_checks(name, tutor):
         ok("after /stop, Enter does not go on with the drill", r["app"]["phase"] == "idle" and not r["question"] and "starts a question" in r["status"], (ph(r), r["status"][-80:]))
     if (r := st("k-stop-written")):
         fresh_ = new("k-stop-written", "k-stop-enter")
-        ok("/stop with an answer written hands it in instead of dropping it", r["app"]["phase"] == "sure" and any("handed in before the drill stops" in e for e in fresh_) and not any("set aside" in e for e in fresh_), (ph(r), fresh_[-2:]))
+        ok("/stop with an answer written hands it in instead of dropping it", r["app"]["phase"] == "grading" and any("handed in before the drill stops" in e for e in fresh_) and not any("set aside" in e for e in fresh_), (ph(r), fresh_[-2:]))
     if (r := st("k-stop-graded")):
         ok("it is graded", r["app"]["phase"] == "idle" and any(e.startswith("grade") for e in new("k-stop-graded", "k-stop-written")), ph(r))
     if (r := st("k-stop-graded-enter")):

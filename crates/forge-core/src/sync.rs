@@ -47,6 +47,9 @@ pub struct SyncReport {
     /// Texts edited on both machines: (path in the data folder, the other
     /// machine's version). This machine's version is the one left in place.
     pub kept: Vec<(String, String)>,
+    /// Files whose other version was already put into this one's and sent (Vim settings:
+    /// the other computer's underneath, switched off).
+    pub joined: Vec<String>,
 }
 
 impl SyncReport {
@@ -335,6 +338,11 @@ pub async fn sync_with(root: &Path, device: &str, starter: impl Fn(&str) -> bool
                     let theirs = std::fs::read_to_string(&settings).unwrap_or_default();
                     if theirs.trim() != ours.trim() {
                         crate::safe::write_atomic(&settings, &ours)?;
+                        // The account's settings go underneath, switched off, before this is sent:
+                        // the computer they came from finds its own lines still in the file it gets.
+                        if crate::vimrc::keep_other(root, &theirs, &starter) {
+                            report.joined.push(crate::vimrc::NAME.to_string());
+                        }
                         git(root, &["add", "--", crate::vimrc::NAME]).await?;
                         git(root, &["commit", "-q", "-m", &format!("Vim settings from {device}")]).await?;
                         if !theirs.trim().is_empty() {
@@ -375,6 +383,15 @@ pub async fn sync_with(root: &Path, device: &str, starter: impl Fn(&str) -> bool
                             text.lines().find(|l| l.contains("CONFLICT")).unwrap_or("see git status")
                         ));
                         return Ok(report);
+                    }
+                }
+                // Vim settings changed on both: the other computer's go underneath, switched off,
+                // before this is sent, so it finds its own lines still in the file it gets.
+                if let Some((_, theirs)) = report.kept.iter().find(|(name, _)| name == crate::vimrc::NAME) {
+                    if crate::vimrc::keep_other(root, theirs, &starter) {
+                        report.joined.push(crate::vimrc::NAME.to_string());
+                        git(root, &["add", "--", crate::vimrc::NAME]).await?;
+                        git(root, &["commit", "-q", "-m", &format!("Vim settings from {device}")]).await?;
                     }
                 }
                 text

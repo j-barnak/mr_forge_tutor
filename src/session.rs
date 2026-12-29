@@ -209,7 +209,7 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
         "key" => offer("clear", "remove the stored key"),
         "links" | "steps" => [("take", "write what the tutor suggested into the topics"), ("drop", "forget what the tutor suggested")].iter().for_each(|(w, d)| offer(w, d)),
         "fit" => [("check", "how well the schedule predicts you now"), ("standard", "go back to the standard schedule")].iter().for_each(|(w, d)| offer(w, d)),
-        "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "spread", "model", "deck", "theme", "auto-sync", "auto-update"].iter().for_each(|w| offer(w, "setting")),
+        "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "spread", "learn-steps", "relearn-steps", "model", "deck", "theme", "auto-sync", "auto-update"].iter().for_each(|w| offer(w, "setting")),
         _ => {}
     }
     ranked.sort_by_key(|(rank, _)| *rank);
@@ -541,11 +541,12 @@ pub async fn submit(app: App) {
                     follow_form: String::new(),
                     confidence: None,
                     seconds,
+                    elaboration: false,
                 }));
                 return;
             }
             app.set_phase(Phase::Confidence(q, sheet, seconds));
-            app.say("How sure are you? 1-4, or Enter to skip");
+            app.say("Handed in · how sure are you? 1-4, or Enter goes straight to the feedback");
         }
         Phase::Dumping { chapter, scope, started } => {
             let sheet = answer::parse(&read_sheet(app).await);
@@ -595,6 +596,17 @@ async fn check_dump(app: App, predicted: Option<u8>) {
     }
 }
 
+/// An answer handed in by asking for the next question is graded at once: the app does not
+/// stop to ask how sure the learner was, which looked as if nothing was happening.
+async fn straight_to_feedback(app: App) {
+    let phase = app.phase.peek().clone();
+    match phase {
+        Phase::Confidence(..) => confidence(app, None).await,
+        Phase::DumpPredict { .. } => check_dump(app, None).await,
+        _ => {}
+    }
+}
+
 /// Confidence given (or skipped): now the feedback.
 pub async fn confidence(app: App, value: Option<u8>) {
     let Phase::Confidence(q, sheet, seconds) = app.phase.peek().clone() else { return };
@@ -607,6 +619,7 @@ pub async fn confidence(app: App, value: Option<u8>) {
         follow_form: String::new(),
         confidence: value,
         seconds,
+        elaboration: false,
     };
     let card = app.state.peek().cards.get(&q.key).cloned();
     if let (Some(tutor), Some(card)) = (app.tutor(), card) {
@@ -678,7 +691,10 @@ fn check_note(app: App, q: &Question) {
 fn due_text(card: &Card) -> String {
     let now = Utc::now();
     match card.due {
-        Some(due) if card.step => format!("back in {} min", ((due - now).num_seconds() + 59).div_euclid(60).max(1)),
+        // A retry: the minutes its grade key showed (it comes back a little after, as in Anki), counting down from there.
+        Some(due) if card.step && (due - now).num_seconds() <= card.step_secs * 5 / 4 => {
+            format!("back in {} min", ((due - now).num_seconds() + 59).div_euclid(60).clamp(1, (card.step_secs / 60).max(1)))
+        }
         Some(due) => {
             let days = (local_date(due) - local_date(now)).num_days();
             match days {
@@ -733,6 +749,9 @@ fn retention_line(app: App) -> String {
 /// The learner's key is the grade of record.
 pub fn apply_grade(app: App, grade: Grade) {
     let Phase::Grading(p) = app.phase.peek().clone() else { return };
+    if p.elaboration {
+        return apply_follow_up_grade(app, &p, grade);
+    }
     // What the schedule expected of this answer, when it has come back after a day or more.
     let expected = {
         let state = app.state.peek();
@@ -855,24 +874,56 @@ async fn elaborate(app: App, text: String) {
             Err(e) => app.error(&explain(&e)),
         }
     }
-    // Stored apart from recall: it never moves the schedule.
-    app.record(Event::Review(Review {
+    // A follow-up is graded like any answer: the tutor's verdict is a suggestion, the grade is the learner's.
+    let suggested = genuine.map(|g| if g { Grade::Pass } else { Grade::Partial });
+    match suggested {
+        Some(g) => app.note(&format!("**The tutor's verdict on the follow-up: {}**. Enter accepts it; `1`-`4` gives your own.", g.word())),
+        None => app.note("No tutor checked the follow-up, so grade it yourself: `1` missed it · `2` partly · `3` got it · `4` easily."),
+    }
+    app.set_phase(Phase::Grading(Pending { answer: text, feedback, suggested, elaboration: true, ..p }));
+    app.say("Grade the follow-up: 1 Again · 2 Hard · 3 Good · 4 Easy");
+    app.focus(Pane::Tutor);
+}
+
+/// The grade of a follow-up. It is kept with the topic. A follow-up that was missed is a
+/// miss on the topic, which comes back as after any miss; any other grade leaves the
+/// topic's schedule as its own answer set it.
+fn apply_follow_up_grade(app: App, p: &Pending, grade: Grade) {
+    let id = app.record(Event::Review(Review {
         key: p.q.key.clone(),
-        grade: Some(match genuine {
-            Some(false) => Grade::Partial,
-            _ => Grade::Pass,
-        }),
+        grade: Some(grade),
         mode: p.q.mode.clone(),
         form: Some(if p.follow_form.is_empty() { "why".into() } else { p.follow_form.clone() }),
         elaboration: true,
-        self_reported: genuine.is_none(),
+        self_reported: p.suggested.is_none(),
         question: p.follow_up.clone(),
-        answer: text,
-        feedback,
+        answer: p.answer.clone(),
+        feedback: p.feedback.clone(),
         ..Default::default()
     }));
+    let mut graded = app.graded;
+    let counted = id.is_some();
+    graded.set(id.map(|id| (id, p.clone())));
+    if counted {
+        let mut undo = app.undo;
+        undo.set(Vec::new());
+    }
+    let mut regrading = app.regrading;
+    regrading.set(false);
+    let how = if grade == Grade::Fail {
+        let state = app.state.peek();
+        format!("a missed follow-up is a miss on the topic: {}", state.cards.get(&p.q.key).map_or_default(due_text))
+    } else {
+        "kept with the topic, whose schedule stays as your answer set it".to_string()
+    };
+    let mut line = format!("**Follow-up: {}** · {how}", grade.word());
+    if p.suggested.is_some_and(|s| s != grade) {
+        let _ = write!(line, " · tutor suggested {}", p.suggested.map_or_default(Grade::label));
+    }
+    app.push(Kind::Grade(grade), "", &line);
     app.set_phase(Phase::Idle);
-    app.say("Enter: next question");
+    app.say("Enter: next question · /undo takes the grade back");
+    app.focus(Pane::Tutor);
     go_on(app);
 }
 
@@ -961,10 +1012,13 @@ async fn cmd_drill(app: App, arg: &str) {
     let Some(scope) = resolve_scope(app, arg) else { return };
     let now = Utc::now();
     let mut said = app.drill_said;
-    let (spent, lone, progress) = {
+    let (spent, lone, progress, stepping) = {
         let state = app.state.peek();
         let can = drill::askable(&state, &scope, now);
-        (drill::spent(&state, &scope, now), (can.len() == 1).then(|| can[0].clone()), drill::progress(&state, &scope, now))
+        // Topics still in their learning or relearning steps, and when the first of them is back.
+        let waits: Vec<i64> = can.iter().filter(|c| c.step).filter_map(|c| c.due).map(|due| ((due - now).num_seconds() + 59).div_euclid(60).max(1)).collect();
+        let stepping = waits.iter().min().map(|soonest| (waits.len(), *soonest));
+        (drill::spent(&state, &scope, now), (can.len() == 1).then(|| can[0].clone()), drill::progress(&state, &scope, now), stepping)
     };
     if spent {
         let name = scope_name(app, &scope);
@@ -972,16 +1026,21 @@ async fn cmd_drill(app: App, arg: &str) {
         if let Some(card) = lone {
             // One topic, answered: asking it straight away again teaches nothing.
             let short: String = card.item.lines().next().unwrap_or_default().chars().take(90).collect();
-            let again = if card.step { " It is asked again when that wait is over." } else { "" };
+            let (how, again) = if card.step { ("answered for now", " It is asked again when that wait is over.") } else { ("answered for today", "") };
             app.note(&format!(
-                "*{short}* is the only topic in {name}, and it is answered for today: {}.{again} There is nothing else to ask here. `/drill all` mixes every chapter, `/drill <tag>` a subject; more bullets in Topics (`Alt+1`) give this chapter more to ask.{}",
+                "*{short}* is the only topic in {name}, and it is {how}: {}.{again} There is nothing else to ask here. `/drill all` mixes every chapter, `/drill <tag>` a subject; more bullets in Topics (`Alt+1`) give this chapter more to ask.{}",
                 standing(&card),
                 retention_line(app)
             ));
             return;
         } else if *said.peek() != name {
+            // Some are between steps, as in Anki: they are asked again within the sitting.
+            let steps = stepping.map_or_else(String::new, |(n, soonest)| {
+                let which = if n == 1 { "One is still in its learning steps and is".to_string() } else { format!("{n} are still in their learning steps and are") };
+                format!(" {which} asked again from {soonest} min on.")
+            });
             app.note(&format!(
-                "That is every topic in {name} for today: {tally}. Enter goes round them again, what was right today the least often; `/drill all` mixes every chapter.{}",
+                "That is every topic in {name} for now: {tally}.{steps} Enter goes round them again, what was right today the least often; `/drill all` mixes every chapter.{}",
                 retention_line(app)
             ));
             said.set(name);
@@ -3112,7 +3171,7 @@ async fn do_sync_now(app: App, announce: bool) {
     if let Ok(report) = &synced {
         // Vim settings changed here and on another computer: these stay in use, the other's go underneath, commented out.
         for (_, theirs) in report.kept.iter().filter(|(path, _)| path == forge_core::vimrc::NAME) {
-            if forge_core::vimrc::keep_other(&root, theirs, crate::nvim::starter_vimrc) {
+            if forge_core::vimrc::keep_other(&root, theirs, crate::nvim::starter_vimrc) || !report.joined.is_empty() {
                 app.note("Your Vim settings were changed on this computer and on another. Yours are in use as they were; the other computer's are underneath them, commented out. `/vimrc` shows both.");
             }
         }
@@ -3234,6 +3293,23 @@ async fn do_sync_now(app: App, announce: bool) {
     }
 }
 
+/// Steps as typed: minutes apart, `1 10`, or `none`. As in Anki, at most a day each here.
+fn steps_from(value: &str) -> Result<Vec<f32>, String> {
+    let wrong = || "minutes, such as `1 10`, each from 0.5 to 1440, or `none`".to_string();
+    if value.trim() == "none" {
+        return Ok(vec![]);
+    }
+    let steps: Vec<f32> = value.split([' ', ',']).filter(|w| !w.is_empty()).map(|w| w.trim_end_matches('m').parse::<f32>().map_err(|_| wrong())).collect::<Result<_, _>>()?;
+    if steps.is_empty() || steps.len() > 6 || steps.iter().any(|m| !(0.5..=1440.0).contains(m)) {
+        return Err(wrong());
+    }
+    Ok(steps)
+}
+
+fn steps_words(steps: &[f32]) -> String {
+    if steps.is_empty() { "none".to_string() } else { steps.iter().map(|m| format!("{m}")).collect::<Vec<_>>().join(" ") }
+}
+
 fn cmd_set(app: App, arg: &str) {
     let mut parts = arg.split_whitespace();
     let (name, value) = (parts.next().unwrap_or(""), parts.collect::<Vec<_>>().join(" "));
@@ -3241,8 +3317,8 @@ fn cmd_set(app: App, arg: &str) {
     let result: Result<(), String> = match name {
         "" => {
             app.note(&format!(
-                "**Settings** (`/set <name> <value>`)\n\n- `retention` {} (target recall when a topic comes due)\n- `pass-days` {} (unaided pass-days that prove a topic)\n- `span-days` {} (days those passes must span)\n- `partial-is-lapse` {} (a partial sends the topic back to today)\n- `spread` {} (waits of three days or more land a few days either way, so topics learned together do not all return on one day)\n- `model` {}\n- `deck` {}\n- `theme` {}\n- `auto-sync` {}\n- `auto-update` {} (a newer version of the app is installed for the next start)",
-                cfg.desired_retention, cfg.mastery_pass_days, cfg.mastery_span_days, cfg.partial_is_lapse, cfg.spread_intervals, cfg.model, cfg.anki_deck, cfg.theme, cfg.auto_sync, cfg.auto_update
+                "**Settings** (`/set <name> <value>`)\n\n- `retention` {} (target recall when a topic comes due)\n- `pass-days` {} (unaided pass-days that prove a topic)\n- `span-days` {} (days those passes must span)\n- `partial-is-lapse` {} (a partial sends the topic back to today)\n- `spread` {} (waits of three days or more land a few days either way, so topics learned together do not all return on one day)\n- `learn-steps` {} (minutes; the steps a new topic goes through before it waits whole days, as in Anki)\n- `relearn-steps` {} (minutes; the steps after a miss on a topic that was on a whole-day wait)\n- `model` {}\n- `deck` {}\n- `theme` {}\n- `auto-sync` {}\n- `auto-update` {} (a newer version of the app is installed for the next start)",
+                cfg.desired_retention, cfg.mastery_pass_days, cfg.mastery_span_days, cfg.partial_is_lapse, cfg.spread_intervals, steps_words(&cfg.learn_steps), steps_words(&cfg.relearn_steps), cfg.model, cfg.anki_deck, cfg.theme, cfg.auto_sync, cfg.auto_update
             ));
             return;
         }
@@ -3251,6 +3327,8 @@ fn cmd_set(app: App, arg: &str) {
         "span-days" => value.parse::<i64>().ok().filter(|n| (0..=90).contains(n)).map(|n| cfg.mastery_span_days = n as _).ok_or_else(|| "a whole number from 0 to 90".into()),
         "partial-is-lapse" => value.parse::<bool>().map(|b| cfg.partial_is_lapse = b).map_err(|_| "true or false".into()),
         "spread" => value.parse::<bool>().map(|b| cfg.spread_intervals = b).map_err(|_| "true or false".into()),
+        "learn-steps" => steps_from(&value).map(|s| cfg.learn_steps = s),
+        "relearn-steps" => steps_from(&value).map(|s| cfg.relearn_steps = s),
         "auto-sync" => value.parse::<bool>().map(|b| cfg.auto_sync = b).map_err(|_| "true or false".into()),
         "auto-update" => value.parse::<bool>().map(|b| cfg.auto_update = b).map_err(|_| "true or false".into()),
         "model" if !value.is_empty() => {
@@ -3698,7 +3776,11 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             },
             Phase::GoalDraft { .. } => save_goal(app),
             // Enter with an answer on the sheet hands it in; with none, it says how.
-            Phase::Awaiting(_) if !answer::parse(&read_sheet(app).await).answer.is_empty() => submit(app).await,
+            // Enter with an answer written hands it in and goes straight to its feedback.
+            Phase::Awaiting(_) if !answer::parse(&read_sheet(app).await).answer.is_empty() => {
+                submit(app).await;
+                straight_to_feedback(app).await;
+            }
             Phase::Awaiting(_) | Phase::Dumping { .. } => app.say("Alt+Enter submits the sheet"),
             Phase::Idle => {
                 let last = app.last_cmd.peek().clone();
@@ -3732,7 +3814,8 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             // question mark is a question for the tutor, anything else is handed in.
             if matches!(phase, Phase::Awaiting(_)) && !input.trim_end().ends_with('?') && answer::parse(&read_sheet(app).await).answer.is_empty() {
                 write_sheet(app, &input).await;
-                return submit(app).await;
+                submit(app).await;
+                return straight_to_feedback(app).await;
             }
             let Some(tutor) = app.tutor() else {
                 app.note("The tutor needs an API key: `/key`. Commands start with `/`; `/help` lists them.");
@@ -3826,6 +3909,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 drill::Step::HandIn => {
                     app.note(if dump { "What you wrote is handed in first, to be checked." } else { "Your answer is handed in first. The next question follows its grade." });
                     submit(app).await;
+                    straight_to_feedback(app).await;
                 }
                 drill::Step::Feedback if dump => check_dump(app, None).await,
                 drill::Step::Feedback => confidence(app, None).await,
@@ -4174,6 +4258,7 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                         last.set(String::new());
                         app.note("Your answer is handed in before the drill stops: grade it and that is the end.");
                         submit(app).await;
+                        straight_to_feedback(app).await;
                     }
                     drill::Step::Feedback => {
                         last.set(String::new());

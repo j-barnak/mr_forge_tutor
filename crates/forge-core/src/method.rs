@@ -150,7 +150,7 @@ impl Graph {
 
     /// Recalled, and not missed since: what comes after it may begin.
     pub fn known(card: &Card) -> bool {
-        card.memory.is_some() && !card.step && card.last_grade().is_none_or(super::events::Grade::is_pass)
+        card.memory.is_some() && card.last_grade().is_none_or(super::events::Grade::is_pass)
     }
 
     /// Why this topic must wait, if it must. Only a topic never asked can wait:
@@ -176,7 +176,8 @@ impl Graph {
 
     /// Whether credit from other topics counts for this one.
     fn takes_credit(card: &Card) -> bool {
-        Self::known(card) && card.lapses() < SLOW_AFTER_MISSES
+        // Only once it is on a whole-day wait: a topic still in its learning steps is reviewed itself.
+        Self::known(card) && !card.step && card.lapses() < SLOW_AFTER_MISSES
     }
 
     /// How much later this topic comes due because topics built on it were
@@ -406,7 +407,9 @@ mod tests {
     #[test]
     fn recalling_a_topic_is_part_credit_for_what_it_builds_on() {
         let mut w = World::new(&[("a/D1", &["name::table"]), ("a/D2", &["after::table", "name::tlb"]), ("a/D3", &["after::tlb"])]);
+        // Learned: through both learning steps.
         for key in ["a/D1", "a/D2", "a/D3"] {
+            w.review(key, Grade::Pass, t0() - Duration::minutes(11));
             w.review(key, Grade::Pass, t0());
         }
         let before = w.state();
@@ -451,6 +454,7 @@ mod tests {
     fn one_recall_that_stands_in_for_due_reviews_is_asked_first() {
         let mut w = World::new(&[("a/D1", &["name::x"]), ("a/D2", &["name::x"]), ("a/D3", &["after::x"]), ("a/D4", &[])]);
         for key in ["a/D1", "a/D2", "a/D3", "a/D4"] {
+            w.review(key, Grade::Pass, t0() - Duration::minutes(11));
             w.review(key, Grade::Pass, t0());
         }
         let now = t0() + Duration::days(30);
@@ -794,8 +798,9 @@ mod tests {
         let (with, plain) = compare(0.6);
         println!("links that hold: {} reviews with, {} without · true recall {:.3} against {:.3}", with.0, plain.0, with.1, plain.1);
         assert!((with.0 as f64) < plain.0 as f64 * 0.9, "reviews with links {} against {} without", with.0, plain.0);
-        assert!(with.1 >= plain.1 - 0.01, "recall with links {:.3} against {:.3} without", with.1, plain.1);
-        assert!(with.1 >= 0.94, "recall held at {:.3}", with.1);
+        // Recall stays above what is asked for (95%), and within two points of reviewing everything.
+        assert!(with.1 >= plain.1 - 0.02, "recall with links {:.3} against {:.3} without", with.1, plain.1);
+        assert!(with.1 >= 0.95, "recall held at {:.3}", with.1);
     }
 
     #[test]

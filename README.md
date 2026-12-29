@@ -216,7 +216,7 @@ Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never d
   against. The grade line says when the topic comes back and how today is going
 - When every topic in the drill is answered for today it says so, with the
   score and your retention, instead of asking the same thing again
-- One day moves a topic's schedule once: going round again is practice
+- Every answer is scheduled as Anki would schedule it (see *How questions are scheduled*)
 - `/stop` (`/exit`, `Alt+.`) ends the drill, goal or review and sums up the day
 - `/clear` empties the tutor pane (the open question stays; nothing recorded is touched)
 - `/here` (`Alt+?`): what you can do right now, from where you are
@@ -328,20 +328,36 @@ Topics without these tags behave exactly as before.
 
 ## How questions are scheduled
 
-Every topic has a memory of its own, kept by FSRS-6 (the scheduler Anki uses),
-aimed at **95% recall** when a topic comes back (`/set retention`). The Today
-pane and `/stop` show the recall actually measured over your last 30 days
-against that target once there are enough spaced answers to say.
+Every topic has a memory of its own, kept by FSRS-6, and is scheduled the way
+Anki schedules a card with FSRS on: the same rules, taken from Anki's own
+scheduler, with Anki's default steps (learning 1 and 10 minutes, relearning
+10 minutes). It aims at **95% recall** when a topic comes back
+(`/set retention`; Anki's own default is 90%), with waits of a year at most.
+The Today pane and `/stop` show the recall actually measured over your last
+30 days against that target once there are enough spaced answers to say.
 
-- A miss comes back in ten minutes; so does a shaky answer on a topic still
-  being learned. A right answer waits whole days, and each success lengthens
-  the wait (a year at most).
-- **One day moves a topic once.** Going round a chapter again the same day is
-  practice: a second Easy does not push the topic weeks away, and a second
-  miss does not punish it twice.
-- Waits of three days or more land a few days either way (the range Anki
-  uses), so topics learned together do not all return on one day. The same
-  history gives the same day on every computer. `/set spread false` turns it off.
+- The four grades are Anki's Again, Hard, Good and Easy. A new topic goes
+  through the learning steps first: **Again** brings it back in a minute,
+  **Hard** in about five, **Good** in ten; Good again then puts it on a wait
+  of whole days, and **Easy** does so at once. `/set learn-steps 10` makes
+  it one step (one Good is enough), `/set learn-steps none` none at all.
+- A miss on a topic that was on a whole-day wait brings it back in ten
+  minutes (`/set relearn-steps`); there Hard is fifteen and Good ends it.
+- On a topic that is on a whole-day wait, Hard waits less than Good and Good
+  less than Easy, each by a day at least, and a right answer never shortens
+  the wait the topic was on.
+- A study day runs from 4 in the morning to 4 the next. Time between answers
+  is counted in those days; every answer moves the memory, and a second one
+  on the same day counts as no time passed (FSRS's same-day rule), so it
+  moves it only a little. A wait in days ends when its day begins.
+- Waits of three days or more land a few days either way (Anki's "fuzz", by
+  its formula), so topics learned together do not all return on one day. The
+  same history gives the same day on every computer. `/set spread false`
+  turns it off.
+- Not Anki's: its optional load balancer, which looks at the whole collection;
+  and the draw inside the fuzz range is this app's own (Anki's depends on its
+  card ids), so a single wait can differ from Anki's by a day or two inside
+  the same range.
 - A drill picks by forgetting, the most forgotten most often, never the same
   topic twice running, and changes chapter between questions when it can.
 - Before you grade, the grade keys show when each grade would bring the topic

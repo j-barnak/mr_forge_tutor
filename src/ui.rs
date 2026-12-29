@@ -389,16 +389,22 @@ fn GradeBar() -> Element {
     match phase {
         Phase::Confidence(..) => rsx! {
             div { class: "bar",
-                span { "How sure are you?" }
+                span { "Handed in. How sure are you?" }
                 for (k, word) in [("1", "guess"), ("2", "unsure"), ("3", "fairly sure"), ("4", "certain")] {
                     button { onclick: key(k), span { class: "k", "{k}" } "{word}" }
                 }
-                span { "Enter skips" }
+                span { "Enter goes straight to the feedback" }
             }
         },
         Phase::Grading(p) => {
             // What each grade does to the schedule, so the choice is informed.
-            let next = app.state.read().cards.get(&p.q.key).map_or_default(|c| app.sched().preview(c, Utc::now()));
+            let mut next = app.state.read().cards.get(&p.q.key).map_or_default(|c| app.sched().preview(c, Utc::now()));
+            if p.elaboration {
+                // A follow-up moves the topic's schedule only when it is missed.
+                for kept in &mut next[1..] {
+                    *kept = "kept".to_string();
+                }
+            }
             rsx! {
                 div { class: "bar grades",
                     for (i, (k, g)) in [("1", Grade::Fail), ("2", Grade::Partial), ("3", Grade::Pass), ("4", Grade::Easy)].into_iter().enumerate() {
@@ -408,6 +414,7 @@ fn GradeBar() -> Element {
                             span { class: "next", "{next[i]}" }
                         }
                     }
+                    if p.elaboration { span { "Follow-up ·" } }
                     {p.suggested.map_or_else(|| rsx! { span { "Your call" } }, |g| rsx! { span { "Tutor suggests {g.word()} · Enter accepts" } })}
                 }
             }

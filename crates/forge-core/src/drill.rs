@@ -606,8 +606,8 @@ mod tests {
                 .filter(|i| pick(&state, &sched, &scope, now, &recent, *i as f32 / 1000.0).unwrap().key == "a/D1")
                 .count()
         };
-        assert!(count(t0 + Duration::minutes(2)) < 150, "held back during its step");
-        assert!(count(t0 + Duration::minutes(11)) > 600, "preferred once the step is up");
+        assert!(count(t0 + Duration::seconds(20)) < 150, "held back during its step");
+        assert!(count(t0 + Duration::minutes(2)) > 600, "preferred once the step is up");
     }
 
     /// A small library: two books, one with a section, a chapter in no book, a label.
@@ -854,6 +854,8 @@ mod tests {
         let at = |log: &Log| State::replay(&log.events, &sched);
         assert!(!spent(&at(&log), &a, now), "new topics need asking");
         assert_eq!(needing(&at(&log), &a, now), 2);
+        // Right twice: through both learning steps, and so done for today.
+        review(&mut log, "a/D1", Grade::Pass, now - Duration::minutes(11));
         review(&mut log, "a/D1", Grade::Pass, now);
         assert!(!spent(&at(&log), &a, now), "one is still new");
         review(&mut log, "a/D2", Grade::Fail, now);
@@ -863,7 +865,7 @@ mod tests {
         assert_eq!(needing(&state, &Scope::All, now), 1);
         assert_eq!(progress(&state, &a, now), Progress { total: 2, answered: 2, right: 1 });
         // Once the wait is over the missed topic needs asking again.
-        let later = now + Duration::minutes(11);
+        let later = now + Duration::minutes(13);
         assert!(!spent(&state, &a, later));
         assert!(!settled(&state.cards["a/D2"], later) && settled(&state.cards["a/D1"], later));
         assert!(!spent(&state, &Scope::Chapter("none".into()), now), "nothing to ask is not the same as spent");

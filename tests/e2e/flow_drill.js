@@ -55,10 +55,9 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, $ }) => {
   key("Escape"); await wait(200);
   await keys(":w"); key("Enter"); await wait(900);
   snap("k-saved");
-  await prompt("/drill", 2500);
+  // Handed in by asking for the next question, it goes straight to its feedback: nothing waits in between.
+  await prompt("/drill", 3500);
   snap("k-handed");
-  await prompt("/next", 3000);
-  snap("k-feedback");
   await prompt("/drill", 3000);
   snap("k-asked-at-grading");
   await settle("3");
@@ -83,9 +82,8 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, $ }) => {
   await prompt("/drill", 2500);
   snap("k-second");
   // Typed into the prompt and not on the sheet, it is the answer all the same.
-  await prompt("No idea, it is WRONG KANSWER2", 2500);
+  await prompt("No idea, it is WRONG KANSWER2", 3500);
   snap("k-typed");
-  await prompt("", 3000);
   snap("k-typed-feedback");
   await prompt("1", 2500);
   snap("k-missed");
@@ -96,9 +94,8 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, $ }) => {
   await keys("iThe point of it, in my own words KANSWER3.");
   key("Escape"); await wait(200);
   alt("3"); await wait(300);
-  await prompt("", 2500);
+  await prompt("", 3500);
   snap("k-enter-handed");
-  await prompt("", 3000);
   await settle("3");
   await wait(800);
   snap("k-third-graded");
@@ -192,9 +189,8 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, $ }) => {
   alt("2"); await wait(400);
   await keys("iAnswered for the goal KANSWER6.");
   key("Escape"); await wait(200);
-  await prompt("/next", 2500);
+  await prompt("/next", 3500);
   snap("k-goal-handed");
-  await prompt("", 3000);
   await settle("3");
   await wait(1500);
   snap("k-goal-next");
@@ -206,9 +202,8 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, $ }) => {
   alt("2"); await wait(400);
   await keys("iWritten, then :Forge next KANSWER5.");
   key("Escape"); await wait(200);
-  await keys(":Forge next"); key("Enter"); await wait(2500);
+  await keys(":Forge next"); key("Enter"); await wait(3500);
   snap("k-forge-next");
-  await prompt("", 3000);
   await settle("3");
   await wait(2000);
   snap("k-forge-after");
@@ -223,9 +218,8 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, $ }) => {
   alt("2"); await wait(400);
   await keys("iWritten just before stopping KANSWER4.");
   key("Escape"); await wait(200);
-  await prompt("/stop", 2500);
+  await prompt("/stop", 3500);
   snap("k-stop-written");
-  await prompt("", 3000);
   await settle("3");
   await wait(800);
   snap("k-stop-graded");

@@ -540,10 +540,19 @@ mod tests {
                         Step::Sync(w) => sync(*w).await,
                     }
                 }
-                // What a collision merged is sent by the sync after it: a few rounds settle it.
-                for w in [0, 1, 0, 1, 0, 1] {
-                    sync(w).await;
+                // What a collision merged is sent by the sync after it: a few rounds settle it
+                // (more when each had the other's change to take in turn), and then nothing moves.
+                for round in 0..8 {
+                    sync(0).await;
+                    sync(1).await;
+                    if round >= 2 && read(0) == read(1) {
+                        break;
+                    }
                 }
+                let settled = (read(0), read(1));
+                sync(0).await;
+                sync(1).await;
+                assert_eq!((read(0), read(1)), settled, "the list kept changing after both computers agreed");
                 let (a, b) = (read(0), read(1));
                 assert_eq!(a, b, "the two computers hold different confusions");
                 for line in &written {

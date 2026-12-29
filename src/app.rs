@@ -124,6 +124,8 @@ pub struct Pending {
     pub follow_form: String,
     pub confidence: Option<u8>,
     pub seconds: u32,
+    /// This is the follow-up's answer waiting for its grade, not the topic's own.
+    pub elaboration: bool,
 }
 
 /// Where the session is. Every phase says what the next keystroke means.

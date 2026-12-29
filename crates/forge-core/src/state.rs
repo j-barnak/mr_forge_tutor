@@ -3,50 +3,123 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, Result};
-use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
 use fsrs::{MemoryState, FSRS};
 
 use crate::config::Config;
 use crate::events::{Envelope, Event, Grade};
 
-/// Local calendar date of a timestamp. "Today" and "a different day" are
-/// always judged in the learner's own timezone.
+/// The learner's day a moment falls in: the study day, in their own timezone.
+///
+/// It turns over at four in the morning, as Anki's does. "Today", "a different day" and
+/// what is due are all judged by it, so an answer at one at night belongs to the evening before.
 pub fn local_date(at: DateTime<Utc>) -> NaiveDate {
-    at.with_timezone(&Local).date_naive()
+    sched_day(at)
+}
+
+/// The hour a new study day begins, as in Anki: answers before 4 in the morning belong to the day before.
+pub const ROLLOVER_HOUR: u32 = 4;
+const DAY_SECS: i64 = 86_400;
+
+/// The study day a moment falls in (it turns over at [`ROLLOVER_HOUR`], local time).
+#[must_use]
+pub fn sched_day(at: DateTime<Utc>) -> NaiveDate {
+    // By the clock on the wall, so a day the clocks change is still one day.
+    (at.with_timezone(&Local).naive_local() - Duration::hours(i64::from(ROLLOVER_HOUR))).date()
+}
+
+/// The moment a study day begins.
+#[must_use]
+pub fn day_begins(day: NaiveDate) -> DateTime<Utc> {
+    let wall = day.and_hms_opt(ROLLOVER_HOUR, 0, 0).unwrap_or_default();
+    // Where the clocks jump over that hour, the first moment after it.
+    Local
+        .from_local_datetime(&wall)
+        .earliest()
+        .or_else(|| Local.from_local_datetime(&(wall + Duration::hours(1))).earliest())
+        .map_or_else(|| wall.and_utc(), |t| t.with_timezone(&Utc))
 }
 
 pub struct Scheduler {
     fsrs: FSRS,
     pub retention: f32,
     pub max_interval: u32,
-    pub relearn_minutes: i64,
+    /// Learning and relearning steps, in seconds.
+    pub learn_steps: Vec<i64>,
+    pub relearn_steps: Vec<i64>,
     /// Treat a partial answer as a miss for scheduling (FSRS "Again", not "Hard").
     pub partial_is_lapse: bool,
-    /// Spread longer waits a little either way (see [`spread`]).
+    /// Spread longer waits a little either way, as Anki does (its "fuzz").
     pub spread_intervals: bool,
 }
 
-/// The days a wait of `interval` may be spread over: the range Anki uses for FSRS.
-/// A wait under two and a half days is left exact.
-#[must_use]
-pub fn spread(interval: f32, max: u32) -> (i64, i64) {
-    let max = i64::from(max.max(1));
-    if interval.is_nan() || interval < 2.5 {
-        let days = (interval.round() as i64).clamp(1, max);
-        return (days, days);
+/// Anki's interval fuzz, line for line (`rslib/src/scheduler/states/fuzz.rs`).
+pub mod fuzz {
+    /// How far either way a wait may move: nothing under two and a half days, then a day
+    /// plus 15% of its days from 2.5 to 7, 10% of those from 7 to 20 and 5% of those past 20.
+    #[must_use]
+    pub fn delta(interval: f32) -> f32 {
+        if interval < 2.5 {
+            return 0.0;
+        }
+        [(2.5, 7.0, 0.15), (7.0, 20.0, 0.1), (20.0, f32::MAX, 0.05)]
+            .iter()
+            .fold(1.0, |d, (start, end, factor): &(f32, f32, f32)| d + factor * (interval.min(*end) - start).max(0.0))
     }
-    let delta = 0.05f32.mul_add((interval - 20.0).max(0.0), 0.1f32.mul_add((interval.min(20.0) - 7.0).max(0.0), 0.15f32.mul_add(interval.min(7.0) - 2.5, 1.0)));
-    let low = ((interval - delta).round() as i64).clamp(2, max.max(2)).min(max);
-    let high = ((interval + delta).round() as i64).clamp(2, max.max(2)).min(max);
-    (low.min(high), high)
+
+    #[must_use]
+    pub fn bounds(interval: f32) -> (u32, u32) {
+        let d = delta(interval);
+        ((interval - d).round() as u32, (interval + d).round() as u32)
+    }
+
+    /// The range, kept inside `minimum..=maximum`.
+    #[must_use]
+    pub fn constrained_bounds(interval: f32, minimum: u32, maximum: u32) -> (u32, u32) {
+        let minimum = minimum.min(maximum);
+        let interval = interval.clamp(minimum as f32, maximum as f32);
+        let (mut lower, mut upper) = bounds(interval);
+        lower = lower.clamp(minimum, maximum);
+        upper = upper.clamp(minimum, maximum);
+        if upper == lower && upper > 2 && upper < maximum {
+            upper = lower + 1;
+        }
+        (lower, upper)
+    }
+
+    /// The wait in whole days: spread by `factor` (0 up to 1) over its range, or rounded when there is none.
+    #[must_use]
+    pub fn with_review_fuzz(factor: Option<f32>, interval: f32, minimum: u32, maximum: u32) -> u32 {
+        factor.map_or_else(
+            || (interval.round() as u32).clamp(minimum, maximum),
+            |f| {
+                let (lower, upper) = constrained_bounds(interval, minimum, maximum);
+                f.mul_add((1 + upper - lower) as f32, lower as f32).floor() as u32
+            },
+        )
+    }
+
+    /// The least a new wait may be, given the wait the topic was on.
+    #[must_use]
+    pub fn minimum_review_interval(interval: f32, previous: u32, maximum: u32) -> u32 {
+        let rounded = interval.round() as u32;
+        let (_, upper) = constrained_bounds(interval, 1, maximum);
+        if rounded > previous {
+            previous + 1
+        } else if previous <= upper {
+            previous
+        } else {
+            0
+        }
+    }
 }
 
-/// Where in its range a topic's wait falls: fixed by the topic and the day, so the same
-/// answer gives the same wait on every device, and what the grade keys promise is what happens.
-fn roll(key: &str, at: DateTime<Utc>) -> f32 {
+/// Where in its range a topic's wait falls: fixed by the topic and how many times it has been
+/// answered (Anki seeds its own draw the same way), so the same history gives the same wait
+/// on every device, and what the grade keys promise is what happens.
+fn roll(key: &str, reps: u32) -> f32 {
     let mut h: u32 = 0x811c_9dc5;
-    // The day by the one clock every device shares, so two computers agree wherever they are.
-    for b in key.bytes().chain(at.date_naive().to_string().bytes()) {
+    for b in key.bytes().chain(reps.to_le_bytes()) {
         h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
     }
     // The low bits of this hash move least: mix them before use.
@@ -56,6 +129,68 @@ fn roll(key: &str, at: DateTime<Utc>) -> f32 {
     (h >> 8) as f32 / 16_777_216.0
 }
 
+/// Steps given in minutes, as seconds (Anki's `to_secs`); a step of no length is left out.
+fn secs(minutes: &[f32]) -> Vec<i64> {
+    minutes.iter().map(|m| (m * 60.0) as i64).filter(|s| *s > 0).collect()
+}
+
+/// A delay of more than a day, in whole days, so it is the same early and late in the day.
+fn round_in_days(secs: i64) -> i64 {
+    if secs > DAY_SECS { (secs as f32 / DAY_SECS as f32).round() as i64 * DAY_SECS } else { secs }
+}
+
+/// Anki's learning steps (`rslib/src/scheduler/states/steps.rs`): where a topic with `left` steps to go stands in them.
+struct Steps<'a>(&'a [i64]);
+
+impl Steps<'_> {
+    fn index(&self, left: u32) -> usize {
+        let total = self.0.len();
+        total.saturating_sub(left as usize).min(total.saturating_sub(1))
+    }
+
+    const fn again(&self) -> Option<i64> {
+        self.0.first().copied()
+    }
+
+    /// Hard repeats the step it is on; on the first, half-way to the second, or half as long again (a day more at most).
+    fn hard(&self, left: u32) -> Option<i64> {
+        let idx = self.index(left);
+        let current = self.0.get(idx).or_else(|| self.0.first()).copied()?;
+        Some(if idx > 0 {
+            current
+        } else if let Some(next) = self.0.get(1) {
+            round_in_days(current.saturating_add(*next) / 2)
+        } else {
+            round_in_days((current.saturating_mul(3) / 2).min(current.saturating_add(DAY_SECS)))
+        })
+    }
+
+    /// Good moves to the next step, if there is one: its delay and the steps then left.
+    fn good(&self, left: u32) -> Option<(i64, u32)> {
+        let idx = self.index(left);
+        self.0.get(idx + 1).map(|s| (*s, self.0.len().saturating_sub(idx + 1) as u32))
+    }
+}
+
+/// What one answer does to a topic.
+struct Outcome {
+    memory: Memory,
+    /// Back within the sitting after this many seconds, or on a later day.
+    wait: Wait,
+    /// Steps still to go, and whether they are relearning steps.
+    left: u32,
+    relearning: bool,
+    /// The whole-day wait it is on once it is out of its retries.
+    interval: u32,
+    /// The wait as the grade keys show it.
+    shown: Duration,
+}
+
+enum Wait {
+    Secs(i64),
+    Days(u32),
+}
+
 impl Scheduler {
     pub fn new(cfg: &Config) -> Result<Self> {
         let fsrs = FSRS::new(&cfg.fsrs_parameters).map_err(|e| anyhow!("FSRS parameters: {e}"))?;
@@ -63,7 +198,8 @@ impl Scheduler {
             fsrs,
             retention: cfg.desired_retention,
             max_interval: cfg.maximum_interval,
-            relearn_minutes: cfg.relearn_minutes,
+            learn_steps: secs(&cfg.learn_steps),
+            relearn_steps: secs(&cfg.relearn_steps),
             partial_is_lapse: cfg.partial_is_lapse,
             spread_intervals: cfg.spread_intervals,
         })
@@ -95,68 +231,125 @@ impl Scheduler {
     /// When the card would next come due under each grade, in words, for the
     /// grade buttons: fail, partial, pass, easy.
     pub fn preview(&self, card: &Card, now: DateTime<Utc>) -> [String; 4] {
-        [Grade::Fail, Grade::Partial, Grade::Pass, Grade::Easy].map(|g| {
-            let mut c = card.clone();
-            self.review(&mut c, g, now);
-            c.due.map_or(String::new(), |due| span_words(due - now))
-        })
+        [Grade::Fail, Grade::Partial, Grade::Pass, Grade::Easy].map(|g| self.outcome(card, g, now).map_or_else(String::new, |o| span_words(o.shown)))
+    }
+
+    /// What Anki's scheduler does with this answer, FSRS on, with one learning step and one
+    /// relearning step by default (`rslib/src/scheduler/states`): the four grades
+    /// are its Again, Hard, Good and Easy.
+    fn outcome(&self, card: &Card, grade: Grade, at: DateTime<Utc>) -> Option<Outcome> {
+        let prev = Self::memory(card);
+        // Whole days, counted in study days: a second answer on one day is zero days on.
+        let elapsed = match (prev, card.last_review) {
+            (Some(_), Some(last)) => (sched_day(at) - sched_day(last)).num_days().max(0) as f32,
+            _ => 0.0,
+        };
+        let next = self.fsrs.next_states_with_elapsed_days(prev, self.retention, elapsed).ok()?;
+        let button = match grade {
+            Grade::Fail => 1,
+            Grade::Partial if self.partial_is_lapse => 1,
+            Grade::Partial => 2,
+            Grade::Pass => 3,
+            Grade::Easy => 4,
+        };
+        let chosen = match button {
+            1 => &next.again,
+            2 => &next.hard,
+            3 => &next.good,
+            _ => &next.easy,
+        };
+        let memory = Memory { stability: chosen.memory.stability, difficulty: chosen.memory.difficulty };
+        let factor = self.spread_intervals.then(|| roll(&card.key, card.reps));
+        let max = self.max_interval.max(1);
+        let learning = card.step || prev.is_none();
+        let relearning = if learning { card.relearning && prev.is_some() } else { button == 1 };
+        let steps = Steps(if relearning { &self.relearn_steps } else { &self.learn_steps });
+        // A topic never answered stands before the first step.
+        let left = if prev.is_none() { steps.0.len() as u32 } else { card.left };
+        // A retry comes back a little later than its step: up to a quarter more, five minutes at most.
+        let soon = |secs: i64, left: u32| {
+            let extra = (secs as f32 * 0.25).min(300.0).floor();
+            let wait = secs + factor.map_or(0, |f| (f * extra).floor() as i64);
+            (Wait::Secs(wait), Duration::seconds(secs), card.interval, left)
+        };
+        let days = |n: u32| (Wait::Days(n), Duration::days(i64::from(n)), n, 0);
+        // Out of steps: the model's own wait, a day at least. With no steps at all, a wait it
+        // puts under half a day is kept within the sitting.
+        let graduate = |interval: f32| {
+            if steps.0.is_empty() && interval < 0.5 {
+                let secs = ((interval * DAY_SECS as f32) as i64).max(1);
+                (Wait::Secs(secs), Duration::seconds(secs), card.interval, 0)
+            } else {
+                days(fuzz::with_review_fuzz(factor, interval.round().max(1.0), 1, max))
+            }
+        };
+        let (wait, shown, interval, left) = if learning {
+            match button {
+                1 => steps.again().map_or_else(|| graduate(next.again.interval), |secs| soon(secs, steps.0.len() as u32)),
+                2 => steps.hard(left).map_or_else(|| graduate(next.hard.interval), |secs| soon(secs, left)),
+                3 => steps.good(left).map_or_else(|| graduate(next.good.interval), |(secs, left)| soon(secs, left)),
+                _ => {
+                    let good = fuzz::with_review_fuzz(factor, next.good.interval, 1, max);
+                    days(fuzz::with_review_fuzz(factor, next.easy.interval.round().max(1.0), (good + 1).clamp(1, max), max))
+                }
+            }
+        } else if button == 1 {
+            // A lapse: into the relearning steps. The whole-day wait kept for afterwards is the model's own.
+            let kept = next.again.interval.round().max(1.0) as u32;
+            if let Some(secs) = steps.again() {
+                let (wait, shown, _, left) = soon(secs, steps.0.len() as u32);
+                (wait, shown, kept, left)
+            } else if next.again.interval < 0.5 {
+                let secs = ((next.again.interval * DAY_SECS as f32) as i64).max(1);
+                (Wait::Secs(secs), Duration::seconds(secs), kept, 0)
+            } else {
+                days(kept)
+            }
+        } else {
+            // On a whole-day wait: Hard under Good under Easy, each at least a day apart,
+            // and none shorter than the wait it was on unless the model itself shrank it.
+            let passing = |interval: f32, least: u32| {
+                let minimum = fuzz::minimum_review_interval(interval, card.interval, max).max(least).clamp(1, max);
+                fuzz::with_review_fuzz(factor, interval, minimum, max)
+            };
+            let hard = passing(next.hard.interval, 1);
+            if button == 2 {
+                days(hard)
+            } else {
+                let good = passing(next.good.interval, hard + 1);
+                if button == 3 { days(good) } else { days(passing(next.easy.interval, good + 1)) }
+            }
+        };
+        Some(Outcome { memory, relearning: relearning && matches!(wait, Wait::Secs(_)), wait, left, interval, shown })
     }
 
     /// Apply one graded review to the card's memory state and due date.
     fn review(&self, card: &mut Card, grade: Grade, at: DateTime<Utc>) {
-        let prev = Self::memory(card);
-        let elapsed = match (prev, card.last_review) {
-            (Some(_), Some(last)) => (at - last).num_seconds().max(0) as f32 / 86_400.0,
-            _ => 0.0,
-        };
-        // One day moves a topic's schedule once. Asked again on a day it was already right,
-        // a right answer is practice and leaves the schedule alone (or pressing Easy on every
-        // round would push it weeks away); missed again while it is being retried, it is the
-        // same forgetting and costs nothing more than another retry.
-        let right = matches!(grade, Grade::Pass | Grade::Easy);
-        let lapse = grade == Grade::Fail || (grade == Grade::Partial && self.partial_is_lapse);
-        if prev.is_some() && card.last_review.is_some_and(|last| local_date(last) == local_date(at)) {
-            if card.step && !right {
-                card.due = Some(at + Duration::minutes(self.relearn_minutes));
-                return;
-            }
-            if !card.step && !lapse {
-                return;
-            }
-        }
-        let Ok(next) = self.fsrs.next_states_with_elapsed_days(prev, self.retention, elapsed) else {
+        let Some(o) = self.outcome(card, grade, at) else {
             return;
         };
-        let chosen = match grade {
-            Grade::Fail => next.again,
-            Grade::Partial if self.partial_is_lapse => next.again,
-            Grade::Partial => next.hard,
-            Grade::Pass => next.good,
-            Grade::Easy => next.easy,
-        };
-        let was_learning = card.step || prev.is_none();
-        card.memory = Some(Memory {
-            stability: chosen.memory.stability,
-            difficulty: chosen.memory.difficulty,
-        });
+        card.memory = Some(o.memory);
         card.last_review = Some(at);
-        // A miss comes back in the same session; so does a shaky answer on a
-        // card that is still being learned. Everything else waits whole days.
-        let short = grade == Grade::Fail
-            || (grade == Grade::Partial && (was_learning || self.partial_is_lapse));
-        if short {
-            card.step = true;
-            card.due = Some(at + Duration::minutes(self.relearn_minutes));
-        } else {
-            let days = if self.spread_intervals {
-                let (low, high) = spread(chosen.interval, self.max_interval);
-                let r = roll(&card.key, at);
-                ((1.0 - r).mul_add(low as f32, r * high as f32).round() as i64).clamp(low, high)
-            } else {
-                (chosen.interval.round() as i64).clamp(1, i64::from(self.max_interval))
-            };
-            card.step = false;
-            card.due = Some(at + Duration::days(days));
+        card.reps += 1;
+        card.interval = o.interval;
+        card.left = o.left;
+        card.relearning = o.relearning;
+        match o.wait {
+            // A step that runs past the end of the study day is due when a later day begins (Anki's `maybe_as_days`).
+            Wait::Secs(secs) => {
+                card.step = true;
+                card.step_secs = o.shown.num_seconds();
+                let today = sched_day(at);
+                let until = (day_begins(today + Duration::days(1)) - at).num_seconds();
+                let step = o.shown.num_seconds();
+                card.due = Some(if step >= until { day_begins(today + Duration::days((step - until) / DAY_SECS + 1)) } else { at + Duration::seconds(secs) });
+            }
+            // Due from the start of that study day, whatever hour it was answered.
+            Wait::Days(n) => {
+                card.step = false;
+                card.step_secs = 0;
+                card.due = Some(day_begins(sched_day(at) + Duration::days(i64::from(n))));
+            }
         }
     }
 }
@@ -255,6 +448,16 @@ pub struct Card {
     pub due: Option<DateTime<Utc>>,
     /// In a same-session (minutes) step rather than on a whole-day interval.
     pub step: bool,
+    /// The whole-day wait it was last put on (0 until it has one).
+    pub interval: u32,
+    /// Graded answers so far.
+    pub reps: u32,
+    /// Learning or relearning steps still to go.
+    pub left: u32,
+    /// The steps it is in are relearning steps: it was on a whole-day wait and was missed.
+    pub relearning: bool,
+    /// The length of the retry step it is on, as the grade keys showed it (0 when on a whole-day wait).
+    pub step_secs: i64,
     /// Recall attempts, oldest first. These drive scheduling and mastery.
     pub history: Vec<Past>,
     /// Why/how follow-ups answered after a pass. Tracked, never scheduled.
@@ -421,6 +624,11 @@ impl State {
                     id: id.to_string(),
                     kind: kind.clone(),
                     item: String::new(),
+                    interval: 0,
+                    reps: 0,
+                    left: 0,
+                    relearning: false,
+                    step_secs: 0,
                     tags: vec![],
                     source: None,
                     retired: false,
@@ -480,6 +688,11 @@ impl State {
                 };
                 if r.elaboration {
                     card.elaborations.push(past);
+                    // A follow-up that was missed is a miss on the topic, which comes back as
+                    // after any miss. Any other grade leaves the topic's schedule alone.
+                    if grade == Grade::Fail && !r.imported {
+                        sched.review(card, grade, env.at);
+                    }
                     return;
                 }
                 card.history.push(past);
@@ -657,6 +870,7 @@ mod tests {
     fn preview_matches_what_each_grade_would_schedule() {
         let (_d, mut log, sched) = setup();
         let now = Utc::now();
+        review(&mut log, Grade::Pass, now - Duration::days(10) - Duration::minutes(11));
         review(&mut log, Grade::Pass, now - Duration::days(10));
         let state = State::replay(&log.events, &sched);
         let card = &state.cards["ch/D1"];
@@ -666,7 +880,8 @@ mod tests {
         // The preview is exactly what recording that grade then does.
         review(&mut log, Grade::Pass, now);
         let after = State::replay(&log.events, &sched);
-        assert_eq!(span_words(after.cards["ch/D1"].due.unwrap() - now), p[2]);
+        let c = &after.cards["ch/D1"];
+        assert_eq!(span_words(Duration::days((sched_day(c.due.unwrap()) - sched_day(now)).num_days())), p[2]);
         assert_eq!(span_words(Duration::minutes(0)), "1 min");
         assert_eq!(span_words(Duration::days(45)), "6 wk");
         assert_eq!(span_words(Duration::days(200)), "6 mo");
@@ -699,26 +914,32 @@ mod tests {
         let state = State::replay(&log.events, &sched);
         let card = &state.cards["ch/D1"];
         assert!(card.step);
-        assert_eq!(card.due, Some(t0 + Duration::minutes(10)));
-        assert!(!card.is_due(t0 + Duration::minutes(5)));
-        assert!(card.is_due(t0 + Duration::minutes(11)));
+        // The first learning step: a minute and up to a quarter more (or the start of the next study day, if that is sooner).
+        assert!(card.due.unwrap() <= t0 + Duration::seconds(75));
+        assert!(!card.is_due(t0 + Duration::seconds(30)) || day_begins(sched_day(t0) + Duration::days(1)) - t0 < Duration::minutes(1));
+        assert!(card.is_due(t0 + Duration::minutes(2)));
         assert_eq!(card.mastery(MasteryRule::default()), Mastery::Shaky);
     }
 
     #[test]
     fn a_pass_schedules_whole_days_and_grows() {
         let (_d, mut log, sched) = setup();
-        let t0 = Utc::now() - Duration::days(30);
+        // The middle of a study day, a month back.
+        let t0 = day_begins(sched_day(Utc::now()) - Duration::days(30)) + Duration::hours(8);
+        // Right on both learning steps.
+        review(&mut log, Grade::Pass, t0 - Duration::minutes(11));
+        assert!(State::replay(&log.events, &sched).cards["ch/D1"].step, "one step still to go");
         review(&mut log, Grade::Pass, t0);
         let s1 = State::replay(&log.events, &sched);
         let c1 = s1.cards["ch/D1"].clone();
         assert!(!c1.step);
-        let first = (c1.due.unwrap() - t0).num_days();
+        let first = (sched_day(c1.due.unwrap()) - sched_day(t0)).num_days();
         assert!(first >= 1);
-        review(&mut log, Grade::Pass, c1.due.unwrap());
+        assert_eq!(c1.due.unwrap(), day_begins(sched_day(t0) + Duration::days(first)), "due from the start of its day");
+        review(&mut log, Grade::Pass, c1.due.unwrap() + Duration::hours(8));
         let s2 = State::replay(&log.events, &sched);
         let c2 = &s2.cards["ch/D1"];
-        let second = (c2.due.unwrap() - c1.due.unwrap()).num_days();
+        let second = (sched_day(c2.due.unwrap()) - sched_day(c1.due.unwrap() + Duration::hours(8))).num_days();
         assert!(second > first, "interval should grow: {first} then {second}");
         assert_eq!(c2.pass_days(), 2);
         assert_eq!(c2.mastery(MasteryRule::default()), Mastery::Mastered);
@@ -741,12 +962,14 @@ mod tests {
     #[test]
     fn recall_decays_and_matches_target_at_due() {
         let (_d, mut log, sched) = setup();
-        let t0 = Utc::now();
+        let t0 = day_begins(sched_day(Utc::now())) + Duration::hours(8);
         review(&mut log, Grade::Easy, t0);
         let state = State::replay(&log.events, &sched);
         let card = &state.cards["ch/D1"];
         let now = sched.recall(card, t0).unwrap();
-        let at_due = sched.recall(card, card.due.unwrap()).unwrap();
+        // The wait is in whole study days: recall that many days on.
+        let days = (sched_day(card.due.unwrap()) - sched_day(t0)).num_days();
+        let at_due = sched.recall(card, t0 + Duration::days(days)).unwrap();
         assert!(now > 0.99);
         assert!((at_due - sched.retention).abs() < 0.03, "recall at due was {at_due}");
     }

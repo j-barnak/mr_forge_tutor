@@ -17,8 +17,10 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub desired_retention: f32,
     pub maximum_interval: u32,
-    /// Minutes until a missed card comes back in the same session.
-    pub relearn_minutes: i64,
+    /// Learning steps, in minutes, for a topic not yet on a whole-day wait (Anki's default: 1 and 10).
+    pub learn_steps: Vec<f32>,
+    /// Relearning steps, in minutes, after a miss on a topic that was (Anki's default: 10).
+    pub relearn_steps: Vec<f32>,
     /// A card or goal is mastered after passes on this many different days...
     pub mastery_pass_days: usize,
     /// ...with the first and latest pass at least this many days apart.
@@ -75,7 +77,8 @@ impl Default for Config {
         Self {
             desired_retention: 0.95,
             maximum_interval: 365,
-            relearn_minutes: 10,
+            learn_steps: vec![1.0, 10.0],
+            relearn_steps: vec![10.0],
             mastery_pass_days: 2,
             mastery_span_days: 0,
             partial_is_lapse: false,

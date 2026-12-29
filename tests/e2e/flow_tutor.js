@@ -21,6 +21,9 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   snap("graded");
   await prompt("Because without a gate you could not build logic from it.", 1800);
   snap("elaborated");
+  // The follow-up has a grade of its own: Enter takes the tutor's.
+  await prompt("", 1200);
+  snap("elaboration-graded");
 
   // Hint, wrong answer, tutor suggests fail, learner overrides to partial.
   await prompt("/next", 1800);
@@ -147,10 +150,9 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   await wait(200);
   // With something written, asking for another way of studying hands the answer in: it is
   // graded first and the new question follows its grade.
-  await prompt("/drill-code", 2500);
+  await prompt("/drill-code", 3500);
   snap("sw-handed");
   await prompt("", 2500);
-  await prompt("", 1500);
   snap("sw-accepted");
   await prompt("/skip", 2500);
   snap("sw-code");
