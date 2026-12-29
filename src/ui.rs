@@ -834,7 +834,7 @@ fn CardsView() -> Element {
                 onkeydown: move |e: KeyboardEvent| {
                     let order = order_keys.clone();
                     let go = |d: i32| {
-                        if let Some(&i) = order.get((at as i32 + d).clamp(0, order.len() as i32 - 1).max(0) as usize) {
+                        if let Some(&i) = order.get((at as i32 + d).clamp(0, (order.len() as i32 - 1).max(0)) as usize) {
                             let mut pick = app.cards_pick;
                             pick.set(Some(i));
                         }
@@ -1437,7 +1437,7 @@ fn TodayView() -> Element {
                     _ => return,
                 };
                 let at = cell().unwrap_or(days - 1) as i32;
-                cell.set(Some((at + step).clamp(0, days as i32 - 1) as usize));
+                cell.set(Some((at + step).clamp(0, (days as i32 - 1).max(0)) as usize));
             },
             div { class: "crumb", "{date}" }
             h2 { class: "title", "{sentence}" }
@@ -1820,7 +1820,8 @@ fn HomeView() -> Element {
             },
             onkeydown: move |e: KeyboardEvent| {
                 let row = rows_for_keys.get(at);
-                let mut step = |d: i32| { sel.set(Some((at as i32 + d).clamp(0, total as i32 - 1).max(0) as usize)); document::eval("window.forgeReveal && window.forgeReveal()"); };
+                // With nothing in the list there is nowhere to go: the range must never be empty.
+                let mut step = |d: i32| { sel.set(Some((at as i32 + d).clamp(0, (total as i32 - 1).max(0)) as usize)); document::eval("window.forgeReveal && window.forgeReveal()"); };
                 let moving = carry.peek().clone();
                 match e.key() {
                     Key::Escape => {

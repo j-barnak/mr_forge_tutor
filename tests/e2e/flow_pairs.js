@@ -65,4 +65,40 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   await prompt("3", 1200);
   await prompt("/stop", 800);
   snap("kp-regraded");
+
+  // A list filtered down to nothing: moving in it goes nowhere, and the app stays up.
+  // (A random walk found that this used to end the app.)
+  const filter = async (id, text) => {
+    const el = document.getElementById(id);
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    set.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(300);
+    key("Enter");
+    await wait(300);
+  };
+  alt("0");
+  await wait(700);
+  key("/");
+  await wait(200);
+  await filter("home-filter", "zzzz-no-such-chapter");
+  for (const k of ["j", "k", "j", "j", "G", "g", "g", "k", "Enter", "l", "h"]) { key(k); await wait(120); }
+  await wait(400);
+  snap("kp-home-empty");
+  key("/");
+  await wait(200);
+  await filter("home-filter", "");
+  key("j"); await wait(200);
+  snap("kp-home-back");
+  await prompt("/anki", 900);
+  key("/");
+  await wait(200);
+  await filter("cards-filter", "zzzz-no-such-card");
+  for (const k of ["j", "k", "j", "G", "g", "g", "k", "Enter"]) { key(k); await wait(120); }
+  await wait(400);
+  snap("kp-cards-empty");
+  await prompt("/today", 900);
+  for (const k of ["h", "h", "k", "k", "k", "l", "j"]) { key(k); await wait(100); }
+  await prompt("/drill", 1500);
+  snap("kp-alive");
 });

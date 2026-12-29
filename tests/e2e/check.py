@@ -1672,6 +1672,13 @@ def pair_checks():
         ok("after /clear the last grade can still be taken back", r["app"]["phase"] == "grading" and any("Grade taken back" in e for e in r["log"]), (r["app"]["phase"], r["log"][-1:]))
     if (r := rows.get("kp-regraded")):
         ok("and given again", r["app"]["phase"] == "idle" and any(e.startswith("grade") for e in r["log"]), (r["app"]["phase"], r["log"][-2:]))
+    if (r := rows.get("kp-home-empty")):
+        ok("moving in a chapter list filtered down to nothing goes nowhere and breaks nothing", r["tree"] == [] and not r["fatal"], (r["tree"][:2], r["fatal"][:80]))
+    if (r := rows.get("kp-home-back")):
+        ok("with the filter taken off the chapters are back", len(r["tree"]) > 5, len(r["tree"]))
+    if (r := rows.get("kp-cards-empty")):
+        ok("moving in a card list filtered down to nothing breaks nothing", r["cardRows"] == [] and not r["fatal"], (r["cardRows"][:2], r["fatal"][:80]))
+    ok("after all of it the app is still up and asks a question", "kp-alive" in rows and rows["kp-alive"]["app"]["phase"] in ("open", "idle") and not rows["kp-alive"]["fatal"], sorted(rows)[-2:])
     reviews_before = len([e for e in ev if e.get("type") == "review" and not e.get("imported") and e.get("grade")])
     ok("clearing the pane removed nothing from the history: every graded answer is still on record", reviews_before >= len(graded) and len(graded) == len(asked) - len(dropped), (reviews_before, len(graded), len(asked)))
 

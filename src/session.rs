@@ -4290,8 +4290,10 @@ pub fn handle_key(app: App, key: &str) {
         }
         "h" | "l" => {
             let at = order.iter().position(|p| *p == column(focus)).unwrap_or(0) as i32;
-            let to = (at + if key == "h" { -1 } else { 1 }).clamp(0, order.len() as i32 - 1);
-            app.focus(order[to as usize]);
+            let to = (at + if key == "h" { -1 } else { 1 }).clamp(0, (order.len() as i32 - 1).max(0));
+            if let Some(pane) = order.get(to as usize) {
+                app.focus(*pane);
+            }
         }
         "k" if *app.layout.peek() == Layout::Mastery => app.focus(Pane::Mastery),
         "k" => app.focus(Pane::Answer),
