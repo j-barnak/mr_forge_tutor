@@ -669,14 +669,15 @@ mod tests {
         fn any_cloze_is_asked_without_its_answers_and_filled_with_them(
             parts in proptest::collection::vec(("[a-z]{1,8}( [a-z]{1,8}){0,3}", "[A-Z]{2,9}", proptest::option::of("[0-9]{2,5}"), 1..9u8), 1..6),
         ) {
+            use std::fmt::Write as _;
             let mut front = String::new();
             for (words, answer, hint, n) in &parts {
                 front.push_str(words);
                 front.push(' ');
-                match hint {
-                    Some(h) => front.push_str(&format!("{{{{c{n}::{answer}::{h}}}}} ")),
-                    None => front.push_str(&format!("{{{{c{n}::{answer}}}}} ")),
-                }
+                let _ = match hint {
+                    Some(h) => write!(front, "{{{{c{n}::{answer}::{h}}}}} "),
+                    None => write!(front, "{{{{c{n}::{answer}}}}} "),
+                };
             }
             proptest::prop_assert!(is_cloze(&front));
             let (asked, filled) = (cloze_asked(&front), cloze_filled(&front));
@@ -706,7 +707,7 @@ mod tests {
         assert!(codes("The value is in {{c1::rax}} and {{c2::rdi").contains(&"cloze-broken"));
         assert!(codes("{{c1::The whole sentence is hidden away here}}").contains(&"cloze-wide"));
         assert!(codes("In {{c1::a}} then {{c2::b}} then {{c3::c}} then {{c4::d}} we go on and on with many more words").contains(&"cloze-many"));
-        assert!(codes("The return value of a function is held in {{c1::rax}} on return.").is_empty());
+        assert_eq!(codes("The return value of a function is held in {{c1::rax}} on return."), Vec::<&str>::new());
     }
 
     #[test]

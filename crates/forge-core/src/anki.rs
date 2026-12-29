@@ -543,6 +543,7 @@ mod tests {
             assert!(n["fields"]["Text"].as_str().unwrap().contains("{{c1::rax}}") && n["fields"]["Text"].as_str().unwrap().contains("{{c2::rdi}}"));
             assert_eq!(n["fields"]["Back Extra"], "");
             assert!(n["fields"].get("Front").is_none());
+            drop(w);
         }
         // Sent again after an edit: the same note, brought up to date.
         c.note_id = Some(sent.id());
@@ -593,6 +594,7 @@ mod tests {
         assert_eq!(w.notes.len(), 2);
         assert_eq!(w.notes[&first]["fields"]["Back"], render("In `rax`, always."));
         assert!(w.actions.iter().all(|a| a != "deleteNotes"));
+        drop(w);
     }
 
     /// By hand only, against the Anki that is really open (`FORGE_REAL_ANKI=1`, `--ignored`):

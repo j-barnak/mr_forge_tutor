@@ -726,7 +726,7 @@ mod tests {
                 let path = crate::tree::clean(&format!("{}::{}", BOOKS[*book], if BOOKS[*book].is_empty() { "" } else { SECTIONS[*section] }));
                 let mut tags = Vec::new();
                 if !path.is_empty() {
-                    if *by_tag { tags.push(path.to_lowercase()); } else { placed.push((slug.clone(), path.clone())); }
+                    if *by_tag { tags.push(path.to_lowercase()); } else { placed.push((slug.clone(), path)); }
                 }
                 if *label { tags.push("exam".to_string()); }
                 for d in 1..=*n { cards.push((format!("{slug}/D{d}"), tags.clone())); }

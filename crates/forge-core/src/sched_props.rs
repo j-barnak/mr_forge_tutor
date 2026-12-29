@@ -445,7 +445,7 @@ proptest! {
         } else {
             // Anki's range for a wait of this length, a day of slack for the rounding of the exact wait.
             let d = wait_a as f64;
-            let delta = 1.0 + 0.15 * (d.min(7.0) - 2.5).max(0.0) + 0.1 * (d.min(20.0) - 7.0).max(0.0) + 0.05 * (d - 20.0).max(0.0);
+            let delta = 0.05f64.mul_add((d - 20.0).max(0.0), 0.1f64.mul_add((d.min(20.0) - 7.0).max(0.0), 0.15f64.mul_add((d.min(7.0) - 2.5).max(0.0), 1.0)));
             prop_assert!((wait_b as f64 - d).abs() <= delta + 1.0, "exact {wait_a} days, spread to {wait_b}, allowed ±{delta:.1}");
             prop_assert!(wait_b >= 2 && wait_b <= i64::from(max), "{wait_b} days with a longest wait of {max}");
         }
