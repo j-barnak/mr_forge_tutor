@@ -85,8 +85,24 @@ pub struct GradeRecord {
     pub elaboration_question: String,
     /// The kind of follow-up: why, example, contrast or predict. Empty when there is no follow-up.
     pub elaboration_form: String,
-    /// A concept from this exchange that deserves a flashcard, in a few words. Usually empty.
+    /// Only when the grade is pass or easy: the name of a concept from this exchange that deserves a flashcard, as a label of a few words. Never the answer or any part of it. Usually empty.
     pub worth_carding: String,
+}
+
+impl GradeRecord {
+    /// The record as the app will use it, whatever the model sent: after an answer that was
+    /// not right there is no follow-up, and nothing is named for a card, because either
+    /// could hand over what the learner is about to be asked again.
+    #[must_use]
+    pub fn kept(mut self) -> Self {
+        if !self.grade.is_pass() {
+            self.elaboration_question.clear();
+            self.elaboration_form.clear();
+            self.worth_carding.clear();
+        }
+        self.worth_carding = self.worth_carding.trim().chars().take(80).collect();
+        self
+    }
 }
 
 #[derive(Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
@@ -350,13 +366,10 @@ impl Tutor {
             ctx.topic,
             history_block(ctx)
         );
-        self.stream_with_record(
-            Self::params(ctx, user, 8000),
-            "record_grade",
-            "Record the grade for the answer you just gave feedback on.",
-            out,
-        )
-        .await
+        let (feedback, record): (String, GradeRecord) = self
+            .stream_with_record(Self::params(ctx, user, 8000), "record_grade", "Record the grade for the answer you just gave feedback on.", out)
+            .await?;
+        Ok((feedback, record.kept()))
     }
 
     /// Judge the learner's answer to an elaboration follow-up. Never affects scheduling.
@@ -407,6 +420,15 @@ impl Tutor {
         let user = format!(
             "Topic: <topic>{}</topic>\n\nYou asked:\n<question>\n{question}\n</question>\n\nThe learner is stuck and asked for a hint. What they have written so far:\n<so_far>\n{so_far}\n</so_far>\n\nGive exactly one hint: a cue that narrows where to look in memory (a related idea, the first step, a question back to them), in one or two sentences. Do not state the answer or any part of it, and do not quote the excerpt.",
             ctx.topic
+        );
+        self.stream_text(Self::params(ctx, user, 3000), out).await
+    }
+
+    /// Say what is good and what is weak about one flashcard, in words. The card is the
+    /// learner's to change: nothing is rewritten for them here.
+    pub async fn review_card(&self, ctx: &Context, front: &str, back: &str, out: &UnboundedSender<String>) -> Result<String> {
+        let user = format!(
+            "The learner is building one flashcard for Anki, a step at a time, and asks what you make of it as it stands.\n<front>\n{front}\n</front>\n<back>\n{back}\n</back>\n\nSay, in a few short lines:\n- whether the Front asks for exactly one thing and can be answered without seeing the excerpt (no yes/no question, no list to name, no answer given away in the wording);\n- whether the Back is one fact, short, and what the excerpt says (if the excerpt says otherwise or does not cover it, say so and point to the paragraph by its opening words);\n- if it is a cloze (`{{{{c1::…}}}}`), whether the gap is an exact term, value or name and not a whole idea;\n- the one change that would help most.\nDescribe the change; do not write the new Front or Back out for them (they can ask for a suggestion with /card suggest). If the card is good as it is, say so in one line and tell them to vet it."
         );
         self.stream_text(Self::params(ctx, user, 3000), out).await
     }
@@ -528,6 +550,25 @@ mod tests {
         assert_eq!(longest_code_block("no code"), 0);
         assert_eq!(longest_code_block("a\n```c\n1\n2\n3\n```\nb\n```\n1\n```"), 3);
         assert_eq!(longest_code_block("```\n1\n2"), 2, "unclosed fence still counts");
+    }
+
+    #[test]
+    fn after_a_miss_nothing_in_the_record_can_hand_over_the_answer() {
+        let sent = |grade: &str| -> GradeRecord {
+            serde_json::from_value(serde_json::json!({
+                "grade": grade, "quote": "two bulges", "gaps": ["the far bulge"], "elaboration_question": "Why two?",
+                "elaboration_form": "why", "worth_carding": "Two tidal bulges + the earth turning under them → two high tides a day"
+            }))
+            .unwrap()
+        };
+        for grade in ["fail", "partial"] {
+            let kept = sent(grade).kept();
+            assert!(kept.worth_carding.is_empty() && kept.elaboration_question.is_empty() && kept.elaboration_form.is_empty(), "{grade}: {kept:?}");
+        }
+        for grade in ["pass", "easy"] {
+            let kept = sent(grade).kept();
+            assert!(!kept.worth_carding.is_empty() && kept.elaboration_question == "Why two?");
+        }
     }
 
     #[test]

@@ -288,7 +288,7 @@ jobs:
   sessions:
     name: GUI sessions
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - name: Build libraries and test tools

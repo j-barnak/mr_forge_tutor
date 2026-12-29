@@ -197,15 +197,28 @@ Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never d
 `/wip` takes a finished chapter back out while you rework it.
 
 **Study**
-- `/next`: this chapter, in order
-- `/drill [chapter or tag]`: mixed, spaced
-- `/drill-code [chapter or tag]`: answer, then write code
+- `/drill`: the open chapter, spaced, the most forgotten first; never the same
+  topic twice running
+- `/drill all`, `/drill <book>`, `/drill <book>::<section>`, `/drill <book>::<chapter>`,
+  `/drill <chapter>`, `/drill <tag>`: wider or narrower; several side by side
+  (`/drill book1 book2`) drill them together, mixed. Tab completes each one
+- `/drill-code [the same]`: answer, then write code
+- `/drill goals <id>`: a goal, worst first
+- `/next`: the next question of the drill under way; with none, this chapter's
+  next topic in your order (`/next chapter` always)
 - `/review`: what is due
-- Answer, `Alt+Enter`, grade
-- Any of these while a question is open switches to it: the open question is set
-  aside without a grade (what you had written is shown once more); an answer the
-  tutor has already read takes its suggested grade, and `/undo` takes that back
-- `/stop` (`/exit`, `Alt+.`) leaves whatever is open
+- Answer on the sheet, then `Alt+Enter`, or just ask for the next one (`/next`,
+  `/drill`, Enter in the prompt, `:Forge next` from the sheet): **an answer that
+  is written is handed in and graded first, never dropped**, and the next
+  question follows its grade. An answer typed into the prompt is taken too
+- After each answer: the tutor's feedback and verdict (Enter accepts it, `1`-`4`
+  gives your own); without a tutor, the passage of your own text to check
+  against. The grade line says when the topic comes back and how today is going
+- When every topic in the drill is answered for today it says so, with the
+  score and your retention, instead of asking the same thing again
+- One day moves a topic's schedule once: going round again is practice
+- `/stop` (`/exit`, `Alt+.`) ends the drill, goal or review and sums up the day
+- `/clear` empties the tutor pane (the open question stays; nothing recorded is touched)
 - `/here` (`Alt+?`): what you can do right now, from where you are
 
 **Refine a chapter**
@@ -237,11 +250,13 @@ Only `/done` (`Alt+f`) finishes it; saving, `:wq` and switching chapters never d
 - Your Vim settings sync like everything else; changed on two computers, yours stay in use and the other's are put underneath, commented out
 - Per-computer things (unsaved text, the open chapter) never sync, on Linux or macOS
 
-**Anki**
-1. `Alt+c`: card from the current question
-2. `Alt+a`: tutor suggests Front and Back
-3. `Alt+v`: vet
-4. `/send`
+**Anki** (one card at a time, with the tutor)
+1. `Alt+c` (`/card`): one card from the question you just answered
+2. `Alt+a` (`/card suggest`): the tutor words a Front and a Back from the chapter and your own answer
+3. `/card review`: the tutor says what is good and weak about the card as it stands; change it and ask again
+4. `Alt+v`: vet
+5. `Alt+Enter` (`/send`): into Anki, in the deck of the chapter's book; Anki is asked to sync
+6. `/anki sync` syncs Anki any time; `/anki status` lists cards that keep lapsing there; `/anki drill` asks their topics here
 
 **Another computer**
 1. `cargo binstall --git https://github.com/j-barnak/mr_forge_tutor mr_forge_fire`
@@ -311,6 +326,56 @@ and say what it is easily confused with:
 
 Topics without these tags behave exactly as before.
 
+## How questions are scheduled
+
+Every topic has a memory of its own, kept by FSRS-6 (the scheduler Anki uses),
+aimed at **95% recall** when a topic comes back (`/set retention`). The Today
+pane and `/stop` show the recall actually measured over your last 30 days
+against that target once there are enough spaced answers to say.
+
+- A miss comes back in ten minutes; so does a shaky answer on a topic still
+  being learned. A right answer waits whole days, and each success lengthens
+  the wait (a year at most).
+- **One day moves a topic once.** Going round a chapter again the same day is
+  practice: a second Easy does not push the topic weeks away, and a second
+  miss does not punish it twice.
+- Waits of three days or more land a few days either way (the range Anki
+  uses), so topics learned together do not all return on one day. The same
+  history gives the same day on every computer. `/set spread false` turns it off.
+- A drill picks by forgetting, the most forgotten most often, never the same
+  topic twice running, and changes chapter between questions when it can.
+- Before you grade, the grade keys show when each grade would bring the topic
+  back. After, the grade line says when it returns, the recall that was
+  forecast for it, and how today is going.
+- The tutor's verdict is a suggestion: Enter accepts it, `1`-`4` gives your
+  own. An answer you looked up counts as aided and never as a clean pass.
+
+The method on top, from the research on how people learn (retrieval first,
+then elaboration, then mixing and spacing), in the terms of
+[Math Academy's summary](https://www.mathacademy.com/pedagogy):
+
+- *Active learning, the testing effect*: you answer from memory before
+  anything is shown; the tutor never gives the answer, and after a miss
+  nothing it says may contain it.
+- *Mastery learning*: a topic stays locked until what it comes `#after::`
+  has been recalled; a chapter is not asked until you mark it `/done`; a
+  topic is proven by unaided passes on different days.
+- *Spaced repetition*: FSRS, as above. *Layering*: recalling a topic is
+  practice of what it builds on, which then comes due later; a miss brings
+  what is built on it back sooner.
+- *Interleaving*: `/drill all`, several books at once, or a tag mixes
+  chapters, and does not say which chapter a question is from until you answer.
+- *Non-interference*: topics marked `#like::` are never new on the same day
+  and never asked back to back.
+- *Automaticity*: answers are timed; a right answer far slower than your
+  usual is suggested as Hard.
+- *Minimizing cognitive load*: one question at a time; a topic that asks too
+  much at once is flagged, and `/steps` splits it.
+- *Deliberate practice*: goals drill their weakest topics first; cards that
+  keep lapsing in Anki can be drilled here (`/anki drill`).
+
+Left out on purpose: points, leagues and streak pressure.
+
 ## Keys
 
 The app takes only `Alt+<key>` and `Ctrl+Shift+P`; everything else goes to Vim.
@@ -364,6 +429,28 @@ change means vetting it again. `Alt+Enter` sends it to the Anki running on this
 computer through the AnkiConnect add-on (code `2055492159`); `/send all` sends
 everything vetted. Cards are only ever added or updated: nothing is deleted
 from Anki and its schedule is never touched.
+
+Cards are made one at a time: there is no command that writes a batch. Each
+step with the tutor is yours to ask for: `/card suggest` (or `front`, `back`)
+proposes wording from the chapter text and from what you answered when you were
+asked the topic; `/card review` says, in words, whether the Front asks for one
+thing, whether the Back is one fact the text supports, and the one change that
+would help most. It rewrites nothing.
+
+A new card's `Deck:` line is filled in from where its chapter sits: a chapter
+in `CS61C::DigitalLogic` goes to `Forge::CS61C::DigitalLogic` (`/set deck`
+changes the root). After a send Anki is asked to sync, so the card is on
+AnkiWeb and your phone; `/anki sync` does the same on its own.
+
+A sentence with gaps is a cloze: `The return value is in {{c1::rax}}` (a hint
+goes after a second `::`). It needs no Back, is shown as asked and filled in
+before you vet it, and goes to Anki as a Cloze note with one card for each gap
+number. A gap left open, a gap that swallows the sentence, and raw HTML are
+said before the card can be vetted.
+
+`/anki status` lists your cards that have lapsed twice or more in Anki with the
+topic each came from, and `/anki drill` asks those topics here. Anki is only
+read for this.
 
 Code in a card reaches Anki exactly as written: a fenced block is shown in a
 monospaced font on a dark panel, with its indentation, blank lines and syntax

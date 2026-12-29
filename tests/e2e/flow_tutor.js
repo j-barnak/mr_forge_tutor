@@ -145,7 +145,14 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt }) => {
   await keys("iHalf an answer I had started.");
   key("Escape");
   await wait(200);
-  await prompt("/drill-code", 2000);
+  // With something written, asking for another way of studying hands the answer in: it is
+  // graded first and the new question follows its grade.
+  await prompt("/drill-code", 2500);
+  snap("sw-handed");
+  await prompt("", 2500);
+  await prompt("", 1500);
+  snap("sw-accepted");
+  await prompt("/skip", 2500);
   snap("sw-code");
   await prompt("/review", 2000);
   snap("sw-review");

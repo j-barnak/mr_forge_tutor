@@ -85,8 +85,8 @@ window.forgeFlow(async ({ wait, snap, key, alt, keys, prompt, type, click, wheel
   await prompt("/skip");
   snap("skipped");
 
-  // Excerpt during a question marks it aided.
-  await prompt("/next", 1200);
+  // Excerpt during a question marks it aided. (A drill was under way, so the chapter's own order is asked for by name.)
+  await prompt("/next chapter", 1200);
   alt("4");
   await wait(700);
   snap("excerpt");

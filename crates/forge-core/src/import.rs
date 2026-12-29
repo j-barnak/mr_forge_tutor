@@ -272,10 +272,11 @@ fn old_cards(text: &str) -> (String, String, Vec<OldCard>) {
         } else if t == "END" {
             cards.extend(cur.take());
         } else if let Some(card) = cur.as_mut() {
-            if let Some(v) = line.strip_prefix("Front:") {
+            // A cloze card has its sentence under `Text:`; here that is its Front.
+            if let Some(v) = line.strip_prefix("Front:").or_else(|| line.strip_prefix("Text:")) {
                 card.front = v.trim().to_string();
                 field = 1;
-            } else if let Some(v) = line.strip_prefix("Back:") {
+            } else if let Some(v) = line.strip_prefix("Back:").or_else(|| line.strip_prefix("Extra:")).or_else(|| line.strip_prefix("Back Extra:")) {
                 card.back = v.trim().to_string();
                 field = 2;
             } else if let Some(v) = line.strip_prefix("Tags:") {

@@ -357,6 +357,13 @@ fn AnswerPane() -> Element {
                     let mut mode = app.mode;
                     mode.set(m);
                 },
+                on_saved: move |auto: bool| {
+                    // Saved is kept, not handed in: say how it gets graded.
+                    let written = std::fs::read_to_string(app.ws.peek().answer()).is_ok_and(|t| !forge_core::answer::parse(&t).answer.is_empty());
+                    if !auto && written && matches!(&*app.phase.peek(), Phase::Awaiting(_)) {
+                        app.say("Answer saved · Alt+Enter or /next hands it in to be graded");
+                    }
+                },
                 on_command: move |cmd: String| session::run(app, format!("/{}", cmd.trim_start_matches('/'))),
             }
         }
@@ -1014,13 +1021,26 @@ fn CardsView() -> Element {
                 div { class: "preview",
                     if let Some(card) = &shown {
                         div { class: "card",
-                            div { class: "face",
-                                div { class: "label", "FRONT" }
-                                div { class: "md", dangerous_inner_html: "{cards::render(&card.front)}" }
-                            }
-                            div { class: "face",
-                                div { class: "label", "BACK" }
-                                div { class: "md", dangerous_inner_html: "{cards::render(&card.back)}" }
+                            // A sentence with gaps is shown the way Anki asks it, then filled in.
+                            if card.is_cloze() {
+                                div { class: "face",
+                                    div { class: "label", "CLOZE · AS ASKED" }
+                                    div { class: "md", dangerous_inner_html: "{cards::render(&cards::cloze_asked(&card.front))}" }
+                                }
+                                div { class: "face",
+                                    div { class: "label", "FILLED IN" }
+                                    div { class: "md", dangerous_inner_html: "{cards::render(&cards::cloze_filled(&card.front))}" }
+                                    if !card.back.trim().is_empty() { div { class: "md", dangerous_inner_html: "{cards::render(&card.back)}" } }
+                                }
+                            } else {
+                                div { class: "face",
+                                    div { class: "label", "FRONT" }
+                                    div { class: "md", dangerous_inner_html: "{cards::render(&card.front)}" }
+                                }
+                                div { class: "face",
+                                    div { class: "label", "BACK" }
+                                    div { class: "md", dangerous_inner_html: "{cards::render(&card.back)}" }
+                                }
                             }
                         }
                         if let Some(quote) = &card.quote { div { class: "quote", span { class: "dim", "from the chapter  " } "{quote}" } }

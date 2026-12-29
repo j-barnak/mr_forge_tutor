@@ -12,9 +12,9 @@ notes = {}       # id -> note
 next_note = [1001]
 
 
-def record(kind, body, headers=None):
+def record(kind, body, headers=None, path=""):
     with open(LOG, "a") as f:
-        f.write(json.dumps({"kind": kind, "body": body, "headers": headers or {}}) + "\n")
+        f.write(json.dumps({"kind": kind, "body": body, "headers": headers or {}, "path": path}) + "\n")
 
 
 def api_reply(body):
@@ -53,6 +53,8 @@ def api_reply(body):
             "front": "MOCK FRONT: " + front.splitlines()[0] if "leave `front` empty" not in user else "",
             "back": "MOCK BACK: one fact.\n\n```rust\nlet y = 2;\n```" if "leave `back` empty" not in user else "",
             "quote": "MOCK QUOTE from the chapter", "covered": True})
+    if "asks what you make of it" in user:
+        return ("MOCK CARD REVIEW: the Front asks for one thing. The Back could be shorter.", None, None)
     if "asked for a hint" in user:
         return ("MOCK HINT: think about what controls the switch.", None, None)
     if "Reply with the unit only" in user:
@@ -72,7 +74,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("content-length", 0)))
         body = json.loads(raw or b"{}")
         if self.path.startswith("/v1/messages"):
-            record("api", body, {k.lower(): v for k, v in self.headers.items() if k.lower() in ("anthropic-beta", "x-api-key")})
+            # (Only ever the made-up keys of the sessions: which session asked is told by its key.)
+            record("api", body, {k.lower(): v for k, v in self.headers.items() if k.lower() in ("anthropic-beta", "x-api-key", "authorization")}, path=self.path)
             if self.headers.get("x-api-key") == "bad-key":
                 data = json.dumps({"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}).encode()
                 self.send_response(401)
@@ -113,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # AnkiConnect
-        record("anki", body)
+        record("anki", body, path=self.path)
         action, params = body.get("action"), body.get("params", {})
         result, error = None, None
         if action == "version":

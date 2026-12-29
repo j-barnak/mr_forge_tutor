@@ -25,6 +25,9 @@ pub struct Config {
     pub mastery_span_days: i64,
     /// Schedule a partial answer as a miss instead of FSRS "Hard".
     pub partial_is_lapse: bool,
+    /// Spread waits of three days or more by a few days either way, so topics first
+    /// answered on one day do not all come back on the same days for ever.
+    pub spread_intervals: bool,
     /// 21 values selects FSRS-6, 34 selects FSRS-7.
     pub fsrs_parameters: Vec<f32>,
     pub model: String,
@@ -76,6 +79,7 @@ impl Default for Config {
             mastery_pass_days: 2,
             mastery_span_days: 0,
             partial_is_lapse: false,
+            spread_intervals: true,
             fsrs_parameters: fsrs::FSRS6_DEFAULT_PARAMETERS.to_vec(),
             model: "claude-opus-5-5".to_string(),
             anki_url: "http://127.0.0.1:8765".to_string(),

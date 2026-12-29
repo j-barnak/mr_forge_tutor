@@ -511,6 +511,20 @@ fn Root() -> Element {
                             "wip": app.state.peek().wip.iter().cloned().collect::<Vec<_>>(),
                             "confused": app.confused.peek().clone(),
                             "asking": !matches!(&*app.phase.peek(), crate::app::Phase::Idle),
+                            "phase": match &*app.phase.peek() {
+                                crate::app::Phase::Idle => "idle",
+                                crate::app::Phase::Awaiting(_) => "open",
+                                crate::app::Phase::Confidence(..) => "sure",
+                                crate::app::Phase::Grading(_) => "grading",
+                                crate::app::Phase::Elaborating(_) => "follow-up",
+                                crate::app::Phase::Busy => "busy",
+                                _ => "other",
+                            },
+                            "asked": match &*app.phase.peek() {
+                                crate::app::Phase::Awaiting(q) | crate::app::Phase::Confidence(q, ..) => q.key.clone(),
+                                crate::app::Phase::Grading(p) | crate::app::Phase::Elaborating(p) => p.q.key.clone(),
+                                _ => String::new(),
+                            },
                             "shelves": app.state.peek().shelf_paths().values().cloned().collect::<Vec<_>>(),
                         });
                     }

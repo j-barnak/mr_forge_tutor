@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 36535549d310537aad6a76cb4455e775d1901802fc66f50a58ef795f45aa8868 # shrinks to shelves = [(0, 0, true, false, 1), (0, 0, false, false, 1), (0, 0, false, false, 1), (0, 0, false, false, 1), (0, 0, false, false, 1)], titles = ["aA", "aA", "A0", "a  0", "Aa", "aa", "AA"], pick_a = Index(0), pick_b = Index(11738837137815169211), roll = 0.0
+cc 25ad9b534f46095c717ad3578081e4ece443e21fd786d523ad6afad8564ecb43 # shrinks to shelves = [(0, 0, false, false, 1), (0, 0, false, false, 1), (0, 0, false, false, 1), (0, 0, false, false, 1)], titles = ["Aa", "Aa", "aa", "a::a", "A0", "aA", "aA"], pick_a = Index(0), pick_b = Index(0), roll = 0.0

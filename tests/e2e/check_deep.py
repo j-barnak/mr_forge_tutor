@@ -330,6 +330,14 @@ def run(root, check):
                 if (p := view_check(lane, r)):
                     bad.append(p)
                 bad += tree_problems(r)
+                # An answer that was written is never dropped by asking for the next question, by any route.
+                if isinstance(note, dict) and "answered" in note:
+                    at = (r["app"].get("phase"), r["app"].get("asked"))
+                    if at[0] not in ("sure", "busy", "grading") or (at[0] != "busy" and at[1] != note["asked"]):
+                        bad.append(f"the answer written for {note['asked']} was not handed in by {note['by']}: the app is at {at}")
+                for e in r.get("log", [])[len(prev.get("log", [])):]:
+                    if "What you had written" in e:
+                        bad.append(f"something written was set aside ungraded: {e[:160]}")
                 if isinstance(note, dict) and "typed" in note:
                     typed = note["typed"]
                     probe = r.get("editors", {}).get(typed["editor"], {})

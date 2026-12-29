@@ -23,7 +23,7 @@ use forge_core::safe::write_atomic;
 
 /// name, arguments, what it does. Shown by /help, the palette and the slash menu.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("/next", "", "Next topic of this chapter, in your order, asked a new way"),
+    ("/next", "[chapter]", "The next question: of the drill under way, or else this chapter's next topic in your order, asked a new way"),
     ("/drill", "[all | tag | chapter]", "A weighted-random topic: the more forgotten, the likelier"),
     ("/drill-code", "[all | tag | chapter]", "A drill with a small program to write and run yourself; topics not coded yet come first"),
     ("/drill goals", "[id]", "List goals, or drill one worst-first"),
@@ -39,7 +39,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/card suggest", "", "The tutor suggests a Front and a Back from the chapter text; nothing changes until you take it (`/card front`, `/card back` for one side)"),
     ("/vet", "", "Go through the cards waiting to be read and approved; Alt+v vets the card you are on"),
     ("/send", "[all]", "Send the vetted card you are on to Anki; `all` sends every vetted card"),
-    ("/anki", "[status]", "Your Anki cards: to vet, drafts, vetted, sent. `status` checks the connection and cards that keep lapsing"),
+    ("/anki", "[status | drill | sync]", "Your Anki cards: to vet, drafts, vetted, sent. `status` checks the connection and lists cards that keep lapsing in Anki; `drill` asks the topics those cards came from; `sync` has Anki sync with AnkiWeb"),
     ("/mastery", "[title]", "Editing: your topics beside the chapter text, commands below. A title starts or opens that chapter (`/edit` is the same)"),
     ("/text", "[title]", "Editing, with the cursor in the chapter text: paste or type what the topics are checked against"),
     ("/study", "", "Studying: just the answer sheet and the tutor"),
@@ -81,7 +81,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("/links", "[take|drop]", "The tutor suggests which topics build on which and which are easily confused; nothing is written until `/links take`"),
     ("/steps", "[words|take|drop]", "The tutor breaks the topic you just missed into smaller questions (questions only); `/steps take` adds them in front of it"),
     ("/fit", "[check|standard]", "Fit the schedule to your own history, kept only if it predicts you better; `check` shows how well it predicts now"),
-    ("/stop", "", "Leave what is going on: the tutor stops, an open question is set aside (also /exit, Alt+.)"),
+    ("/stop", "", "Done with a drill, a goal or a review: it ends and says how today went; a written answer is graded first (also /exit, Alt+.)"),
+    ("/clear", "", "Clear the tutor pane; the question in hand stays, and nothing recorded is touched"),
     ("/here", "", "What you can do right now, from where you are (Alt+?)"),
     ("/update", "", "Look for a newer version of the app and install it"),
     ("/help", "", "This list and the keys"),
@@ -122,28 +123,34 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
         }
     }
     let Some((cmd, arg)) = rest.split_once(' ') else { return out };
+    let typed_arg = arg.trim_start();
     let (cmd, arg) = (cmd.to_lowercase(), arg.trim_start().to_lowercase());
     // Closest first: a name that starts with what was typed, then one with a word that
     // starts with it, then one that has it anywhere, then one that has every typed word.
     let mut ranked: Vec<(u8, (String, String, String))> = Vec::new();
-    let mut offer = |word: &str, what: &str| {
+    // `done` is what is already settled before the word being typed (`/drill crypto fir`: `crypto`).
+    let mut offer_after = |done: &str, arg: &str, word: &str, what: &str| {
         let low = word.to_lowercase();
         if low == arg {
             return;
         }
-        let rank = if low.starts_with(&arg) {
+        let rank = if low.starts_with(arg) {
             0
-        } else if low.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_empty() && w.starts_with(&arg)) {
+        } else if low.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_empty() && w.starts_with(arg)) {
             1
-        } else if low.contains(&arg) {
+        } else if low.contains(arg) {
             2
         } else if arg.split_whitespace().count() > 1 && arg.split_whitespace().all(|w| low.contains(w)) {
             3
         } else {
             return;
         };
-        ranked.push((rank, (format!("/{cmd} {word}"), word.to_string(), what.to_string())));
+        let text = if done.is_empty() { format!("/{cmd} {word}") } else { format!("/{cmd} {done} {word}") };
+        if !ranked.iter().any(|(_, (t, ..)): &(u8, (String, String, String))| *t == text) {
+            ranked.push((rank, (text, word.to_string(), what.to_string())));
+        }
     };
+    let mut offer = |word: &str, what: &str| offer_after("", &arg, word, what);
     let chapters = |offer: &mut dyn FnMut(&str, &str)| {
         for slug in app.chapters() {
             offer(&app.title(&slug), "chapter");
@@ -167,21 +174,42 @@ pub fn complete(app: App, typed: &str) -> Vec<(String, String, String)> {
     };
     match cmd.as_str() {
         "open" | "mastery" => chapters(&mut offer),
-        "drill" | "drill-code" | "dump" => {
+        "drill" | "drill-code" => {
+            // Books, sections, tags, chapters, a chapter inside its book: alone, or one after another.
+            let state = app.state.peek();
+            let titled = app.titled();
+            let all = drill::targets(&state, &titled);
+            for (word, what) in &all {
+                offer(word, what);
+            }
+            drop(offer);
+            // With something already named in full, the offers are for the word after it.
+            let tokens: Vec<&str> = typed_arg.split_whitespace().collect();
+            let open_end = typed_arg.ends_with(' ');
+            let settled = (1..=tokens.len()).rev().filter(|n| *n < tokens.len() || open_end).find(|n| drill::names_in_full(&state, &titled, &tokens[..*n].join(" ")));
+            if let Some(n) = settled {
+                let done = tokens[..n].join(" ");
+                let rest = tokens[n..].join(" ").to_lowercase();
+                for (word, what) in all.iter().filter(|(w, _)| !w.eq_ignore_ascii_case(&done) && w != "all") {
+                    offer_after(&done, &rest, word, what);
+                }
+            }
+        }
+        "dump" => {
             offer("all", "every chapter");
             tags(&mut offer);
             chapters(&mut offer);
         }
         "tag" => tags(&mut offer),
-        "card" => [("suggest", "the tutor suggests a Front and a Back"), ("front", "the tutor suggests a Front"), ("back", "the tutor suggests a Back")].iter().for_each(|(w, d)| offer(w, d)),
+        "card" => [("suggest", "the tutor suggests a Front and a Back"), ("front", "the tutor suggests a Front"), ("back", "the tutor suggests a Back"), ("review", "the tutor says what is good and weak about the card as it stands")].iter().for_each(|(w, d)| offer(w, d)),
         "send" => offer("all", "every vetted card"),
-        "anki" => offer("status", "connection and cards that keep lapsing"),
+        "anki" => [("status", "connection and cards that keep lapsing"), ("drill", "ask the topics whose cards keep lapsing in Anki"), ("sync", "have Anki sync with AnkiWeb")].iter().for_each(|(w, d)| offer(w, d)),
         "excerpt" => offer("edit", "change the chapter text"),
         "paste" => [("replace", "put the clipboard in place of the text that is there"), ("add", "put the clipboard after the text that is there")].iter().for_each(|(w, d)| offer(w, d)),
         "key" => offer("clear", "remove the stored key"),
         "links" | "steps" => [("take", "write what the tutor suggested into the topics"), ("drop", "forget what the tutor suggested")].iter().for_each(|(w, d)| offer(w, d)),
         "fit" => [("check", "how well the schedule predicts you now"), ("standard", "go back to the standard schedule")].iter().for_each(|(w, d)| offer(w, d)),
-        "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "model", "deck", "theme", "auto-sync", "auto-update"].iter().for_each(|w| offer(w, "setting")),
+        "set" => ["retention", "pass-days", "span-days", "partial-is-lapse", "spread", "model", "deck", "theme", "auto-sync", "auto-update"].iter().for_each(|w| offer(w, "setting")),
         _ => {}
     }
     ranked.sort_by_key(|(rank, _)| *rank);
@@ -263,6 +291,10 @@ async fn set_aside(app: App) {
         Phase::Idle | Phase::Busy | Phase::AwaitKey => return,
         Phase::Grading(p) => match p.suggested {
             Some(g) => {
+                // Something else was asked for: no follow-up to this answer is put in its way.
+                let mut plain = p;
+                plain.follow_up.clear();
+                app.set_phase(Phase::Grading(plain));
                 apply_grade(app, g);
                 app.note(&format!("The answer in hand was graded **{}**, as the tutor suggested. `/undo` takes that back.", g.word()));
                 return;
@@ -432,6 +464,9 @@ async fn ask_card(app: App, key: String, mode: &str, form: &str) {
     if *app.side.peek() == Some(Pane::Excerpt) {
         app.close_side();
     }
+    // A new question owes nothing to how the last one was handed in.
+    let mut then_next = app.then_next;
+    then_next.set(false);
     let code = form == "code";
     // In a coded drill the writing of code is the point, so the tutor still asks and reviews in words.
     let build = !code && (card.kind == "outcome" || mastery::is_build(&card.item));
@@ -600,6 +635,20 @@ pub async fn confidence(app: App, value: Option<u8>) {
         pending.suggested = Some(Grade::Partial);
         app.note(&format!("Right, but it took {} against your usual {}: Hard is suggested, so it comes back sooner. Your call.", clock(pending.seconds), clock(usual)));
     }
+    if pending.feedback.is_empty() && !pending.answer.is_empty() {
+        check_note(app, &q);
+    }
+    if let Some(g) = pending.suggested {
+        // How it went, in one line that cannot be missed, under the feedback it sums up.
+        let how = match g {
+            Grade::Fail => "it missed the mark",
+            Grade::Partial => "partly there",
+            Grade::Pass => "right",
+            Grade::Easy => "right, and with ease",
+        };
+        app.note(&format!("**The tutor's verdict: {}** · {how}. Enter accepts it; `1`-`4` gives your own.", g.word()));
+        app.say(&format!("The tutor's verdict: {} · Enter accepts it · 1-4 gives your own", g.word()));
+    }
     if pending.suggested.is_none() {
         app.say(&match slow {
             Some(usual) => format!("Your call: 1 Again · 2 Hard · 3 Good · 4 Easy · {} against your usual {}, so Hard if it was right", clock(pending.seconds), clock(usual)),
@@ -609,10 +658,27 @@ pub async fn confidence(app: App, value: Option<u8>) {
     app.set_phase(Phase::Grading(pending));
 }
 
+/// No tutor checked the answer: put the part of the chapter's own text that
+/// bears on the question beside it, so the learner can see how it went.
+fn check_note(app: App, q: &Question) {
+    let Some(card) = app.state.peek().cards.get(&q.key).cloned() else { return };
+    if q.form == "code" || card.kind != "drill" || mastery::is_build(&card.item) {
+        return;
+    }
+    let text = std::fs::read_to_string(app.ws.peek().excerpt(&card.chapter)).unwrap_or_default();
+    match drill::passage(&text, &card.item) {
+        Some(found) => app.note(&format!(
+            "No tutor checked this one, so check it yourself. From your text:\n\n{}\n\nDid your answer say that? Then grade it: `1` missed it · `2` partly · `3` got it · `4` easily.",
+            found.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
+        )),
+        None => app.note("No tutor checked this one, so check it yourself: `Alt+4` opens the chapter's text. Then grade it: `1` missed it · `2` partly · `3` got it · `4` easily."),
+    }
+}
+
 fn due_text(card: &Card) -> String {
     let now = Utc::now();
     match card.due {
-        Some(due) if card.step => format!("back in {} min", (due - now).num_minutes().max(1)),
+        Some(due) if card.step => format!("back in {} min", ((due - now).num_seconds() + 59).div_euclid(60).max(1)),
         Some(due) => {
             let days = (local_date(due) - local_date(now)).num_days();
             match days {
@@ -625,9 +691,54 @@ fn due_text(card: &Card) -> String {
     }
 }
 
+/// The next question follows by itself when the learner had asked for it with an answer still in hand.
+fn go_on(app: App) {
+    let mut then_next = app.then_next;
+    if !std::mem::take(&mut *then_next.write()) {
+        return;
+    }
+    let last = app.last_cmd.peek().clone();
+    if !last.is_empty() {
+        run_quiet(app, last);
+    }
+}
+
+/// The run of questions is over: Enter no longer goes on with it, and how today went is said.
+fn end_run(app: App) {
+    let mut last = app.last_cmd;
+    last.set(String::new());
+    let mut then_next = app.then_next;
+    then_next.set(false);
+    let mut said = app.drill_said;
+    said.set(String::new());
+    let (answered, right) = drill::tally(&app.state.peek(), Utc::now());
+    if answered > 0 {
+        app.note(&format!("**Stopped.** Today: {right} of {answered} answer{} right.{}", if answered == 1 { "" } else { "s" }, retention_line(app)));
+    }
+}
+
+/// Measured retention beside its target, once there is enough to measure.
+fn retention_line(app: App) -> String {
+    let t = {
+        let log = app.log.peek();
+        let state = app.state.peek();
+        forge_core::today::compute(&log.events, &state, &app.sched(), app.rule(), Utc::now())
+    };
+    t.true_retention.map_or_else(
+        || format!(" Retention target {:.0}%.", t.desired_retention * 100.0),
+        |r| format!(" Retention measured over the last 30 days: {:.0}% against a target of {:.0}%.", r * 100.0, t.desired_retention * 100.0),
+    )
+}
+
 /// The learner's key is the grade of record.
 pub fn apply_grade(app: App, grade: Grade) {
     let Phase::Grading(p) = app.phase.peek().clone() else { return };
+    // What the schedule expected of this answer, when it has come back after a day or more.
+    let expected = {
+        let state = app.state.peek();
+        let now = Utc::now();
+        state.cards.get(&p.q.key).filter(|c| !c.step && c.last_review.is_some_and(|at| local_date(at) < local_date(now))).and_then(|c| app.sched().recall(c, now))
+    };
     let self_reported = p.q.self_graded || p.suggested.is_none();
     let id = app.record(Event::Review(Review {
         key: p.q.key.clone(),
@@ -677,6 +788,13 @@ pub fn apply_grade(app: App, grade: Grade) {
     if p.suggested.is_some_and(|s| s != grade) {
         let _ = write!(line, " · tutor suggested {}", p.suggested.map_or_default(Grade::label));
     }
+    if let Some(r) = expected {
+        let _ = write!(line, " · recall was forecast at {:.0}%", r * 100.0);
+    }
+    let (answered, right) = drill::tally(&state, Utc::now());
+    if answered > 0 {
+        let _ = write!(line, " · today {right} of {answered} right");
+    }
     drop(state);
     app.push(Kind::Grade(grade), "", &line);
     if grade.is_pass() && !p.follow_up.is_empty() {
@@ -690,6 +808,9 @@ pub fn apply_grade(app: App, grade: Grade) {
         app.say(if grade == Grade::Fail && app.api_key.peek().is_some() { "Enter: next question · /steps breaks this one into smaller questions · /undo takes the grade back" } else { "Enter: next question · /undo takes the grade back" });
     }
     app.focus(Pane::Tutor);
+    if matches!(&*app.phase.peek(), Phase::Idle) {
+        go_on(app);
+    }
 }
 
 /// Take back the grade just given, as if the answer had not been graded yet:
@@ -752,6 +873,7 @@ async fn elaborate(app: App, text: String) {
     }));
     app.set_phase(Phase::Idle);
     app.say("Enter: next question");
+    go_on(app);
 }
 
 fn chapter_or_none(app: App) -> bool {
@@ -808,42 +930,88 @@ fn resolve_scope(app: App, arg: &str) -> Option<Scope> {
     if arg.is_empty() {
         return Some(app.chapter.peek().clone().map_or(Scope::All, Scope::Chapter));
     }
-    if arg.eq_ignore_ascii_case("all") {
-        return Some(Scope::All);
+    let found = drill::resolve(&app.state.peek(), &app.titled(), arg);
+    match found {
+        Ok(scope) => Some(scope),
+        Err(piece) => {
+            app.note(&format!("`{piece}` is not a chapter, a book or a tag. Tab after `/drill ` lists what can be drilled; several can be named side by side."));
+            None
+        }
     }
-    let chapters = app.chapters();
-    if let Some(c) = chapters.iter().find(|c| c.as_str() == arg) {
-        return Some(Scope::Chapter(c.clone()));
+}
+
+/// A scope as the learner knows it: a chapter by its title.
+fn scope_name(app: App, scope: &Scope) -> String {
+    match scope {
+        Scope::Chapter(c) => format!("**{}**", app.title(c)),
+        Scope::Many(all) => all.iter().map(|s| scope_name(app, s)).collect::<Vec<_>>().join(" + "),
+        other => other.label(),
     }
-    let tag = arg.trim_start_matches('#');
-    if app.state.peek().live_cards().any(|c| forge_core::state::tag_matches(&c.tags, tag)) {
-        return Some(Scope::Tag(tag.to_string()));
-    }
-    let partial: Vec<&String> = chapters.iter().filter(|c| c.contains(&arg.to_lowercase())).collect();
-    if partial.len() == 1 {
-        return Some(Scope::Chapter(partial[0].clone()));
-    }
-    app.note(&format!("`{arg}` is not a chapter or a tag. `/chapters` and `/tags` list them."));
-    None
+}
+
+/// How a topic stands after today's answer: `Good · next tomorrow`.
+fn standing(card: &Card) -> String {
+    let today = local_date(Utc::now());
+    let last = card.history.iter().rev().find(|p| local_date(p.at) == today);
+    last.map_or_else(|| due_text(card), |p| format!("{} · {}", p.grade.word(), due_text(card)))
 }
 
 async fn cmd_drill(app: App, arg: &str) {
+    // Plain `/drill` is the chapter that is open and nothing else; `/drill all`, a tag or a chapter's name widens it.
     let Some(scope) = resolve_scope(app, arg) else { return };
+    let now = Utc::now();
+    let mut said = app.drill_said;
+    let (spent, lone, progress) = {
+        let state = app.state.peek();
+        let can = drill::askable(&state, &scope, now);
+        (drill::spent(&state, &scope, now), (can.len() == 1).then(|| can[0].clone()), drill::progress(&state, &scope, now))
+    };
+    if spent {
+        let name = scope_name(app, &scope);
+        let tally = format!("{} of {} right", progress.right, progress.total);
+        if let Some(card) = lone {
+            // One topic, answered: asking it straight away again teaches nothing.
+            let short: String = card.item.lines().next().unwrap_or_default().chars().take(90).collect();
+            let again = if card.step { " It is asked again when that wait is over." } else { "" };
+            app.note(&format!(
+                "*{short}* is the only topic in {name}, and it is answered for today: {}.{again} There is nothing else to ask here. `/drill all` mixes every chapter, `/drill <tag>` a subject; more bullets in Topics (`Alt+1`) give this chapter more to ask.{}",
+                standing(&card),
+                retention_line(app)
+            ));
+            return;
+        } else if *said.peek() != name {
+            app.note(&format!(
+                "That is every topic in {name} for today: {tally}. Enter goes round them again, what was right today the least often; `/drill all` mixes every chapter.{}",
+                retention_line(app)
+            ));
+            said.set(name);
+            return;
+        }
+    } else if !said.peek().is_empty() {
+        said.set(String::new());
+    }
     let picked = {
         let state = app.state.peek();
         let recent = app.recent.peek();
-        drill::pick(&state, &app.sched(), &scope, Utc::now(), &recent, drill::roll()).map(|c| c.key.clone())
+        drill::pick(&state, &app.sched(), &scope, now, &recent, drill::roll()).map(|c| c.key.clone())
     };
-    match picked {
-        Some(key) => {
-            let mut mixed = app.mixed;
-            mixed.set(spans_chapters(app, &scope));
-            ask_card(app, key, "drill", "recall").await;
-        }
-        None => match waiting_note(app, &scope) {
-            Some(why) => app.note(&why),
-            None => nothing_to_ask(app, &scope.label()),
-        },
+    if let Some(key) = picked {
+        let mut mixed = app.mixed;
+        mixed.set(spans_chapters(app, &scope));
+        return ask_card(app, key, "drill", "recall").await;
+    }
+    // Nothing was asked, so no drill is under way for Enter or /next to carry on.
+    let mut last = app.last_cmd;
+    last.set(String::new());
+    // A chapter still being written says that, not "no topics".
+    // (One with no text yet says that first: it is the nearer reason.)
+    let in_progress = matches!(&scope, Scope::Chapter(c) if app.is_wip(c) && app.ws.peek().has_text(c));
+    if let Some(why) = waiting_note(app, &scope) {
+        app.note(&why);
+    } else if in_progress {
+        app.note("This chapter is work in progress, so its topics are not asked yet. `/done` puts them into rotation.");
+    } else {
+        nothing_to_ask(app, &scope_name(app, &scope));
     }
 }
 
@@ -933,13 +1101,14 @@ async fn cmd_review(app: App) {
             .or_else(|| due.first())
             .map(|c| (c.key.clone(), due.len()))
     };
-    match picked {
-        Some((key, left)) => {
-            app.say(&format!("{left} due"));
-            ask_card(app, key, "review", "recall").await;
-        }
-        None => app.note("Nothing is due. `/drill all` practises anyway; `/next` continues this chapter."),
+    if let Some((key, left)) = picked {
+        app.say(&format!("{left} due"));
+        return ask_card(app, key, "review", "recall").await;
     }
+    // The review is over: `/next` is the chapter's own again.
+    let mut last = app.last_cmd;
+    last.set(String::new());
+    app.note("Nothing is due. `/drill all` practises anyway; `/next` continues this chapter.");
 }
 
 fn goal_list(app: App) -> Vec<goals::DrillGoal> {
@@ -1137,6 +1306,9 @@ pub async fn open_chapter(app: App, slug: &str) -> bool {
     if old.as_deref() == Some(slug) {
         return true;
     }
+    // Another chapter: the drill that was under way in the last one is not what Enter or /next means here.
+    let mut last = app.last_cmd;
+    last.set(String::new());
     // The excerpt editor exists only while its pane is open in edit mode.
     let excerpt_open = *app.excerpt_edit.peek() && *app.side.peek() == Some(Pane::Excerpt);
     for (ed, what) in [(app.ed_left, "topics"), (app.ed_excerpt, "excerpt")] {
@@ -1310,7 +1482,7 @@ async fn cmd_status(app: App, wip: bool) {
     }
     let changed = app.sync_mastery(&chapter);
     let n = app.state.peek().live_cards().filter(|c| c.chapter == chapter && c.kind == "drill").count();
-    app.say(&changed.map_or_else(|| format!("Finished · {n} topics in rotation"), |summary| format!("Finished · {n} topics in rotation · {}", summary.trim_start_matches("Topics: "))));
+    app.say(&changed.map_or_else(|| format!("Finished · {n} topic{} in rotation", if n == 1 { "" } else { "s" }), |summary| format!("Finished · {n} topic{} in rotation · {}", if n == 1 { "" } else { "s" }, summary.trim_start_matches("Topics: "))));
     if let Some(advice) = method_advice(app, &chapter) {
         app.note(&advice);
     }
@@ -2442,6 +2614,7 @@ async fn cmd_vet(app: App, arg: &str) {
     let card = all[i].clone();
     if !reject {
         match card.state() {
+            CardState::Draft if card.front.contains("{{c") => return app.say("Not vetted: the gap is not complete · write it as {{c1::the word}}, or give the card a Back"),
             CardState::Draft => return app.say("Not vetted: the card needs a Front and a Back"),
             CardState::Sent if card.sent_as.is_some() => return app.say("Already in Anki as it stands"),
             CardState::Vetted => return app.say("Already vetted · Alt+Enter sends it"),
@@ -2504,6 +2677,42 @@ fn card_context(app: App, card: &cards::Card, question: &str) -> Context {
     }
 }
 
+/// What the learner last wrote when asked this topic: the tutor words a card from it.
+fn own_answer(app: App, key: Option<&str>) -> String {
+    let Some(key) = key else { return String::new() };
+    let log = app.log.peek();
+    log.events
+        .iter()
+        .rev()
+        .find_map(|e| match &e.event {
+            Event::Review(r) if r.key == key && !r.imported && !r.elaboration && r.amends.is_none() && !r.answer.trim().is_empty() => Some(r.answer.chars().take(1200).collect()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The tutor's view of the card as it stands, in words: one step of building a card together.
+async fn review_card(app: App) {
+    let text = cards_now(app).await;
+    let all = cards::parse(&text);
+    let Some(i) = current_card(app, &all) else {
+        return app.note("No card here. `/card` starts one from the topic you are on.");
+    };
+    let card = all[i].clone();
+    if card.front.trim().is_empty() {
+        return app.note("Write the Front first, or let the tutor propose one with `/card suggest`.");
+    }
+    let Some(tutor) = app.tutor() else {
+        return app.note("A review of the card needs the tutor (`/key`). The list of the card's problems beside it needs nothing.");
+    };
+    let ctx = card_context(app, &card, card.front.trim());
+    let (tx, rx) = unbounded_channel();
+    if let Err(e) = stream(app, Kind::Tutor, "card", tutor.review_card(&ctx, card.front.trim(), card.back.trim(), &tx), rx).await {
+        return app.error(&explain(&e));
+    }
+    app.say("Change the card and /card review again · /card suggest proposes wording · Alt+v vets it · /send sends it");
+}
+
 /// Ask the tutor for a Front, a Back or both. The suggestion is shown beside
 /// the card; nothing of it is in the card until the learner takes it.
 async fn suggest_card(app: App, which: &str) {
@@ -2532,7 +2741,8 @@ async fn suggest_card(app: App, which: &str) {
     };
     let ctx = card_context(app, &card, question);
     app.say("asking the tutor…");
-    match tutor.suggest_card(&ctx, question, back, want_front, want_back, "").await {
+    let answered = own_answer(app, card.source.as_deref());
+    match tutor.suggest_card(&ctx, question, back, want_front, want_back, &answered).await {
         Ok(s) => {
             if want_back && !s.covered {
                 app.note(if ctx.excerpt.is_empty() {
@@ -2644,6 +2854,7 @@ async fn card_topic(app: App, words: &str) -> Result<(Option<Card>, String, Vec<
 async fn cmd_card(app: App, arg: &str) {
     match arg.trim() {
         "suggest" | "front" | "back" => return suggest_card(app, arg.trim()).await,
+        "review" | "check" | "edit" => return review_card(app).await,
         "take" => return take_suggestion(app, true).await,
         "drop" => return take_suggestion(app, false).await,
         _ => {}
@@ -2653,7 +2864,10 @@ async fn cmd_card(app: App, arg: &str) {
         Err(why) => return app.note(&why),
     };
     // Deck and tags are stated for every new card, so it never inherits those of the card above it.
-    let mut block = format!("\n---\n\nDeck: \nTags: {}\n", tags.join(", "));
+    // The deck is the chapter's book and section under the root deck, there to be changed.
+    let of = card.as_ref().map(|c| c.chapter.clone()).or_else(|| app.chapter.peek().clone()).unwrap_or_default();
+    let deck = forge_core::anki::deck_for(&app.cfg.peek().anki_deck, app.state.peek().place_of(&of));
+    let mut block = format!("\n---\n\nDeck: {deck}\nTags: {}\n", tags.join(", "));
     if let Some(card) = &card {
         let _ = writeln!(block, "Source: {}", card.key);
     }
@@ -2741,20 +2955,25 @@ pub async fn send_card(app: App, arg: &str) {
                 continue;
             }
         }
-        match anki.send(&card, &cfg.anki_deck, &cfg.anki_note_type, !duplicate, &claimed).await {
+        // With no deck written on it, a card goes to the deck of the chapter it was made from.
+        let home = card.source.as_deref().and_then(|s| s.split_once('/')).map_or_else(|| cfg.anki_deck.clone(), |(chapter, _)| forge_core::anki::deck_for(&cfg.anki_deck, app.state.peek().place_of(chapter)));
+        match anki.send(&card, &home, &cfg.anki_note_type, !duplicate, &claimed).await {
             Ok(sent) => {
                 let note_id = sent.id();
                 text = cards::stamp_note_id(&text, &card, note_id);
                 if matches!(sent, forge_core::anki::Sent::Updated(_)) {
                     updated += 1;
                 } else {
+                    if let forge_core::anki::Sent::Remade { old, .. } = sent {
+                        app.note(&format!("This card changed kind (a sentence with gaps, or no longer one), and Anki cannot change the kind of a note. It was added as a new note; the old one ({old}) is still in Anki for you to delete there."));
+                    }
                     if matches!(sent, forge_core::anki::Sent::Adopted(_)) {
                         app.note("Anki already had this card from an earlier send that was cut short. It was brought up to date there, not added twice.");
                     }
                     added += 1;
                     app.record(Event::AnkiSent {
                         note_id,
-                        deck: if card.deck.is_empty() { cfg.anki_deck.clone() } else { card.deck.clone() },
+                        deck: if card.deck.is_empty() { home.clone() } else { card.deck.clone() },
                         front: card.front.chars().take(120).collect(),
                         card_key: card.source.clone(),
                     });
@@ -2786,6 +3005,10 @@ pub async fn send_card(app: App, arg: &str) {
     if let Some(e) = failed {
         let _ = write!(said, " · Anki refused a card: {e}");
     }
+    // What was sent goes on to AnkiWeb, so it is on the phone too. Anki does that itself; it is only asked to.
+    if added + updated > 0 && anki.sync().await.is_ok() {
+        said.push_str(" · Anki asked to sync");
+    }
     app.say(&said);
 }
 
@@ -2795,6 +3018,44 @@ fn open_cards(app: App) {
     list.set(true);
     vetting.set(false);
     app.focus(Pane::Cards);
+}
+
+/// What keeps being forgotten in Anki is asked here again: the topics those cards were made from.
+/// Anki is only read; nothing in it changes.
+async fn cmd_anki_drill(app: App) {
+    let anki = Anki::new(&app.cfg.peek().anki_url);
+    let flags = match anki.flags().await {
+        Ok(flags) => flags,
+        Err(e) => return app.note(&format!("Anki could not be read ({e:#}). Open Anki with the **AnkiConnect** add-on; `/anki status` checks the connection.")),
+    };
+    let keys: Vec<String> = {
+        let state = app.state.peek();
+        let mut keys: Vec<String> = flags.iter().filter_map(|f| f.source.clone()).filter(|k| state.cards.get(k).is_some_and(|c| !c.retired)).collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    };
+    if keys.is_empty() {
+        let mut last = app.last_cmd;
+        last.set(String::new());
+        return app.note(if flags.is_empty() { "No card of yours has lapsed twice or more in Anki: nothing to ask from there." } else { "The cards that keep lapsing in Anki were not made from a topic here, so there is no topic to ask. `/anki status` lists them: rewrite or split them." });
+    }
+    let scope = Scope::Keys(keys.clone());
+    let now = Utc::now();
+    let picked = {
+        let state = app.state.peek();
+        // What was right today has had its turn; the rest, most forgotten first.
+        drill::pick_where(&state, &app.sched(), &scope, now, &app.recent.peek(), drill::roll(), |c| !drill::settled(c, now)).map(|c| c.key.clone())
+    };
+    if let Some(key) = picked {
+        let mut mixed = app.mixed;
+        mixed.set(spans_chapters(app, &scope));
+        ask_card(app, key, "drill", "recall").await;
+    } else {
+        let mut last = app.last_cmd;
+        last.set(String::new());
+        app.note(&format!("Every topic behind a card that keeps lapsing in Anki ({}) is answered for today.", keys.len()));
+    }
 }
 
 async fn cmd_anki(app: App) {
@@ -2812,6 +3073,9 @@ async fn cmd_anki(app: App) {
             let mut md = String::from("**Cards that keep lapsing in Anki** (rewrite or split them, or drill the topic here)\n\n");
             for f in flags.iter().take(20) {
                 let _ = writeln!(md, "- {} lapses · {}{}", f.lapses, f.front, f.source.as_ref().map_or_default(|s| format!(" · `{s}`")));
+            }
+            if flags.iter().any(|f| f.source.is_some()) {
+                md.push_str("\n`/anki drill` asks the topics these cards came from.");
             }
             app.note(&md);
         }
@@ -2977,8 +3241,8 @@ fn cmd_set(app: App, arg: &str) {
     let result: Result<(), String> = match name {
         "" => {
             app.note(&format!(
-                "**Settings** (`/set <name> <value>`)\n\n- `retention` {} (target recall when a topic comes due)\n- `pass-days` {} (unaided pass-days that prove a topic)\n- `span-days` {} (days those passes must span)\n- `partial-is-lapse` {} (a partial sends the topic back to today)\n- `model` {}\n- `deck` {}\n- `theme` {}\n- `auto-sync` {}\n- `auto-update` {} (a newer version of the app is installed for the next start)",
-                cfg.desired_retention, cfg.mastery_pass_days, cfg.mastery_span_days, cfg.partial_is_lapse, cfg.model, cfg.anki_deck, cfg.theme, cfg.auto_sync, cfg.auto_update
+                "**Settings** (`/set <name> <value>`)\n\n- `retention` {} (target recall when a topic comes due)\n- `pass-days` {} (unaided pass-days that prove a topic)\n- `span-days` {} (days those passes must span)\n- `partial-is-lapse` {} (a partial sends the topic back to today)\n- `spread` {} (waits of three days or more land a few days either way, so topics learned together do not all return on one day)\n- `model` {}\n- `deck` {}\n- `theme` {}\n- `auto-sync` {}\n- `auto-update` {} (a newer version of the app is installed for the next start)",
+                cfg.desired_retention, cfg.mastery_pass_days, cfg.mastery_span_days, cfg.partial_is_lapse, cfg.spread_intervals, cfg.model, cfg.anki_deck, cfg.theme, cfg.auto_sync, cfg.auto_update
             ));
             return;
         }
@@ -2986,6 +3250,7 @@ fn cmd_set(app: App, arg: &str) {
         "pass-days" => value.parse::<usize>().ok().filter(|n| (1..=10).contains(n)).map(|n| cfg.mastery_pass_days = n as _).ok_or_else(|| "a whole number from 1 to 10".into()),
         "span-days" => value.parse::<i64>().ok().filter(|n| (0..=90).contains(n)).map(|n| cfg.mastery_span_days = n as _).ok_or_else(|| "a whole number from 0 to 90".into()),
         "partial-is-lapse" => value.parse::<bool>().map(|b| cfg.partial_is_lapse = b).map_err(|_| "true or false".into()),
+        "spread" => value.parse::<bool>().map(|b| cfg.spread_intervals = b).map_err(|_| "true or false".into()),
         "auto-sync" => value.parse::<bool>().map(|b| cfg.auto_sync = b).map_err(|_| "true or false".into()),
         "auto-update" => value.parse::<bool>().map(|b| cfg.auto_update = b).map_err(|_| "true or false".into()),
         "model" if !value.is_empty() => {
@@ -3432,6 +3697,8 @@ pub async fn run_command(app: App, input: String, echo: bool) {
                 None => app.say("Your call: 1 Again · 2 Hard · 3 Good · 4 Easy"),
             },
             Phase::GoalDraft { .. } => save_goal(app),
+            // Enter with an answer on the sheet hands it in; with none, it says how.
+            Phase::Awaiting(_) if !answer::parse(&read_sheet(app).await).answer.is_empty() => submit(app).await,
             Phase::Awaiting(_) | Phase::Dumping { .. } => app.say("Alt+Enter submits the sheet"),
             Phase::Idle => {
                 let last = app.last_cmd.peek().clone();
@@ -3461,6 +3728,12 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             app.push(Kind::User, "", &input);
         }
         if let Phase::Elaborating(_) = phase { elaborate(app, input).await } else {
+            // Written here and not on the sheet, it is still the answer: a line ending in a
+            // question mark is a question for the tutor, anything else is handed in.
+            if matches!(phase, Phase::Awaiting(_)) && !input.trim_end().ends_with('?') && answer::parse(&read_sheet(app).await).answer.is_empty() {
+                write_sheet(app, &input).await;
+                return submit(app).await;
+            }
             let Some(tutor) = app.tutor() else {
                 app.note("The tutor needs an API key: `/key`. Commands start with `/`; `/help` lists them.");
                 return;
@@ -3484,20 +3757,28 @@ pub async fn run_command(app: App, input: String, echo: bool) {
     // Vim's `:q!` arrives with its bang; here it means the same as without.
     let cmd = cmd.to_lowercase().trim_end_matches('!').to_string();
 
+    // With a drill or a review under way, `/next` is its next question; `/next chapter` is this chapter's topics in order.
+    if cmd == "/next" {
+        let last = app.last_cmd.peek().clone();
+        if arg.is_empty() && (last.starts_with("/drill") || last.starts_with("/review") || last == "/anki drill") {
+            return Box::pin(run_command(app, last, false)).await;
+        }
+    }
     // Asking for another way of studying leaves the one in hand.
-    let starts_question = matches!(cmd.as_str(), "/next" | "/drill" | "/drill-code" | "/review" | "/dump" | "/retrieval-practice" | "/drill-goals");
+    let starts_question = matches!(cmd.as_str(), "/next" | "/drill" | "/drill-code" | "/review" | "/dump" | "/retrieval-practice" | "/drill-goals") || (cmd == "/anki" && arg == "drill");
     if starts_question {
         let current = app.chapter.peek().clone();
+        // Why this chapter cannot be asked from, if it cannot: said once the answer in hand is seen to.
+        let mut refused = None;
         if let Some(c) = current {
             for ed in app.editors() {
                 ed.autosave().await;
             }
             app.refresh_text();
             if !app.ws.peek().has_text(&c) && matches!(cmd.as_str(), "/next" | "/dump" | "/retrieval-practice") {
-                return app.note("This chapter has no text yet, so its topics cannot be checked and are not asked. `/text` adds it: paste the chapter beside your topics.");
-            }
-            if app.is_wip(&c) && cmd == "/next" {
-                return app.note("This chapter is work in progress, so its topics are not asked yet. `/done` puts them into rotation.");
+                refused = Some("This chapter has no text yet, so its topics cannot be checked and are not asked. `/text` adds it: paste the chapter beside your topics.");
+            } else if app.is_wip(&c) && cmd == "/next" {
+                refused = Some("This chapter is work in progress, so its topics are not asked yet. `/done` puts them into rotation.");
             }
             app.sync_mastery(&c);
         }
@@ -3505,13 +3786,61 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         if phase == Phase::Busy {
             return app.say("The tutor is still working (Alt+. stops it)");
         }
-        set_aside(app).await;
         let mut last = app.last_cmd;
-        last.set(if matches!(cmd.as_str(), "/dump" | "/retrieval-practice") || (arg.starts_with("goals") && !goal_list(app).iter().any(|g| arg.ends_with(&g.id))) {
+        let keep = if matches!(cmd.as_str(), "/dump" | "/retrieval-practice") || (arg.starts_with("goals") && !goal_list(app).iter().any(|g| arg.ends_with(&g.id))) {
             String::new()
         } else {
             input.clone()
-        });
+        };
+        // An answer that is written is never dropped for the next question: it is handed in and
+        // graded first, and Enter then goes on with what was asked for.
+        let mut then_next = app.then_next;
+        then_next.set(false);
+        let stage = match &phase {
+            Phase::Awaiting(q) => {
+                let written = !answer::parse(&read_sheet(app).await).answer.is_empty();
+                // With nothing written and nothing else to ask, the question stays instead of coming straight back.
+                let scope = match cmd.as_str() {
+                    "/next" => app.chapter.peek().clone().map(Scope::Chapter),
+                    "/drill" if arg.is_empty() => resolve_scope(app, arg),
+                    "/drill" => drill::resolve(&app.state.peek(), &app.titled(), arg).ok(),
+                    _ => None,
+                };
+                let only = scope.is_some_and(|scope| drill::only_choice(&app.state.peek(), &scope, Utc::now(), &q.key));
+                drill::Stage::Open { written, only }
+            }
+            // A brain dump that was written is checked, like any answer.
+            Phase::Dumping { .. } => drill::Stage::Open { written: !answer::parse(&read_sheet(app).await).answer.is_empty(), only: false },
+            Phase::Confidence(..) | Phase::DumpPredict { .. } => drill::Stage::Sure,
+            Phase::Grading(p) => drill::Stage::Read { suggested: p.suggested.is_some() },
+            _ => drill::Stage::Other,
+        };
+        let dump = matches!(phase, Phase::Dumping { .. } | Phase::DumpPredict { .. });
+        // An answer that is written is never dropped for the next question: it is handed in and
+        // graded first, and the question asked for follows its grade.
+        let step = drill::on_next(stage);
+        if !matches!(step, drill::Step::SetAside | drill::Step::Accept) {
+            last.set(keep);
+            then_next.set(step.keeps_the_answer() && !dump);
+            return match step {
+                drill::Step::HandIn => {
+                    app.note(if dump { "What you wrote is handed in first, to be checked." } else { "Your answer is handed in first. The next question follows its grade." });
+                    submit(app).await;
+                }
+                drill::Step::Feedback if dump => check_dump(app, None).await,
+                drill::Step::Feedback => confidence(app, None).await,
+                drill::Step::GradeFirst => app.say("Grade your answer first: 1 Again · 2 Hard · 3 Good · 4 Easy · /skip leaves it ungraded"),
+                _ => {
+                    app.focus(Pane::Answer);
+                    app.say("This is the only topic to ask here, so it stays open · write the answer, Alt+Enter hands it in · /skip drops it");
+                }
+            };
+        }
+        if let Some(why) = refused {
+            return app.note(why);
+        }
+        set_aside(app).await;
+        last.set(keep);
     }
 
     match cmd.as_str() {
@@ -3559,13 +3888,14 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         }
         "/undo" => undo_grade(app),
         "/skip" => match phase {
-            Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Dumping { .. } | Phase::DumpPredict { .. } => {
+            Phase::Awaiting(_) | Phase::Confidence(..) | Phase::Grading(_) | Phase::Dumping { .. } | Phase::DumpPredict { .. } => {
                 app.set_phase(Phase::Idle);
                 app.say("Dropped without a grade");
             }
             Phase::Elaborating(_) | Phase::GoalDraft { .. } => {
                 app.set_phase(Phase::Idle);
                 app.say("Skipped. Enter: next question");
+                go_on(app);
             }
             _ => app.say("Nothing to skip"),
         },
@@ -3583,6 +3913,14 @@ pub async fn run_command(app: App, input: String, echo: bool) {
         "/send" => send_card(app, arg).await,
         "/vet" => cmd_vet(app, arg).await,
         "/anki" if arg.trim() == "status" => cmd_anki(app).await,
+        "/anki" if arg.trim() == "drill" => cmd_anki_drill(app).await,
+        "/anki" if arg.trim() == "sync" => {
+            let anki = Anki::new(&app.cfg.peek().anki_url);
+            match anki.sync().await {
+                Ok(()) => app.say("Anki asked to sync · your cards go to AnkiWeb and your phone"),
+                Err(e) => app.note(&format!("Anki could not be asked to sync ({e:#}). Open Anki with the **AnkiConnect** add-on (code `2055492159`); `/anki status` checks the connection.")),
+            }
+        }
         "/anki" | "/cards" => open_cards(app),
         "/go" => handle_key(app, arg),
         // Vim's :q. The side pane closes; from editing, back to studying. The app itself stays.
@@ -3816,11 +4154,55 @@ pub async fn run_command(app: App, input: String, echo: bool) {
             if was == Phase::Busy {
                 stop(app);
             } else if was == Phase::Idle {
-                app.say("Nothing is open · /next, /drill, /drill-code or /review starts");
+                if app.last_cmd.peek().is_empty() {
+                    app.say("Nothing is open · /next, /drill, /drill-code or /review starts");
+                } else {
+                    end_run(app);
+                    app.say("Stopped · /next, /drill, /drill-code or /review starts another");
+                }
             } else {
-                set_aside(app).await;
-                app.say("Left · /next, /drill, /drill-code or /review starts another");
+                // Stopping does not drop a written answer either: it is graded, and that is the end of the run.
+                let stage = match &was {
+                    Phase::Awaiting(_) | Phase::Dumping { .. } => drill::Stage::Open { written: !answer::parse(&read_sheet(app).await).answer.is_empty(), only: false },
+                    Phase::Confidence(..) | Phase::DumpPredict { .. } => drill::Stage::Sure,
+                    Phase::Grading(p) => drill::Stage::Read { suggested: p.suggested.is_some() },
+                    _ => drill::Stage::Other,
+                };
+                let mut last = app.last_cmd;
+                match drill::on_next(stage) {
+                    drill::Step::HandIn => {
+                        last.set(String::new());
+                        app.note("Your answer is handed in before the drill stops: grade it and that is the end.");
+                        submit(app).await;
+                    }
+                    drill::Step::Feedback => {
+                        last.set(String::new());
+                        if matches!(was, Phase::DumpPredict { .. }) { check_dump(app, None).await } else { confidence(app, None).await }
+                    }
+                    drill::Step::GradeFirst => {
+                        last.set(String::new());
+                        app.say("Grade your answer first: 1 Again · 2 Hard · 3 Good · 4 Easy · /skip leaves it ungraded");
+                    }
+                    _ => {
+                        set_aside(app).await;
+                        end_run(app);
+                        app.say("Left · /next, /drill, /drill-code or /review starts another");
+                    }
+                }
             }
+        }
+        "/clear" => {
+            if phase == Phase::Busy {
+                return app.say("The tutor is still writing (Alt+. stops it)");
+            }
+            let mut feed = app.feed;
+            // With a question in hand, it and what was said about it stay on screen.
+            let keep = if phase == Phase::Idle { None } else { feed.peek().iter().rposition(|e| e.kind == Kind::Question) };
+            match keep {
+                Some(from) => drop(feed.write().drain(..from)),
+                None => feed.write().clear(),
+            }
+            app.say("Cleared · every answer and grade is kept");
         }
         "/here" => app.note(&here(app)),
         "/help" => {

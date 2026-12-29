@@ -283,7 +283,8 @@ proptest! {
     /// the one the FSRS-6 formulas give, and so is the chance of recall it shows.
     #[test]
     fn the_schedule_is_fsrs_6_by_its_formulas(steps in proptest::collection::vec((grade(), 1i64..200), 1..14), later in 0i64..400) {
-        let cfg = Config::default();
+        // The exact wait: the few days it is spread by are held to their own rule below.
+        let cfg = Config { spread_intervals: false, ..Config::default() };
         let s = sched(&cfg);
         let w = &cfg.fsrs_parameters;
         let number = |g: Grade| match g { Grade::Fail => 1, Grade::Partial => 2, Grade::Pass => 3, Grade::Easy => 4 };
@@ -319,5 +320,179 @@ proptest! {
                 prop_assert!(a_day_before > asked - 1e-4 && a_day_on < asked + 1e-4, "due after {wait} days: recall is {a_day_before} the day before, {on_the_day} on it, {a_day_on} after; asked for {asked}");
             }
         }
+    }
+}
+
+/// Answers to one topic, all on one day, minutes apart.
+fn one_day() -> impl Strategy<Value = Vec<(Grade, i64)>> {
+    proptest::collection::vec((grade(), 1i64..20), 1..12)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    /// One day moves a topic's schedule once. Going round a chapter again and again,
+    /// pressing Easy each time, does not push it weeks away; missing it five times in a
+    /// row does not bury it deeper than missing it once. After any history, whatever is
+    /// then answered on one day:
+    /// - once it has been right that day, more right answers change nothing;
+    /// - while it is missed, more misses change nothing but the minutes until the retry;
+    /// - a miss after it was right is a lapse and brings it back the same sitting;
+    /// - the day ends no further away than its best single answer would have put it.
+    #[test]
+    fn one_day_moves_the_schedule_once(steps in history(), today in one_day(), gap_days in 2i64..60) {
+        let s = sched(&Config::default());
+        let (mut events, last) = build(&steps);
+        // Noon of a later day, so the minutes that follow stay inside one day anywhere on Earth.
+        let noon = (last + Duration::days(gap_days)).date_naive().and_hms_opt(12, 0, 0).unwrap().and_utc();
+        let key = KEYS[0];
+        let mut at = noon;
+        let mut before = State::replay(&events, &s).cards[key].clone();
+        let mut furthest: Option<DateTime<Utc>> = None;
+        for g in [Grade::Fail, Grade::Partial, Grade::Pass, Grade::Easy] {
+            let alone = after(&s, &events, key, g, noon + Duration::minutes(1)).due.unwrap();
+            furthest = Some(furthest.map_or(alone, |f| f.max(alone)));
+        }
+        for (i, (g, gap)) in today.iter().enumerate() {
+            at += Duration::minutes(*gap);
+            events.push(review(5_000 + i, at, key, *g));
+            let now = State::replay(&events, &s).cards[key].clone();
+            let right = matches!(g, Grade::Pass | Grade::Easy);
+            if i > 0 {
+                if !before.step && before.clean_today(at) && *g != Grade::Fail {
+                    prop_assert!(now.memory == before.memory && now.due == before.due && !now.step, "right already today, and {g:?} moved it: {:?} -> {:?}", before.due, now.due);
+                }
+                if before.step && !right {
+                    prop_assert!(now.memory == before.memory && now.step, "missed already today, and {g:?} changed what is remembered");
+                }
+                if !before.step && *g == Grade::Fail {
+                    prop_assert!(now.step, "a miss after it was right must come back the same sitting");
+                }
+            }
+            if now.step {
+                prop_assert!(now.due.unwrap() - at <= Duration::minutes(30), "a retry is minutes away");
+            } else {
+                prop_assert!(now.due.unwrap() >= noon + Duration::hours(23), "anything else waits till another day");
+            }
+            let m = now.memory.unwrap();
+            prop_assert!(m.stability.is_finite() && m.stability > 0.0 && (1.0..=10.0).contains(&m.difficulty), "{m:?}");
+            before = now;
+        }
+        // However the day went, it ends no further out than one best answer would have put it (a day's grace for the hour).
+        prop_assert!(before.due.unwrap() <= furthest.unwrap() + Duration::days(1), "the day pushed it to {:?}, past {:?}", before.due, furthest);
+    }
+}
+
+#[test]
+fn easy_again_and_again_on_one_day_is_one_easy() {
+    let s = sched(&Config::default());
+    let mut events = vec![added(0, "ch/D1")];
+    events.push(review(10, t0(), "ch/D1", Grade::Easy));
+    let once = State::replay(&events, &s).cards["ch/D1"].clone();
+    for i in 1..8 {
+        events.push(review(10 + i, t0() + Duration::minutes(3 * i as i64), "ch/D1", Grade::Easy));
+    }
+    let many = State::replay(&events, &s).cards["ch/D1"].clone();
+    assert_eq!((many.memory, many.due), (once.memory, once.due));
+    assert_eq!(many.history.len(), 8, "every answer is still on record");
+}
+
+#[test]
+fn missing_it_again_and_again_on_one_day_is_one_miss() {
+    let s = sched(&Config::default());
+    let mut events = vec![added(0, "ch/D1"), review(1, t0() - Duration::days(9), "ch/D1", Grade::Pass)];
+    events.push(review(10, t0(), "ch/D1", Grade::Fail));
+    let once = State::replay(&events, &s).cards["ch/D1"].clone();
+    for i in 1..6 {
+        events.push(review(10 + i, t0() + Duration::minutes(11 * i as i64), "ch/D1", Grade::Fail));
+    }
+    let many = State::replay(&events, &s).cards["ch/D1"].clone();
+    assert_eq!(many.memory, once.memory, "the same forgetting, not five of them");
+    assert!(many.step && many.due.unwrap() > once.due.unwrap(), "the retry is counted from the last miss");
+    // Got at last: it leaves the retries and waits till tomorrow.
+    events.push(review(99, t0() + Duration::minutes(80), "ch/D1", Grade::Pass));
+    let got = State::replay(&events, &s).cards["ch/D1"].clone();
+    assert!(!got.step && got.due.unwrap() - t0() >= Duration::hours(23));
+    assert!(got.memory.unwrap().stability >= once.memory.unwrap().stability);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+    /// Longer waits are spread a few days either way, by the range Anki uses, around the exact
+    /// FSRS wait: never outside it, never past the longest wait, never touching the memory,
+    /// and the same on every replay. Waits under two and a half days are exact.
+    #[test]
+    fn a_spread_wait_stays_in_its_range_around_the_exact_one(steps in proptest::collection::vec((grade(), 1i64..120), 1..10), k in 0usize..KEYS.len(), max in 1u32..800) {
+        let exact = sched(&Config { spread_intervals: false, maximum_interval: max, ..Config::default() });
+        let spread_out = sched(&Config { maximum_interval: max, ..Config::default() });
+        let mut events = vec![added(0, KEYS[k])];
+        let mut at = t0();
+        for (i, (g, days)) in steps.iter().enumerate() {
+            at += Duration::days(*days);
+            events.push(review(1 + i, at, KEYS[k], *g));
+        }
+        let a = State::replay(&events, &exact).cards[KEYS[k]].clone();
+        let b = State::replay(&events, &spread_out).cards[KEYS[k]].clone();
+        prop_assert_eq!(a.memory, b.memory, "spreading the wait must not touch the memory");
+        prop_assert_eq!(a.step, b.step);
+        let again = State::replay(&events, &spread_out).cards[KEYS[k]].clone();
+        prop_assert_eq!(b.due, again.due, "the same history gives the same day, every time");
+        let (wait_a, wait_b) = ((a.due.unwrap() - at).num_days(), (b.due.unwrap() - at).num_days());
+        if a.step {
+            prop_assert_eq!(a.due, b.due);
+        } else if wait_a < 3 || i64::from(max) < 3 {
+            prop_assert!((wait_a - wait_b).abs() <= 1 && wait_b >= 1, "a short wait of {wait_a} became {wait_b}");
+        } else {
+            // Anki's range for a wait of this length, a day of slack for the rounding of the exact wait.
+            let d = wait_a as f64;
+            let delta = 1.0 + 0.15 * (d.min(7.0) - 2.5).max(0.0) + 0.1 * (d.min(20.0) - 7.0).max(0.0) + 0.05 * (d - 20.0).max(0.0);
+            prop_assert!((wait_b as f64 - d).abs() <= delta + 1.0, "exact {wait_a} days, spread to {wait_b}, allowed ±{delta:.1}");
+            prop_assert!(wait_b >= 2 && wait_b <= i64::from(max), "{wait_b} days with a longest wait of {max}");
+        }
+    }
+}
+
+/// Fifty topics first answered at the same moment do not all come back on one day, and their
+/// waits average what FSRS asked for.
+#[test]
+fn topics_learned_together_are_spread_apart_and_keep_the_wait_on_average() {
+    let exact = sched(&Config { spread_intervals: false, ..Config::default() });
+    let spread_out = sched(&Config::default());
+    let keys: Vec<String> = (0..50).map(|i| format!("ch/D{i}")).collect();
+    let mut events: Vec<Envelope> = keys.iter().enumerate().map(|(i, k)| added(i, k)).collect();
+    let (first, second) = (t0(), t0() + Duration::days(4));
+    for (i, k) in keys.iter().enumerate() {
+        events.push(review(1000 + i, first, k, Grade::Easy));
+        events.push(review(2000 + i, second, k, Grade::Pass));
+    }
+    let wait = |s: &Scheduler| -> Vec<i64> {
+        let state = State::replay(&events, s);
+        keys.iter().map(|k| (state.cards[k].due.unwrap() - second).num_days()).collect()
+    };
+    let (a, b) = (wait(&exact), wait(&spread_out));
+    assert!(a.iter().all(|d| *d == a[0]) && a[0] >= 6, "the exact wait is the same for all: {a:?}");
+    let days: std::collections::BTreeSet<i64> = b.iter().copied().collect();
+    assert!(days.len() >= 3, "spread over too few days: {days:?}");
+    let mean = b.iter().sum::<i64>() as f64 / b.len() as f64;
+    assert!((mean - a[0] as f64).abs() <= 1.0, "the average wait moved from {} to {mean:.2}", a[0]);
+    let busiest = days.iter().map(|d| b.iter().filter(|x| *x == d).count()).max().unwrap();
+    assert!(busiest <= 30, "{busiest} of 50 on one day: {b:?}");
+}
+
+/// The grade keys show the wait each grade would give: answering on the same day gives exactly that.
+#[test]
+fn what_the_grade_keys_promise_is_what_the_grade_gives() {
+    let s = sched(&Config::default());
+    let mut events = vec![added(0, "ch/D1"), review(1, t0(), "ch/D1", Grade::Easy)];
+    let shown_at = t0() + Duration::days(5) + Duration::minutes(3);
+    let card = State::replay(&events, &s).cards["ch/D1"].clone();
+    let promised = s.preview(&card, shown_at);
+    for (i, g) in [Grade::Fail, Grade::Partial, Grade::Pass, Grade::Easy].into_iter().enumerate() {
+        // Pressed two minutes after the keys were drawn.
+        let pressed = shown_at + Duration::minutes(2);
+        events.push(review(2, pressed, "ch/D1", g));
+        let after = State::replay(&events, &s).cards["ch/D1"].clone();
+        events.pop();
+        assert_eq!(crate::state::span_words(after.due.unwrap() - pressed), promised[i], "{g:?}");
     }
 }

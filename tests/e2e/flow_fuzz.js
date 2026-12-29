@@ -247,6 +247,25 @@ window.forgeFlow(async ({ wait, $, shot, key, alt, keys, prompt, mouse, pick, na
       else await say(c, 1300);
       return c;
     }],
+    [3, "answer then ask", async (i) => {
+      // An answer written on the sheet, saved or not, and then the next question asked for by any
+      // route there is: it has to be handed in for its grade, whatever came before.
+      await closePalette(); if (inEditor()) await esc();
+      const open = () => $(".qcard") && ((document.querySelector(".bar") || {}).textContent || "").includes("submits");
+      if (!open()) { await say(one(["/drill", "/drill all", "/next chapter", "/review"]), 1500); }
+      if (!open()) return "no question to answer";
+      const asked = $(".qcard").dataset.key || "";
+      if (!asked) return "not a question";
+      alt("2"); await wait(500);
+      if (inEditor() !== "answer") return "the sheet did not take the keyboard";
+      await esc();
+      const mark = `F${seed}ans${i}q`;
+      await keys("Go" + mark + " is my answer"); await esc();
+      if (int(2)) await ex("w", 700);
+      const by = one(["/next", "/drill", "/drill all", "/review", "/drill-code", "/next chapter", "/stop", "enter", "/drill goals g1"]);
+      if (by === "enter") { alt("3"); await wait(300); await prompt("", 1500); } else await say(by, 1500);
+      return { answered: mark, asked, by };
+    }],
     [2, "grade", async () => {
       // Hand in whatever is written, then press a grade or take the suggestion.
       await closePalette(); if (inEditor()) await esc();

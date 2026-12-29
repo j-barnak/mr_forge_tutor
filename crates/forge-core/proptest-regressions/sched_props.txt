@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 188691bd3fd8f180a49680c7ee96e2f20cfe7e100f36629cd458f84978067a55 # shrinks to steps = [], today = [(Pass, 1), (Partial, 16), (Partial, 17), (Partial, 6), (Partial, 17), (Partial, 5)], gap_days = 2

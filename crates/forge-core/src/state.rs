@@ -22,6 +22,38 @@ pub struct Scheduler {
     pub relearn_minutes: i64,
     /// Treat a partial answer as a miss for scheduling (FSRS "Again", not "Hard").
     pub partial_is_lapse: bool,
+    /// Spread longer waits a little either way (see [`spread`]).
+    pub spread_intervals: bool,
+}
+
+/// The days a wait of `interval` may be spread over: the range Anki uses for FSRS.
+/// A wait under two and a half days is left exact.
+#[must_use]
+pub fn spread(interval: f32, max: u32) -> (i64, i64) {
+    let max = i64::from(max.max(1));
+    if interval.is_nan() || interval < 2.5 {
+        let days = (interval.round() as i64).clamp(1, max);
+        return (days, days);
+    }
+    let delta = 0.05f32.mul_add((interval - 20.0).max(0.0), 0.1f32.mul_add((interval.min(20.0) - 7.0).max(0.0), 0.15f32.mul_add(interval.min(7.0) - 2.5, 1.0)));
+    let low = ((interval - delta).round() as i64).clamp(2, max.max(2)).min(max);
+    let high = ((interval + delta).round() as i64).clamp(2, max.max(2)).min(max);
+    (low.min(high), high)
+}
+
+/// Where in its range a topic's wait falls: fixed by the topic and the day, so the same
+/// answer gives the same wait on every device, and what the grade keys promise is what happens.
+fn roll(key: &str, at: DateTime<Utc>) -> f32 {
+    let mut h: u32 = 0x811c_9dc5;
+    // The day by the one clock every device shares, so two computers agree wherever they are.
+    for b in key.bytes().chain(at.date_naive().to_string().bytes()) {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    // The low bits of this hash move least: mix them before use.
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    (h >> 8) as f32 / 16_777_216.0
 }
 
 impl Scheduler {
@@ -33,6 +65,7 @@ impl Scheduler {
             max_interval: cfg.maximum_interval,
             relearn_minutes: cfg.relearn_minutes,
             partial_is_lapse: cfg.partial_is_lapse,
+            spread_intervals: cfg.spread_intervals,
         })
     }
 
@@ -76,6 +109,21 @@ impl Scheduler {
             (Some(_), Some(last)) => (at - last).num_seconds().max(0) as f32 / 86_400.0,
             _ => 0.0,
         };
+        // One day moves a topic's schedule once. Asked again on a day it was already right,
+        // a right answer is practice and leaves the schedule alone (or pressing Easy on every
+        // round would push it weeks away); missed again while it is being retried, it is the
+        // same forgetting and costs nothing more than another retry.
+        let right = matches!(grade, Grade::Pass | Grade::Easy);
+        let lapse = grade == Grade::Fail || (grade == Grade::Partial && self.partial_is_lapse);
+        if prev.is_some() && card.last_review.is_some_and(|last| local_date(last) == local_date(at)) {
+            if card.step && !right {
+                card.due = Some(at + Duration::minutes(self.relearn_minutes));
+                return;
+            }
+            if !card.step && !lapse {
+                return;
+            }
+        }
         let Ok(next) = self.fsrs.next_states_with_elapsed_days(prev, self.retention, elapsed) else {
             return;
         };
@@ -100,7 +148,13 @@ impl Scheduler {
             card.step = true;
             card.due = Some(at + Duration::minutes(self.relearn_minutes));
         } else {
-            let days = (chosen.interval.round() as i64).clamp(1, i64::from(self.max_interval));
+            let days = if self.spread_intervals {
+                let (low, high) = spread(chosen.interval, self.max_interval);
+                let r = roll(&card.key, at);
+                ((1.0 - r).mul_add(low as f32, r * high as f32).round() as i64).clamp(low, high)
+            } else {
+                (chosen.interval.round() as i64).clamp(1, i64::from(self.max_interval))
+            };
             card.step = false;
             card.due = Some(at + Duration::days(days));
         }

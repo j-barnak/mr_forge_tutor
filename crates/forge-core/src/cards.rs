@@ -87,7 +87,36 @@ impl CardState {
     }
 }
 
+/// A gap to fill in: `{{c1::the word}}`, or `{{c1::the word::a hint}}`.
+static CLOZE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\{\{c[1-9][0-9]?::[^{}]+\}\}").unwrap());
+
+/// Whether a Front is a cloze: a sentence with one or more gaps, sent as Anki's Cloze note.
+pub fn is_cloze(front: &str) -> bool {
+    CLOZE.is_match(front)
+}
+
+/// A cloze as it is asked: every gap shown as `[...]`, or as its hint.
+pub fn cloze_asked(front: &str) -> String {
+    CLOZE
+        .replace_all(front, |m: &regex::Captures| {
+            let inner = &m[0][2..m[0].len() - 2];
+            let hint = inner.splitn(3, "::").nth(2);
+            format!("[{}]", hint.unwrap_or("..."))
+        })
+        .into_owned()
+}
+
+/// A cloze with its gaps filled in.
+pub fn cloze_filled(front: &str) -> String {
+    CLOZE.replace_all(front, |m: &regex::Captures| m[0][2..m[0].len() - 2].split("::").nth(1).unwrap_or("").to_string()).into_owned()
+}
+
 impl Card {
+    /// A sentence with gaps: its Back is only an extra note, and may be empty.
+    pub fn is_cloze(&self) -> bool {
+        is_cloze(&self.front)
+    }
+
     /// A short fingerprint of everything that reaches Anki. Any edit changes it.
     pub fn fingerprint(&self) -> String {
         // FNV-1a: stable across machines and versions, which a std hasher is not.
@@ -107,7 +136,7 @@ impl Card {
         let unchanged_since_sent = self.note_id.is_some() && self.sent_as.as_ref().is_none_or(|s| *s == now);
         if unchanged_since_sent {
             CardState::Sent
-        } else if self.front.trim().is_empty() || self.back.trim().is_empty() {
+        } else if self.front.trim().is_empty() || (self.back.trim().is_empty() && !self.is_cloze()) {
             CardState::Draft
         } else if self.vetted_as.as_deref() == Some(now.as_str()) {
             CardState::Vetted
@@ -310,9 +339,10 @@ fn lint_side(card_line: usize, text: &str, side: &str, max_code: usize, out: &mu
                     if before.matches('`').count() % 2 == 0 {
                         out.push(Diagnostic {
                             line: n,
-                            severity: Severity::Warning,
+                            // A card is plain words and code: markup of its own is not sent.
+                            severity: Severity::Error,
                             code: "raw-html",
-                            message: format!("raw HTML `{}` is passed to Anki as-is; put it in backticks if you mean it as text", m.as_str()),
+                            message: format!("raw HTML `{}` is not sent to Anki; put it in backticks to show it as text", m.as_str()),
                         });
                     }
                 }
@@ -351,6 +381,28 @@ pub fn lint(text: &str) -> Vec<Diagnostic> {
             d(card.back_line, Severity::Error, "front-missing", "`## Back` without a `## Front` before it".into());
         } else if card.front.is_empty() {
             d(card.front_line, Severity::Error, "front-empty", "Front is empty".into());
+        }
+        // A cloze is a sentence with gaps: its Back is an extra note and may be left out.
+        if card.is_cloze() {
+            let gaps = CLOZE.find_iter(&card.front).count();
+            if card.front.matches("{{c").count() != gaps {
+                d(card.front_line, Severity::Error, "cloze-broken", "a gap is not closed or is empty: write it as `{{c1::the word}}`".into());
+            }
+            let filled = words(&prose(&cloze_filled(&card.front)));
+            let hidden: usize = CLOZE.find_iter(&card.front).map(|m| words(&cloze_filled(m.as_str())).len()).sum();
+            if hidden > 4 || hidden * 2 > filled.len().max(1) {
+                d(card.front_line, Severity::Warning, "cloze-wide", "the gaps hide most of the sentence; a cloze is for an exact term, value or name, so ask the rest as a question".into());
+            }
+            if gaps > 3 {
+                d(card.front_line, Severity::Warning, "cloze-many", format!("{gaps} gaps in one card; one or two is what gets recalled"));
+            }
+            if card.tags.is_empty() && card.source.is_none() {
+                d(card.front_line, Severity::Info, "no-tags", "no tags: add a `Tags:` line so the card can be found again".into());
+            }
+            continue;
+        }
+        if card.front.contains("{{c") {
+            d(card.front_line, Severity::Error, "cloze-broken", "this looks like a cloze, and no gap in it is complete: write it as `{{c1::the word}}`".into());
         }
         if card.back_line == 0 {
             d(at, Severity::Error, "back-missing", "card has no `## Back`".into());
@@ -576,6 +628,86 @@ pub fn with_side(text: &str, card: &Card, front: bool, new: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sentence_with_gaps_is_a_cloze_and_needs_no_back() {
+        let text = "Deck: D\nTags: x86\n\n## Front\n\nThe return value is in {{c1::rax}}, the first argument in {{c2::rdi::a register}}, by the System V convention.\n\n## Back\n";
+        let cards = parse(text);
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].is_cloze());
+        assert_eq!(cards[0].state(), CardState::ToVet, "complete without a Back");
+        assert!(!lint(text).iter().any(|d| d.severity == Severity::Error), "{:?}", lint(text));
+        assert_eq!(cloze_asked(&cards[0].front), "The return value is in [...], the first argument in [a register], by the System V convention.");
+        assert_eq!(cloze_filled(&cards[0].front), "The return value is in rax, the first argument in rdi, by the System V convention.");
+        // An ordinary card still needs its Back.
+        let plain = "## Front\n\nWhere is the return value?\n\n## Back\n";
+        assert_eq!(parse(plain)[0].state(), CardState::Draft);
+        assert!(lint(plain).iter().any(|d| d.code == "back-empty"));
+    }
+
+    #[test]
+    fn what_goes_to_anki_keeps_every_gap_whole() {
+        // In a sentence, in inline code and in a fenced block with colours: Anki must find `{{c1::…}}` as written.
+        for front in [
+            "The return value is in {{c1::rax}}.",
+            "The call is `mov {{c1::rax}}, 1` here.",
+            "Fill it in:\n\n```c\nint x = {{c1::sizeof}}(int);\n```",
+            "Fill it in:\n\n```rust\nlet v = {{c1::Vec}}::new(); // {{c2::empty::a word}}\n```",
+            "**{{c1::Paging}}** uses fixed sizes; *{{c2::segmentation}}* does not.",
+        ] {
+            let html = render(front);
+            for gap in CLOZE.find_iter(front) {
+                assert!(html.contains(gap.as_str()), "{front:?}: markup inside {:?} in {html:?}", gap.as_str());
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(400))]
+        /// Any sentence with gaps: asked, no answer shows; filled, every answer does; neither keeps a brace.
+        #[test]
+        fn any_cloze_is_asked_without_its_answers_and_filled_with_them(
+            parts in proptest::collection::vec(("[a-z]{1,8}( [a-z]{1,8}){0,3}", "[A-Z]{2,9}", proptest::option::of("[0-9]{2,5}"), 1..9u8), 1..6),
+        ) {
+            let mut front = String::new();
+            for (words, answer, hint, n) in &parts {
+                front.push_str(words);
+                front.push(' ');
+                match hint {
+                    Some(h) => front.push_str(&format!("{{{{c{n}::{answer}::{h}}}}} ")),
+                    None => front.push_str(&format!("{{{{c{n}::{answer}}}}} ")),
+                }
+            }
+            proptest::prop_assert!(is_cloze(&front));
+            let (asked, filled) = (cloze_asked(&front), cloze_filled(&front));
+            proptest::prop_assert!(!asked.contains('{') && !filled.contains('{') && !filled.contains("::"), "{asked:?} {filled:?}");
+            for (words, answer, hint, _) in &parts {
+                proptest::prop_assert!(!asked.contains(answer.as_str()), "{asked:?} shows {answer}");
+                proptest::prop_assert!(filled.contains(answer.as_str()));
+                proptest::prop_assert!(asked.contains(words.as_str()) && filled.contains(words.as_str()));
+                if let Some(h) = hint {
+                    let shown = format!("[{h}]");
+                    proptest::prop_assert!(asked.contains(&shown));
+                    proptest::prop_assert!(!filled.contains(h.as_str()) || words.contains(h.as_str()));
+                }
+            }
+            let text = format!("Tags: t\n\n## Front\n\n{front}\n\n## Back\n");
+            proptest::prop_assert!(parse(&text)[0].is_cloze());
+            proptest::prop_assert_eq!(parse(&text)[0].state(), CardState::ToVet);
+            proptest::prop_assert!(!lint(&text).iter().any(|d| d.code == "back-empty" || d.code == "cloze-broken"));
+        }
+    }
+
+    #[test]
+    fn a_broken_or_greedy_cloze_is_said() {
+        let codes = |front: &str| lint(&format!("Tags: t\n\n## Front\n\n{front}\n\n## Back\n\nextra\n")).into_iter().map(|d| d.code).collect::<Vec<_>>();
+        assert!(codes("The value is in {{c1::rax").contains(&"cloze-broken"));
+        assert!(codes("The value is in {{c1::}} here").contains(&"cloze-broken"));
+        assert!(codes("The value is in {{c1::rax}} and {{c2::rdi").contains(&"cloze-broken"));
+        assert!(codes("{{c1::The whole sentence is hidden away here}}").contains(&"cloze-wide"));
+        assert!(codes("In {{c1::a}} then {{c2::b}} then {{c3::c}} then {{c4::d}} we go on and on with many more words").contains(&"cloze-many"));
+        assert!(codes("The return value of a function is held in {{c1::rax}} on return.").is_empty());
+    }
 
     #[test]
     fn a_card_is_vetted_as_it_stands_and_an_edit_undoes_it() {

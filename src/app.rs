@@ -215,6 +215,10 @@ pub struct App {
     pub regrading: Signal<bool>,
     /// The question being chosen comes from a pool of several chapters.
     pub mixed: Signal<bool>,
+    /// The learner asked for the next question with an answer in hand: it follows the grade by itself.
+    pub then_next: Signal<bool>,
+    /// The scope a drill last said was done for today, so that is said once and not at every question.
+    pub drill_said: Signal<String>,
     /// A typed command is being carried out; the ones typed meanwhile wait here, in order.
     pub commanding: Signal<bool>,
     pub waiting: Signal<std::collections::VecDeque<String>>,
@@ -328,6 +332,8 @@ impl App {
             graded: Signal::new(None),
             regrading: Signal::new(false),
             mixed: Signal::new(false),
+            drill_said: Signal::new(String::new()),
+            then_next: Signal::new(false),
             commanding: Signal::new(false),
             waiting: Signal::new(std::collections::VecDeque::new()),
             sizes: Signal::new(

@@ -76,6 +76,8 @@ session() {
   local D=$W/$1 DATA=$W/${6:-$1}
   mkdir -p "$D" "$DATA/config"
   export FORGE_DATA=$DATA/data XDG_CONFIG_HOME=$DATA/config FORGE_KEYRING_SERVICE=mr_forge_fire_e2e
+  local BASE=http://127.0.0.1:$PORT
+  [ -n "${PROBE_REAL:-}" ] && { export FORGE_KEYRING_SERVICE=mr_forge_fire; BASE=; }
   # On Windows the per-computer folder and the Start Menu are named outright.
   [ -n "$WIN" ] && export FORGE_LOCAL=$DATA/config/mr_forge_fire FORGE_SHORTCUT_DIR=$DATA/start-menu
   local REMOTE=${5:-$DATA/remote.git}
@@ -91,7 +93,7 @@ PY
   declare -F "before_$1" >/dev/null && "before_$1" "$DATA"
   { echo "window.FORGE_E2E_REMOTE = \"$REMOTE\"; window.FORGE_SLOW = $SLOW_PERCENT / 100;"; echo "${FLOW_HEAD:-}"; cat "$ROOT/tests/e2e/lib.js" "$ROOT/tests/e2e/$2"; } > "$D/flow.js"
   WAYLAND_DISPLAY=$WD DISPLAY= GDK_BACKEND=wayland WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-    ANTHROPIC_API_KEY=$4 FORGE_API_BASE=http://127.0.0.1:$PORT \
+    ANTHROPIC_API_KEY=$4 FORGE_API_BASE=$BASE \
     FORGE_DEBUG_JS=$D/flow.js FORGE_DEBUG_OUT=$D/report.jsonl "$BIN" >"$D/app.log" 2>&1 &
   local APP=$! hooked=
   for i in $(seq 1 $(( ${LIMIT:-400} * SLOW_PERCENT / 100 ))); do
@@ -116,8 +118,11 @@ PY
 # PROBE=<flow file> runs just that flow in session a (or PROBE_AS) and skips the checks.
 if [ -n "${PROBE:-}" ]; then
   cp "$PROBE" "$ROOT/tests/e2e/.probe.js"
-  # PROBE_TUTOR=1 gives the probe the stand-in tutor and Anki.
-  if [ -n "${PROBE_TUTOR:-}" ]; then session a .probe.js http://127.0.0.1:$PORT test-key; else session "${PROBE_AS:-a}" .probe.js http://127.0.0.1:9 ""; fi
+  # PROBE_TUTOR=1 gives the probe the stand-in tutor and Anki. PROBE_REAL=1 gives it the
+  # real tutor instead, with the key this computer keeps: a look by hand at the real
+  # thing, on the made-up data, never part of the suite.
+  if [ -n "${PROBE_REAL:-}" ]; then session a .probe.js http://127.0.0.1:$PORT ""
+  elif [ -n "${PROBE_TUTOR:-}" ]; then session a .probe.js http://127.0.0.1:$PORT test-key; else session "${PROBE_AS:-a}" .probe.js http://127.0.0.1:9 ""; fi
   rm -f "$ROOT/tests/e2e/.probe.js"
   kill $SWAY $MOCK 2>/dev/null
   echo "work folder: $W"
@@ -278,6 +283,16 @@ session r flow_readback.js http://127.0.0.1:9 "" "$W/r/none.git"
 session e flow_method.js http://127.0.0.1:9 "" "$W/e/none.git"
 # Work in progress by default, a save that syncs by itself, every way of closing a pane, the to-do list.
 LIMIT=1200 session w flow_new.js http://127.0.0.1:9 ""
+# A drill from its first question to the end of its round, without a tutor and with one:
+# a written answer is graded and never dropped, a lone topic is not asked over and over,
+# plain /drill stays in the open chapter, /stop ends it, /clear empties the pane.
+LIMIT=1100 session k flow_drill.js http://127.0.0.1:9 ""
+LIMIT=1100 session kt flow_drill.js http://127.0.0.1:$PORT test-key
+# Anki, one card at a time with the tutor; a cloze; sync; what keeps lapsing there.
+# (Its own address and key on the stand-ins, so its requests can be told from the tutor session's.)
+session ak flow_anki.js http://127.0.0.1:$PORT/ak test-key-ak
+# Every way of asking, then every way of asking for the next question, an answer written in between.
+LIMIT=2400 session kp flow_pairs.js http://127.0.0.1:9 ""
 [ -n "$LANES" ] && wait $LANES
 kill $SWAYS $MOCK 2>/dev/null
 unset FORGE_DATA XDG_CONFIG_HOME FORGE_KEYRING_SERVICE FORGE_LOCAL FORGE_SHORTCUT_DIR
