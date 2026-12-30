@@ -285,7 +285,14 @@ impl Scheduler {
         };
         let (wait, shown, interval, left) = if learning {
             match button {
-                1 => steps.again().map_or_else(|| graduate(next.again.interval), |secs| soon(secs, steps.0.len() as u32)),
+                1 => steps.again().map_or_else(
+                    || graduate(next.again.interval),
+                    |secs| {
+                        let (wait, shown, kept, left) = soon(secs, steps.0.len() as u32);
+                        // Missed again while relearning: the whole-day wait kept for afterwards is worked out afresh.
+                        (wait, shown, if relearning { next.again.interval.round().max(1.0) as u32 } else { kept }, left)
+                    },
+                ),
                 2 => steps.hard(left).map_or_else(|| graduate(next.hard.interval), |secs| soon(secs, left)),
                 3 => steps.good(left).map_or_else(|| graduate(next.good.interval), |(secs, left)| soon(secs, left)),
                 _ => {
@@ -321,6 +328,12 @@ impl Scheduler {
             }
         };
         Some(Outcome { memory, relearning: relearning && matches!(wait, Wait::Secs(_)), wait, left, interval, shown })
+    }
+
+    /// The model's own wait for a stability at the retention aimed for, before any rounding.
+    #[cfg(test)]
+    pub(crate) fn plain_interval(&self, stability: f32) -> f32 {
+        self.fsrs.next_interval(Some(stability), self.retention, 3)
     }
 
     /// Apply one graded review to the card's memory state and due date.

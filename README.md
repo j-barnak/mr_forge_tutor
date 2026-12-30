@@ -354,6 +354,11 @@ The Today pane and `/stop` show the recall actually measured over your last
   its formula), so topics learned together do not all return on one day. The
   same history gives the same day on every computer. `/set spread false`
   turns it off.
+- Checked against Anki itself: `tools/anki_says.py` has Anki's own scheduler
+  library grade tens of thousands of random histories in a scratch
+  collection, and a test holds this app to every one of them: the same
+  memory, the same step and steps left, and Anki's wait inside the range its
+  rules allow.
 - Not Anki's: its optional load balancer, which looks at the whole collection;
   and the draw inside the fuzz range is this app's own (Anki's depends on its
   card ids), so a single wait can differ from Anki's by a day or two inside

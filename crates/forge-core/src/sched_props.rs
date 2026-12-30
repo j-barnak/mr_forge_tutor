@@ -638,3 +638,109 @@ fn a_follow_up_moves_the_schedule_only_when_it_is_missed() {
         assert_eq!((after.history.len(), after.elaborations.len()), (before.history.len(), 1));
     }
 }
+
+/// By hand only (`FORGE_ANKI_SAYS=<file> cargo test -p forge-core anki_itself -- --ignored`):
+/// the scheduler held against Anki's own, answer by answer. The file is written by
+/// `tools/anki_says.py`, which asks the `anki` library (Anki's scheduler, in a scratch
+/// collection) what each of the four grades would do over random histories.
+#[test]
+#[ignore = "needs a file written by Anki's own library"]
+fn the_schedule_is_ankis_by_anki_itself() {
+    let Ok(path) = std::env::var("FORGE_ANKI_SAYS") else { panic!("FORGE_ANKI_SAYS is not set") };
+    let said: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let grade = |g: u64| [Grade::Fail, Grade::Partial, Grade::Pass, Grade::Easy][g as usize - 1];
+    let (mut answers, mut wrong) = (0, Vec::new());
+    for cfg in said["configs"].as_array().unwrap() {
+        let config = Config {
+            desired_retention: cfg["retention"].as_f64().unwrap() as f32,
+            maximum_interval: cfg["maximum"].as_u64().unwrap() as u32,
+            spread_intervals: false,
+            ..Config::default()
+        };
+        let s = sched(&config);
+        for (c, case) in cfg["cases"].as_array().unwrap().iter().enumerate() {
+            let mut events = vec![added(0, "ch/D1")];
+            let mut at = day_begins(sched_day(t0())) + Duration::hours(8);
+            // Where Anki has the card: the whole-day wait it is on, and whether it is on a step.
+            let (mut on_days, mut on_step) = (0u32, true);
+            let max = config.maximum_interval;
+            for (i, step) in case.as_array().unwrap().iter().enumerate() {
+                let days = |g: u64| step["states"][g.to_string()]["days"].as_u64().unwrap_or(0) as u32;
+                for g in 1..=4u64 {
+                    answers += 1;
+                    let anki = &step["states"][g.to_string()];
+                    let ours = after(&s, &events, "ch/D1", grade(g), at);
+                    let memory = ours.memory.unwrap();
+                    let near = |a: f32, b: f64| (f64::from(a) - b).abs() <= 0.01 * b.max(1.0);
+                    let mut bad = Vec::new();
+                    if !near(memory.stability, anki["s"].as_f64().unwrap()) || !near(memory.difficulty, anki["d"].as_f64().unwrap()) {
+                        bad.push(format!("memory {:.4}/{:.4}", memory.stability, memory.difficulty));
+                    }
+                    let kind = anki["kind"].as_str().unwrap();
+                    // Anki's wait carries its own draw inside the range its rules allow, so what is
+                    // held to account is the range: worked out here from the model's plain wait, the
+                    // wait the card was on, and the waits Anki gave the grades below this one.
+                    let plain = s.plain_interval(anki["s"].as_f64().unwrap() as f32);
+                    let range = |interval: f32, least: u32| {
+                        let (a, b) = (crate::state::fuzz::constrained_bounds(interval * 0.99, least, max), crate::state::fuzz::constrained_bounds(interval * 1.01, least, max));
+                        (a.0.min(b.0), a.1.max(b.1))
+                    };
+                    let least = |interval: f32| crate::state::fuzz::minimum_review_interval(interval, on_days, max);
+                    let allowed = match (on_step, g) {
+                        (false, 2) => range(plain, least(plain).max(1)),
+                        (false, 3) => range(plain, least(plain).max(days(2) + 1)),
+                        (false, _) => range(plain, least(plain).max(days(3) + 1)),
+                        // Leaving the steps: Easy stands a day past what Good would have got.
+                        (true, 4) => {
+                            let good = range(s.plain_interval(step["states"]["3"]["s"].as_f64().unwrap() as f32), 1);
+                            (range(plain.round().max(1.0), good.0 + 1).0, range(plain.round().max(1.0), good.1 + 1).1)
+                        }
+                        (true, _) => range(plain.round().max(1.0), 1),
+                    };
+                    let inside = |d: u64| (u64::from(allowed.0)..=u64::from(allowed.1)).contains(&d);
+                    if kind == "review" {
+                        if ours.step {
+                            bad.push(format!("on a step of {} s", ours.step_secs));
+                        } else if !inside(anki["days"].as_u64().unwrap()) {
+                            bad.push(format!("Anki's days outside the rule's {allowed:?} (plain {plain:.2}, was on {on_days})"));
+                        } else if (g == 2 || (on_step && g < 4)) && !(allowed.0..=allowed.1).contains(&ours.interval) && on_days == State::replay(&events, &s).cards["ch/D1"].interval {
+                            // Ours, where it stands on the same footing: the same wait before, and no
+                            // grade below it whose draw in Anki it would have to share.
+                            bad.push(format!("our {} days outside the rule's {allowed:?}", ours.interval));
+                        }
+                    } else {
+                        if !ours.step || ours.relearning != (kind == "relearning") {
+                            bad.push(format!("step {} relearning {} interval {}", ours.step, ours.relearning, ours.interval));
+                        } else if ours.step_secs != anki["secs"].as_i64().unwrap() || u64::from(ours.left) != anki["left"].as_u64().unwrap() {
+                            bad.push(format!("step of {} s, {} left", ours.step_secs, ours.left));
+                        }
+                        // The whole-day wait kept for after relearning: the model's own on a miss, untouched otherwise.
+                        if kind == "relearning" && g == 1 {
+                            let kept = anki["days"].as_u64().unwrap();
+                            if (u64::from(ours.interval)).abs_diff(kept) > u64::from((plain * 0.99).round() as u32 != (plain * 1.01).round() as u32) {
+                                bad.push(format!("{} days kept for after relearning", ours.interval));
+                            }
+                        } else if kind == "relearning" && anki["days"].as_u64().unwrap() != u64::from(on_days) {
+                            bad.push(format!("Anki moved the kept wait from {on_days}"));
+                        }
+                    }
+                    if !bad.is_empty() && wrong.len() < 25 {
+                        wrong.push(format!("retention {} case {c} answer {i} grade {g}: {} · Anki {anki}", cfg["retention"], bad.join(", ")));
+                    } else if !bad.is_empty() {
+                        wrong.push(String::new());
+                    }
+                }
+                let chosen = &step["states"][step["grade"].to_string()];
+                on_step = chosen["kind"] != "review";
+                if let Some(d) = chosen["days"].as_u64() {
+                    on_days = d as u32;
+                }
+                events.push(review(i + 1, at, "ch/D1", grade(step["grade"].as_u64().unwrap())));
+                let gap = step["gap"].as_i64().unwrap();
+                at += if gap == 0 { Duration::seconds(1) } else { Duration::days(gap) };
+            }
+        }
+    }
+    assert!(answers > 1000, "too little to go on: {answers}");
+    assert!(wrong.is_empty(), "{} of {answers} differ from Anki:\n{}", wrong.len(), wrong.iter().filter(|w| !w.is_empty()).cloned().collect::<Vec<_>>().join("\n"));
+}
