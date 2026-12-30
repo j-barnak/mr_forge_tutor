@@ -74,12 +74,24 @@ pub fn NvimPane(
             let mut eval = document::eval(&js);
             let (mut cols, mut rows) = (80i64, 24i64);
             loop {
-                let (client, mut rx) = match nvim::spawn(&file, cols, rows).await {
-                    Ok(pair) => pair,
-                    Err(e) => {
-                        error.set(Some(format!("{e:#}")));
-                        return;
+                // An editor that does not come up (a busy computer, a start that hangs) is
+                // started again, a few times, before the pane gives up and says why.
+                let mut started = None;
+                let mut why = String::new();
+                for _ in 0..4 {
+                    match tokio::time::timeout(std::time::Duration::from_secs(20), nvim::spawn(&file, cols, rows)).await {
+                        Ok(Ok(pair)) => {
+                            started = Some(pair);
+                            break;
+                        }
+                        Ok(Err(e)) => why = format!("{e:#}"),
+                        Err(_) => why = "the editor (Neovim) did not start in time".to_string(),
                     }
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                }
+                let Some((client, mut rx)) = started else {
+                    error.set(Some(why));
+                    return;
                 };
                 running.set(Some(client.clone()));
                 // Unsaved text from a session that ended badly (crash, power cut) comes back.
