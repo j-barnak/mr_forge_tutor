@@ -269,8 +269,9 @@ jobs:
         run: |
           # A session folder of its own: a bare runner has none.
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
-          # Three apps at a time: each is a web view and two or three editors, on four cores.
-          LANES_AT_ONCE=3 E2E_BIN="$RUNNER_TEMP/bin/mr_forge_fire" E2E_DIR="$RUNNER_TEMP/e2e" tests/e2e/run.sh | tee "$RUNNER_TEMP/e2e.log"
+          # Three apps at a time: each is a web view and two or three editors, on four cores. Pauses half as
+          # long again, as on Windows: about one check in a thousand caught the page a moment behind the app.
+          E2E_SLOW_PERCENT=150 LANES_AT_ONCE=3 E2E_BIN="$RUNNER_TEMP/bin/mr_forge_fire" E2E_DIR="$RUNNER_TEMP/e2e" tests/e2e/run.sh | tee "$RUNNER_TEMP/e2e.log"
           # A run that checked nothing is not a pass.
           grep -Eq '^[1-9][0-9]* of [0-9]+ ' "$RUNNER_TEMP/e2e.log"
       - uses: actions/upload-artifact@v4
