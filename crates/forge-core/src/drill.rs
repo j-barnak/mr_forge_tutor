@@ -849,7 +849,9 @@ mod tests {
     #[test]
     fn a_scope_is_spent_when_every_topic_is_right_today_or_waiting_out_a_miss() {
         let (_d, mut log, sched) = world(&[("a/D1", &[]), ("a/D2", &[]), ("b/D1", &[])]);
-        let now = Utc::now();
+        // In the middle of a study day, whatever the clock says: a day that turns over
+        // between the answers is a new day, and a test of its own.
+        let now = crate::state::day_begins(crate::state::sched_day(Utc::now())) + Duration::hours(8);
         let a = Scope::Chapter("a".into());
         let at = |log: &Log| State::replay(&log.events, &sched);
         assert!(!spent(&at(&log), &a, now), "new topics need asking");
